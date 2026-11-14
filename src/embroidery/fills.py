@@ -1,0 +1,663 @@
+# Pixem
+# Copyright 2025 - Ricardo Quesada
+
+"""Analytical pixel-rectangle stitch generators for all five Pixem fill modes.
+
+Digitizes single pixel rectangles in layer-local millimetres across
+``auto_fill``, ``legacy_fill``, ``contour_fill``, ``circular_fill``, and
+``cross_stitch``. Uses analytical geometry so Tier-1 plans remain exact and
+independent of world placement.
+"""
+
+import math
+from typing import Any
+
+from .model import FillParams, PixelRect, Stitch, StitchRun
+from .running import (
+    clip_line_to_rect,
+    extract_rect_bounds,
+    subdivide_segment,
+    walk_rect_perimeter,
+)
+
+SUPPORTED_FILL_METHODS: frozenset[str] = frozenset(
+    {"auto_fill", "legacy_fill", "contour_fill", "circular_fill", "cross_stitch"}
+)
+
+_TANGENCY_MIN_LEN_MM = 1e-4
+_DEDUP_EPS_MM = 1e-6
+
+
+def _dist(a: tuple[float, float], b: tuple[float, float]) -> float:
+    return math.hypot(b[0] - a[0], b[1] - a[1])
+
+
+def _pts_to_stitches(pts: list[tuple[float, float]]) -> list[Stitch]:
+    """Convert raw point sequence into Stitch list, collapsing exact numeric duplicates."""
+    if not pts:
+        return []
+    out: list[Stitch] = [Stitch(pts[0][0], pts[0][1])]
+    for px, py in pts[1:]:
+        if math.hypot(px - out[-1].x_mm, py - out[-1].y_mm) > _DEDUP_EPS_MM:
+            out.append(Stitch(px, py))
+    return out
+
+
+def _clamp_point_to_rect(
+    pt: tuple[float, float],
+    rect: tuple[float, float, float, float],
+) -> tuple[float, float]:
+    x0, y0, x1, y1 = rect
+    return (min(x1, max(x0, float(pt[0]))), min(y1, max(y0, float(pt[1]))))
+
+
+def _project_to_rect_boundary(
+    pt: tuple[float, float],
+    rect: tuple[float, float, float, float],
+) -> tuple[float, float]:
+    """Project pt onto the nearest point along the 4 outer edges of rect."""
+    x0, y0, x1, y1 = rect
+    px, py = float(pt[0]), float(pt[1])
+    cx = min(x1, max(x0, px))
+    cy = min(y1, max(y0, py))
+    candidates = ((cx, y0), (x1, cy), (cx, y1), (x0, cy))
+    return min(candidates, key=lambda cand: (cand[0] - px) ** 2 + (cand[1] - py) ** 2)
+
+
+_MIN_STITCH_LENGTH_MM: float = 0.2
+
+
+def _effective_max_stitch_len(params: FillParams) -> float:
+    """Return configured max stitch length clamped to a safe >= 0.2 mm floor."""
+    if params.max_stitch_length_mm <= 0.0:
+        return 1000.0
+    return max(_MIN_STITCH_LENGTH_MM, float(params.max_stitch_length_mm))
+
+
+def _rect_corners(rect: tuple[float, float, float, float]) -> tuple[
+    tuple[float, float],
+    tuple[float, float],
+    tuple[float, float],
+    tuple[float, float],
+]:
+    """Return corners in clockwise Y-down order: (TL, TR, BR, BL)."""
+    x0, y0, x1, y1 = rect
+    return ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+
+
+def _append_leg(
+    pts: list[tuple[float, float]],
+    target: tuple[float, float],
+    max_stitch_len: float,
+) -> None:
+    """Append subdivided segment from pts[-1] to target without duplicating endpoints."""
+    if not pts:
+        pts.append(target)
+        return
+    if _dist(pts[-1], target) <= _DEDUP_EPS_MM:
+        return
+    seg = subdivide_segment(pts[-1], target, max_stitch_len, allow_stagger=False)
+    pts.extend(seg[1:])
+
+
+def _scanline_rows(
+    bounds: tuple[float, float, float, float],
+    angle_deg: float,
+    spacing_mm: float,
+    pull_mm: float,
+    clamp_narrow_underlay: bool = False,
+) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """Generate clipped scanline chords along ``angle_deg`` with tangency filtering.
+
+    Projects the rectangle onto rotated orthonormal axes ``u`` (stitch travel)
+    and ``v`` (row sweep), spaces scanlines evenly by ``spacing_mm``, clips
+    against ``bounds``, discards corner-tangency spurs, and extends endpoints by
+    ``pull_mm`` along ``u``.
+    """
+    x0, y0, x1, y1 = bounds
+    if x1 - x0 <= _DEDUP_EPS_MM or y1 - y0 <= _DEDUP_EPS_MM:
+        return []
+
+    rad = math.radians(angle_deg % 180.0)
+    ux = math.cos(rad)
+    uy = math.sin(rad)
+    vx = -uy
+    vy = ux
+
+    corners = _rect_corners(bounds)
+    u_vals = [cx * ux + cy * uy for cx, cy in corners]
+    v_vals = [cx * vx + cy * vy for cx, cy in corners]
+    u_min, u_max = min(u_vals), max(u_vals)
+    v_min, v_max = min(v_vals), max(v_vals)
+    span_v = v_max - v_min
+    if span_v <= _DEDUP_EPS_MM:
+        return []
+
+    if clamp_narrow_underlay and span_v < 0.75:
+        v_positions = [0.5 * (v_min + v_max)]
+    else:
+        n_rows = max(1, math.ceil(span_v / max(0.05, spacing_mm) - 1e-9))
+        actual_step = span_v / n_rows
+        # Center scanlines inside each strip so top and bottom edges receive symmetric inset.
+        v_positions = [v_min + (i + 0.5) * actual_step for i in range(n_rows)]
+
+    rows: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    for v_val in v_positions:
+        p0 = ((u_min - 1.0) * ux + v_val * vx, (u_min - 1.0) * uy + v_val * vy)
+        p1 = ((u_max + 1.0) * ux + v_val * vx, (u_max + 1.0) * uy + v_val * vy)
+        clipped = clip_line_to_rect(p0, p1, bounds)
+        if clipped is None:
+            continue
+        q0, q1 = clipped
+        # Skip corner tangencies before applying pull compensation to avoid needle spurs.
+        if _dist(q0, q1) <= _TANGENCY_MIN_LEN_MM:
+            continue
+
+        # Orient every chord along +u so flip_parity controls boustrophedon alternation reliably.
+        if (q1[0] - q0[0]) * ux + (q1[1] - q0[1]) * uy < 0.0:
+            q0, q1 = q1, q0
+
+        e0 = (q0[0] - pull_mm * ux, q0[1] - pull_mm * uy)
+        e1 = (q1[0] + pull_mm * ux, q1[1] + pull_mm * uy)
+        rows.append((e0, e1))
+
+    return rows
+
+
+def _choose_sweep_orientation(
+    rows: list[tuple[tuple[float, float], tuple[float, float]]],
+    entry_hint: tuple[float, float] | None,
+    exit_hint: tuple[float, float] | None,
+) -> tuple[bool, bool]:
+    """Select ``(reverse_order, flip_parity)`` minimizing entry and exit travel.
+
+    Tests all four sweep combinations and prioritizes minimal travel from
+    ``entry_hint``, breaking near-ties using distance toward ``exit_hint``.
+    """
+    if not rows:
+        return (False, False)
+
+    n = len(rows)
+    best_cfg = (False, False)
+    best_score = math.inf
+    for reverse_order in (False, True):
+        first_row = rows[-1] if reverse_order else rows[0]
+        last_row = rows[0] if reverse_order else rows[-1]
+        for flip_parity in (False, True):
+            start_pt = first_row[1 if flip_parity else 0]
+            end_idx = ((n - 1) % 2) ^ (1 if flip_parity else 0)
+            end_pt = last_row[end_idx]
+
+            if entry_hint is not None:
+                entry_d = _dist(entry_hint, start_pt)
+                exit_d = _dist(end_pt, exit_hint) if exit_hint is not None else 0.0
+                score = entry_d + 1e-4 * exit_d
+            elif exit_hint is not None:
+                score = _dist(end_pt, exit_hint)
+            else:
+                return (False, False)
+
+            if score < best_score:
+                best_score = score
+                best_cfg = (reverse_order, flip_parity)
+    return best_cfg
+
+
+def _sweep_rows(
+    rows: list[tuple[tuple[float, float], tuple[float, float]]],
+    max_stitch_len: float,
+    allow_stagger: bool,
+    entry_hint: tuple[float, float] | None,
+    exit_hint: tuple[float, float] | None,
+) -> list[tuple[float, float]]:
+    """Convert parallel rows into boustrophedon stitch polyline with optional 4-step stagger."""
+    if not rows:
+        return []
+
+    reverse_order, flip_parity = _choose_sweep_orientation(rows, entry_hint, exit_hint)
+    ordered = list(reversed(rows)) if reverse_order else list(rows)
+
+    pts: list[tuple[float, float]] = []
+    for row_idx, (e0, e1) in enumerate(ordered):
+        phase = (row_idx % 4) / 4.0
+        seg_pts = subdivide_segment(
+            e0,
+            e1,
+            max_stitch_len,
+            stagger_phase=phase,
+            allow_stagger=allow_stagger,
+        )
+        if bool((row_idx % 2) ^ (1 if flip_parity else 0)):
+            seg_pts.reverse()
+
+        if pts and _dist(pts[-1], seg_pts[0]) > max_stitch_len:
+            _append_leg(pts, seg_pts[0], max_stitch_len)
+        if pts and _dist(pts[-1], seg_pts[0]) <= _DEDUP_EPS_MM:
+            pts.extend(seg_pts[1:])
+        else:
+            pts.extend(seg_pts)
+    return pts
+
+
+def _generate_scanline_fill(
+    raw_rect: tuple[float, float, float, float],
+    angle_deg: float,
+    params: FillParams,
+    allow_stagger: bool,
+    entry_hint: tuple[float, float] | None,
+    exit_hint: tuple[float, float] | None,
+) -> list[StitchRun]:
+    """Generate auto_fill (Tatami stagger) or legacy_fill (even subdivision) StitchRuns."""
+    x0, y0, x1, y1 = raw_rect
+    w = x1 - x0
+    h = y1 - y0
+    pull = max(0.0, params.pull_compensation_mm)
+    max_stitch_len = _effective_max_stitch_len(params)
+    row_spacing = max(0.05, params.row_spacing_mm)
+
+    runs: list[StitchRun] = []
+
+    top_rows = _scanline_rows(
+        raw_rect,
+        angle_deg,
+        spacing_mm=row_spacing,
+        pull_mm=pull,
+        clamp_narrow_underlay=False,
+    )
+    if not top_rows:
+        return []
+
+    # Pre-plan top entry/exit points so underlay can end cleanly right at top fill's start.
+    top_pts = _sweep_rows(
+        top_rows,
+        max_stitch_len=max_stitch_len,
+        allow_stagger=allow_stagger,
+        entry_hint=entry_hint,
+        exit_hint=exit_hint,
+    )
+    if not top_pts:
+        return []
+
+    underlay_pts: list[tuple[float, float]] = []
+    if params.fill_underlay and min(w, h) >= 0.2:
+        inset = min(0.25, 0.2 * min(w, h))
+        underlay_rect = (x0 + inset, y0 + inset, x1 - inset, y1 - inset)
+        underlay_angle = (angle_deg + 90.0) % 180.0
+        underlay_rows = _scanline_rows(
+            underlay_rect,
+            underlay_angle,
+            spacing_mm=3.0 * row_spacing,
+            pull_mm=0.0,
+            clamp_narrow_underlay=True,
+        )
+        if underlay_rows:
+            underlay_pts = _sweep_rows(
+                underlay_rows,
+                max_stitch_len=max_stitch_len,
+                allow_stagger=False,
+                entry_hint=entry_hint,
+                exit_hint=top_pts[0],
+            )
+
+    # Walk inset perimeter from an adjacent entry_hint to whichever run starts first so
+    # adjacent pixel transitions stay <= 0.35 mm instead of jumping to the first scanline row.
+    first_pt = underlay_pts[0] if underlay_pts else top_pts[0]
+    if entry_hint is not None and _dist(entry_hint, first_pt) > 0.35:
+        peri_entry = walk_rect_perimeter(raw_rect, entry_hint, first_pt, max_stitch_len)
+        if peri_entry and _dist(entry_hint, peri_entry[0]) <= 0.35:
+            entry_bridge = list(peri_entry)
+            _append_leg(entry_bridge, first_pt, max_stitch_len)
+            target_pts = underlay_pts if underlay_pts else top_pts
+            tail = (
+                target_pts[1:]
+                if _dist(entry_bridge[-1], target_pts[0]) <= _DEDUP_EPS_MM
+                else target_pts
+            )
+            bridged = entry_bridge + tail
+            if underlay_pts:
+                underlay_pts = bridged
+            else:
+                top_pts = bridged
+
+    if underlay_pts:
+        u_stitches = _pts_to_stitches(underlay_pts)
+        if u_stitches:
+            runs.append(StitchRun(stitches=u_stitches, is_underlay=True))
+        # Connect underlay end to top-fill start via inset perimeter inside top run
+        # so the underlay run itself stays 100% strictly inside underlay_rect.
+        if _dist(underlay_pts[-1], top_pts[0]) > 0.35:
+            peri = walk_rect_perimeter(raw_rect, underlay_pts[-1], top_pts[0], max_stitch_len)
+            if peri:
+                bridge_pts = list(peri)
+                _append_leg(bridge_pts, top_pts[0], max_stitch_len)
+                top_pts = bridge_pts + top_pts[1:]
+
+    if exit_hint is not None and _dist(top_pts[-1], exit_hint) > 0.15:
+        peri_exit = walk_rect_perimeter(raw_rect, top_pts[-1], exit_hint, max_stitch_len)
+        for target in peri_exit:
+            _append_leg(top_pts, target, max_stitch_len)
+
+    t_stitches = _pts_to_stitches(top_pts)
+    if t_stitches:
+        runs.append(StitchRun(stitches=t_stitches, is_underlay=False))
+    return runs
+
+
+def _generate_contour_fill(
+    raw_rect: tuple[float, float, float, float],
+    params: FillParams,
+    entry_hint: tuple[float, float] | None,
+    exit_hint: tuple[float, float] | None,
+) -> list[StitchRun]:
+    """Generate outward concentric rectangular contour spiral (skips orthogonal underlay)."""
+    x0, y0, x1, y1 = raw_rect
+    pull = max(0.0, params.pull_compensation_mm)
+    max_stitch_len = _effective_max_stitch_len(params)
+    row_spacing = max(0.05, params.row_spacing_mm)
+
+    exp = (x0 - pull, y0 - pull, x1 + pull, y1 + pull)
+    ew = exp[2] - exp[0]
+    eh = exp[3] - exp[1]
+    if ew <= _DEDUP_EPS_MM or eh <= _DEDUP_EPS_MM:
+        return []
+
+    rings: list[tuple[float, float, float, float]] = []
+    ring_idx = 0
+    while True:
+        inset = ring_idx * row_spacing
+        rx0 = exp[0] + inset
+        ry0 = exp[1] + inset
+        rx1 = exp[2] - inset
+        ry1 = exp[3] - inset
+        if (rx1 - rx0) < 0.5 * row_spacing - 1e-9 or (ry1 - ry0) < 0.5 * row_spacing - 1e-9:
+            break
+        rings.append((rx0, ry0, rx1, ry1))
+        ring_idx += 1
+
+    if not rings:
+        # Micro-pixel fallback: single centerline along longer axis.
+        if ew >= eh:
+            ymid = 0.5 * (exp[1] + exp[3])
+            pts = subdivide_segment((exp[0], ymid), (exp[2], ymid), max_stitch_len)
+        else:
+            xmid = 0.5 * (exp[0] + exp[2])
+            pts = subdivide_segment((xmid, exp[1]), (xmid, exp[3]), max_stitch_len)
+        stitches = _pts_to_stitches(pts)
+        return [StitchRun(stitches=stitches, is_underlay=False)] if stitches else []
+
+    outer_corners = _rect_corners(rings[0])
+    if entry_hint is not None:
+        entry_idx = min(range(4), key=lambda idx: _dist(entry_hint, outer_corners[idx]))
+    elif exit_hint is not None:
+        entry_idx = min(range(4), key=lambda idx: _dist(exit_hint, outer_corners[idx]))
+    else:
+        entry_idx = 0
+
+    exit_idx = (
+        min(range(4), key=lambda idx: _dist(exit_hint, outer_corners[idx]))
+        if exit_hint is not None
+        else entry_idx
+    )
+
+    inner_corners = _rect_corners(rings[-1])
+    pts: list[tuple[float, float]] = [outer_corners[entry_idx]]
+    if entry_hint is not None:
+        rx0, ry0, rx1, ry1 = rings[0]
+        px, py = float(entry_hint[0]), float(entry_hint[1])
+        outside_strict_interior = not (
+            rx0 + _DEDUP_EPS_MM < px < rx1 - _DEDUP_EPS_MM
+            and ry0 + _DEDUP_EPS_MM < py < ry1 - _DEDUP_EPS_MM
+        )
+        if outside_strict_interior:
+            boundary_pt = _project_to_rect_boundary(entry_hint, rings[0])
+            if (
+                _dist(entry_hint, boundary_pt) <= 0.15
+                and _dist(boundary_pt, outer_corners[entry_idx]) > _DEDUP_EPS_MM
+            ):
+                pts = [boundary_pt]
+                _append_leg(pts, outer_corners[entry_idx], max_stitch_len)
+    if len(rings) > 1:
+        _append_leg(pts, inner_corners[entry_idx], max_stitch_len)
+
+    # Step outward through concentric rings so the final ring ends near exit_hint.
+    for k in range(len(rings) - 1, -1, -1):
+        corners = _rect_corners(rings[k])
+        for offset in range(4):
+            next_corner = corners[(entry_idx + offset + 1) % 4]
+            _append_leg(pts, next_corner, max_stitch_len)
+        if k > 0:
+            outer_step = _rect_corners(rings[k - 1])[entry_idx]
+            _append_leg(pts, outer_step, max_stitch_len)
+
+    # Walk along the outermost perimeter to exit_idx without crossing inner rings.
+    if exit_idx != entry_idx:
+        cw_steps = (exit_idx - entry_idx) % 4
+        ccw_steps = (entry_idx - exit_idx) % 4
+        step_dir = 1 if cw_steps <= ccw_steps else -1
+        steps = min(cw_steps, ccw_steps)
+        curr_idx = entry_idx
+        for _ in range(steps):
+            curr_idx = (curr_idx + step_dir) % 4
+            _append_leg(pts, outer_corners[curr_idx], max_stitch_len)
+
+    stitches = _pts_to_stitches(pts)
+    return [StitchRun(stitches=stitches, is_underlay=False)] if stitches else []
+
+
+def _generate_circular_fill(
+    raw_rect: tuple[float, float, float, float],
+    params: FillParams,
+    entry_hint: tuple[float, float] | None,
+    exit_hint: tuple[float, float] | None,
+) -> list[StitchRun]:
+    """Generate Liang-Barsky clipped Archimedean spiral with perimeter corner connectors."""
+    x0, y0, x1, y1 = raw_rect
+    pull = max(0.0, params.pull_compensation_mm)
+    max_stitch_len = _effective_max_stitch_len(params)
+    s = max(0.05, params.row_spacing_mm)
+
+    exp = (x0 - pull, y0 - pull, x1 + pull, y1 + pull)
+    ew = exp[2] - exp[0]
+    eh = exp[3] - exp[1]
+    if ew <= _DEDUP_EPS_MM or eh <= _DEDUP_EPS_MM:
+        return []
+
+    cx = 0.5 * (exp[0] + exp[2])
+    cy = 0.5 * (exp[1] + exp[3])
+    r_max = 0.5 * math.hypot(ew, eh)
+    if r_max <= _DEDUP_EPS_MM:
+        return []
+
+    r0 = min(0.2, 0.15 * min(ew, eh))
+    if r0 >= r_max:
+        r0 = 0.5 * r_max
+
+    # Use constant chord-step approximation on r = coeff * theta so arc stitches stay smooth,
+    # scaling chord_step on oversized pixels so large spirals complete cleanly within budget.
+    coeff = s / (2.0 * math.pi)
+    theta = r0 / coeff
+    # Sweep one turn-step past r_max so all four corner triangles clip cleanly.
+    r_outer = r_max + s
+    theta_end = r_outer / coeff
+    est_arc_len = (math.pi * max(0.0, r_outer * r_outer - r0 * r0) / s) + max(0.0, r_outer - r0)
+    chord_step = min(max_stitch_len, max(0.25, est_arc_len / 50000.0))
+
+    spiral_pts: list[tuple[float, float]] = [(cx + r0 * math.cos(theta), cy + r0 * math.sin(theta))]
+    max_steps = max(
+        100000,
+        min(500000, math.ceil(est_arc_len / max(chord_step, _MIN_STITCH_LENGTH_MM)) + 1024),
+    )
+    for _ in range(max_steps):
+        if theta >= theta_end:
+            break
+        r_curr = coeff * theta
+        dtheta = min(math.pi / 4.0, chord_step / max(r_curr, 1e-4))
+        theta = min(theta_end, theta + dtheta)
+        r_next = coeff * theta
+        spiral_pts.append((cx + r_next * math.cos(theta), cy + r_next * math.sin(theta)))
+
+    pts: list[tuple[float, float]] = []
+    if entry_hint is not None:
+        entry_anchor = _clamp_point_to_rect(entry_hint, exp)
+        pts.extend(subdivide_segment(entry_anchor, spiral_pts[0], max_stitch_len))
+    else:
+        pts.append(spiral_pts[0])
+
+    pen_at = pts[-1]
+    for idx in range(len(spiral_pts) - 1):
+        clipped = clip_line_to_rect(spiral_pts[idx], spiral_pts[idx + 1], exp)
+        if clipped is None:
+            continue
+        q0, q1 = clipped
+        # Route re-entering outer corner arcs along the inset perimeter instead of crossing the center.
+        if _dist(pen_at, q0) > 1e-4:
+            peri = walk_rect_perimeter(exp, pen_at, q0, max_stitch_len)
+            for target in peri:
+                _append_leg(pts, target, max_stitch_len)
+            _append_leg(pts, q0, max_stitch_len)
+        _append_leg(pts, q1, max_stitch_len)
+        pen_at = pts[-1]
+
+    if exit_hint is not None:
+        exit_anchor = _clamp_point_to_rect(exit_hint, exp)
+        if _dist(pen_at, exit_anchor) > 0.15:
+            peri_exit = walk_rect_perimeter(exp, pen_at, exit_anchor, max_stitch_len)
+            for target in peri_exit:
+                _append_leg(pts, target, max_stitch_len)
+            _append_leg(pts, exit_anchor, max_stitch_len)
+
+    stitches = _pts_to_stitches(pts)
+    return [StitchRun(stitches=stitches, is_underlay=False)] if stitches else []
+
+
+def _generate_cross_stitch(
+    raw_rect: tuple[float, float, float, float],
+    params: FillParams,
+    entry_hint: tuple[float, float] | None,
+    exit_hint: tuple[float, float] | None,
+) -> list[StitchRun]:
+    """Generate pixel X-stitch with consistent global diagonal layer order (BL<->TR under BR<->TL)."""
+    x0, y0, x1, y1 = raw_rect
+    w = x1 - x0
+    h = y1 - y0
+    if w <= _DEDUP_EPS_MM or h <= _DEDUP_EPS_MM:
+        return []
+
+    max_stitch_len = _effective_max_stitch_len(params)
+    passes = 2 if int(params.cross_stitch_passes) >= 2 else 1
+
+    margin = min(0.12, 0.08 * min(w, h))
+    inset_box = (x0 + margin, y0 + margin, x1 - margin, y1 - margin)
+    tl = (inset_box[0], inset_box[1])
+    tr = (inset_box[2], inset_box[1])
+    bl = (inset_box[0], inset_box[3])
+    br = (inset_box[2], inset_box[3])
+
+    entry_anchor = (
+        _project_to_rect_boundary(entry_hint, inset_box) if entry_hint is not None else None
+    )
+
+    # Always stitch under-diagonal (BL <-> TR) first across all pixels.
+    if entry_anchor is not None and _dist(entry_anchor, tr) < _dist(entry_anchor, bl):
+        u_start, u_end = tr, bl
+    else:
+        u_start, u_end = bl, tr
+
+    # Route adjacent corner entries along the inset perimeter edge to u_start.
+    if (
+        entry_hint is not None
+        and entry_anchor is not None
+        and _dist(entry_hint, entry_anchor) <= 0.35
+        and _dist(entry_anchor, u_start) > _DEDUP_EPS_MM
+    ):
+        pts: list[tuple[float, float]] = [entry_anchor]
+        _append_leg(pts, u_start, max_stitch_len)
+    else:
+        pts = [u_start]
+    for p_idx in range(passes):
+        target = u_end if (p_idx % 2 == 0) else u_start
+        _append_leg(pts, target, max_stitch_len)
+
+    # Choose top-diagonal (BR <-> TL) endpoint order closest to exit_hint without swapping layer order.
+    if exit_hint is not None:
+        if passes % 2 == 0:
+            # Even pass counts finish back at t_start after tracing t_start -> t_end -> t_start.
+            t_start, t_end = (br, tl) if _dist(exit_hint, br) <= _dist(exit_hint, tl) else (tl, br)
+        else:
+            t_start, t_end = (tl, br) if _dist(exit_hint, br) < _dist(exit_hint, tl) else (br, tl)
+    else:
+        t_start, t_end = br, tl
+
+    # Step along inset perimeter box edge from under-diagonal end to top-diagonal start.
+    _append_leg(pts, t_start, max_stitch_len)
+    for p_idx in range(passes):
+        target = t_end if (p_idx % 2 == 0) else t_start
+        _append_leg(pts, target, max_stitch_len)
+
+    # Route adjacent corner exits along the inset perimeter edge from top-diagonal end.
+    if exit_hint is not None and _dist(pts[-1], exit_hint) > 0.35:
+        exit_anchor = _project_to_rect_boundary(exit_hint, inset_box)
+        if _dist(exit_anchor, exit_hint) <= 0.35 and _dist(pts[-1], exit_anchor) > _DEDUP_EPS_MM:
+            _append_leg(pts, exit_anchor, max_stitch_len)
+
+    stitches = _pts_to_stitches(pts)
+    return [StitchRun(stitches=stitches, is_underlay=False)] if stitches else []
+
+
+def generate_rect_stitches(
+    rect: PixelRect | tuple[float, float, float, float],
+    angle_deg: float,
+    params: Any,
+    entry_hint: tuple[float, float] | None = None,
+    exit_hint: tuple[float, float] | None = None,
+) -> list[StitchRun]:
+    """Digitize one axis-aligned local pixel rectangle using ``params.fill_method``.
+
+    Args:
+        rect: Local ``PixelRect`` or 4-tuple ``(x0, y0, x1, y1)`` in millimetres.
+        angle_deg: Primary scanline angle in degrees (used by ``auto_fill`` and
+            ``legacy_fill``).
+        params: ``FillParams`` or duck-typed ``EmbroideryParameters`` instance.
+        entry_hint: Previous needle coordinate ``(x, y)`` used to orient entry.
+        exit_hint: Upcoming target coordinate ``(x, y)`` used to orient exit.
+
+    Returns:
+        Ordered list of ``StitchRun`` items (underlay first when enabled).
+
+    Raises:
+        ValueError: If ``params.fill_method`` is not in ``SUPPORTED_FILL_METHODS``.
+
+    Example:
+        >>> runs = generate_rect_stitches(PixelRect(0, 0, 2.5, 2.5), 0.0, FillParams())
+        >>> len(runs) >= 1
+        True
+    """
+    raw_rect = extract_rect_bounds(rect)
+    fill_params = FillParams.from_obj(params)
+    method = fill_params.fill_method
+
+    if method == "auto_fill":
+        return _generate_scanline_fill(
+            raw_rect,
+            angle_deg,
+            fill_params,
+            allow_stagger=True,
+            entry_hint=entry_hint,
+            exit_hint=exit_hint,
+        )
+    if method == "legacy_fill":
+        return _generate_scanline_fill(
+            raw_rect,
+            angle_deg,
+            fill_params,
+            allow_stagger=False,
+            entry_hint=entry_hint,
+            exit_hint=exit_hint,
+        )
+    if method == "contour_fill":
+        return _generate_contour_fill(raw_rect, fill_params, entry_hint, exit_hint)
+    if method == "circular_fill":
+        return _generate_circular_fill(raw_rect, fill_params, entry_hint, exit_hint)
+    if method == "cross_stitch":
+        return _generate_cross_stitch(raw_rect, fill_params, entry_hint, exit_hint)
+    raise ValueError(f"Unsupported fill_method: {method!r}")

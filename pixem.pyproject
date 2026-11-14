@@ -4,6 +4,15 @@
         "src/canvas.py",
         "src/deselectable_list_widget.py",
         "src/document.py",
+        "src/embroidery/__init__.py",
+        "src/embroidery/exporter.py",
+        "src/embroidery/fills.py",
+        "src/embroidery/model.py",
+        "src/embroidery/planner.py",
+        "src/embroidery/running.py",
+        "src/embroidery/threads.py",
+        "src/embroidery/transform.py",
+        "src/embroidery_export_dialog.py",
         "src/export_svg.py",
         "src/font_dialog.py",
         "src/image_parser.py",
@@ -15,6 +24,7 @@
         "src/partition.py",
         "src/partition_dialog.py",
         "src/path_finder.py",
+        "src/pixel_editor_dialog.py",
         "src/preference_dialog.py",
         "src/preferences.py",
         "src/res/rc_resources.py",
@@ -24,6 +34,8 @@
         "src/shape.py",
         "src/state.py",
         "src/state_properties.py",
+        "src/stitch_cache.py",
+        "src/stitch_player_widget.py",
         "src/undo_commands.py"
     ]
 }

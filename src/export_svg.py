@@ -1,6 +1,11 @@
 # Pixem
 # Copyright 2024 - Ricardo Quesada
 
+# TEMPORARY LEGACY EXPORTER:
+# Preserved temporarily for Ink/Stitch-compatible SVG export backwards compatibility.
+# Direct machine-embroidery export (.pes, .dst, .exp, .jef, .vp3, .pec, .xxx,
+# .u01, .csv) is handled by `embroidery.StitchPlanner` and `embroidery.EmbroideryExporter`.
+
 import logging
 import os.path
 from dataclasses import asdict
@@ -16,8 +21,11 @@ logger = logging.getLogger(__name__)
 
 class ExportToSvg:
     """
+    TEMPORARY LEGACY EXPORTER.
+
     Handles the exporting of project layers to an SVG file format compatible
-    with the Ink/Stitch extension for Inkscape.
+    with the Ink/Stitch extension for Inkscape. For direct machine embroidery
+    formats, use ``embroidery.StitchPlanner`` and ``embroidery.EmbroideryExporter``.
 
     This class takes layer data, including pixel shapes (Rects) and connecting
     paths (Paths), and translates them into SVG elements with the necessary
@@ -66,13 +74,18 @@ class ExportToSvg:
             angle: The angle of the fill stitches.
             embroidery_params: Embroidery parameters for the layer.
         """
+        svg_fill_method = (
+            "auto_fill"
+            if embroidery_params.fill_method == "cross_stitch"
+            else embroidery_params.fill_method
+        )
         file.write(
             f'{indent}<rect x="{x * pixel_size[0]}" y="{y * pixel_size[1]}" '
             f'width="{pixel_size[0]}" height="{pixel_size[1]}" '
             f'fill="{color}" '
             f'id="pixel_{layer_idx}_{x}_{y}_{angle}" '
             f'style="display:inline;stroke:none" '
-            f'inkstitch:fill_method="{embroidery_params.fill_method}" '
+            f'inkstitch:fill_method="{svg_fill_method}" '
             f'inkstitch:angle="{angle}" '
             f'inkstitch:max_stitch_length_mm="{embroidery_params.max_stitch_length_mm}" '
             f'inkstitch:pull_compensation_mm="{embroidery_params.pull_compensation_mm}" '
@@ -198,7 +211,7 @@ class ExportToSvg:
                 f.write(f"  <!--  layer uuid: {layer.uuid}, name: {layer.name} -->\n")
                 f.write(
                     "  <!-- layer embroidery params\n"
-                    f'    {asdict(layer.embroidery_params)}"\n'
+                    f"    {asdict(layer.embroidery_params)}\n"
                     "  -->\n"
                 )
                 name = layer.name
@@ -255,7 +268,7 @@ class ExportToSvg:
                                 layer.embroidery_params,
                             )
                         else:
-                            raise Exception(f"Unknown shape type: {shape}")
+                            raise TypeError(f"Unknown shape type: {shape}")
 
                     # partition
                     f.write("    </g>\n")

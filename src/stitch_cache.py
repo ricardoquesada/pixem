@@ -1,0 +1,887 @@
+# Pixem
+# Copyright 2025 - Ricardo Quesada
+
+"""Two-tier stitch plan and raster tile cache for machine embroidery preview.
+
+Architecture:
+    - **Tier 1 (Local Geometry):** Maps ``layer.uuid`` to ``(fingerprint, LocalLayerPlan)``.
+      The fingerprint ignores ``position``, ``rotation``, and selection so moving
+      or rotating a layer avoids re-digitization. Large layers exceeding
+      ``ASYNC_PIXEL_THRESHOLD`` run off-thread using immutable pure-Python snapshots.
+    - **Tier 2 (Raster Tiles):** Bounded LRU cache mapping a ``Tier2CacheKey``
+      to pre-rendered ``QImage`` stitch and optional jump overlays snapped to
+      device pixels.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import logging
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+import shiboken6
+from PySide6.QtCore import QObject, QRectF, QRunnable, Qt, QThreadPool, Signal, Slot
+from PySide6.QtGui import QImage
+
+from embroidery import FillParams, LocalLayerPlan, StitchPlan, StitchPlanner
+from layer import EmbroideryParameters, Layer
+from state_properties import StatePropertyFlags
+
+if TYPE_CHECKING:
+    from state import State
+
+ASYNC_PIXEL_THRESHOLD = 2500
+MAX_TIER2_CACHE_ENTRIES = 256
+MAX_TIER2_CACHE_BYTES = 256 * 1024 * 1024
+
+logger = logging.getLogger(__name__)
+
+
+def _safe_digitize_layer(
+    planner: StitchPlanner,
+    layer_obj: Any,
+    layer_uuid: str,
+    cancel_event: threading.Event | None = None,
+) -> LocalLayerPlan:
+    """Digitize one layer, returning an empty plan on unexpected failure."""
+    try:
+        return planner.digitize_local_layer(layer_obj, cancel_event=cancel_event)
+    except Exception as exc:
+        logger.exception("Failed to digitize layer %s", layer_uuid)
+        return LocalLayerPlan(
+            layer_uuid=layer_uuid,
+            runs=[],
+            warnings=(f"Digitization failed for layer {layer_uuid}: {exc}",),
+        )
+
+
+class Tier2CacheKey(NamedTuple):
+    """Structured Tier-2 raster cache key matching canvas viewport and block state."""
+
+    layer_uuid: str
+    view_mode: int
+    bg_color: str
+    zoom: float
+    scale: float
+    dpr: float
+    show_underlay: bool
+    selected_partition_uuid: str | None
+    block_hash: str
+
+
+@dataclass(frozen=True)
+class Tier2Entry:
+    """Cached rasterized stitch and optional jump images aligned to exact world-mm bounds."""
+
+    stitch_image: QImage
+    jump_image: QImage | None
+    bounds_mm: QRectF
+
+    @property
+    def size_bytes(self) -> int:
+        """Return total pixel byte footprint held by cached QImage surfaces."""
+        return int(self.stitch_image.sizeInBytes()) + (
+            int(self.jump_image.sizeInBytes()) if self.jump_image is not None else 0
+        )
+
+
+@dataclass(frozen=True)
+class _PointSnapshot:
+    x: float
+    y: float
+
+
+@dataclass(frozen=True)
+class _RectSnapshot:
+    x: int
+    y: int
+
+
+@dataclass(frozen=True)
+class _PathSnapshot:
+    path: tuple[_PointSnapshot, ...]
+
+
+@dataclass(frozen=True)
+class _PartitionSnapshot:
+    color: str
+    route: tuple[Any, ...]
+
+
+@dataclass(frozen=True)
+class _LayerPropsSnapshot:
+    position: tuple[float, float]
+    rotation: int
+    pixel_size: tuple[float, float]
+    visible: bool
+    opacity: float
+
+
+@dataclass(frozen=True)
+class _LayerSnapshot:
+    """Immutable pure-Python snapshot safe to digitize on a worker thread."""
+
+    uuid: str
+    image_size_px: tuple[int, int]
+    properties: _LayerPropsSnapshot
+    embroidery_params: EmbroideryParameters
+    partitions: dict[str, _PartitionSnapshot]
+
+
+class _DigitizeWorkerSignals(QObject):
+    """Qt signal carrier for background layer digitization runnables."""
+
+    finished = Signal(int, object)
+
+
+class _DigitizeWorker(QRunnable):
+    """Background worker computing Tier-1 LocalLayerPlans from immutable snapshots."""
+
+    def __init__(
+        self,
+        generation_id: int,
+        jobs: list[tuple[tuple, _LayerSnapshot]],
+        planner: StitchPlanner,
+        cancel_event: threading.Event,
+    ):
+        super().__init__()
+        self.setAutoDelete(True)
+        self._generation_id = generation_id
+        self._jobs = jobs
+        self._planner = planner
+        self._cancel_event = cancel_event
+        self.signals = _DigitizeWorkerSignals()
+
+    def run(self) -> None:
+        """Digitize each snapshot job unless cancelled, then emit results to GUI thread."""
+        results: dict[str, tuple[tuple, LocalLayerPlan]] = {}
+        for fingerprint, layer_snap in self._jobs:
+            if self._cancel_event.is_set():
+                return
+            local_plan = _safe_digitize_layer(
+                self._planner,
+                layer_snap,
+                layer_snap.uuid,
+                cancel_event=self._cancel_event,
+            )
+            results[layer_snap.uuid] = (fingerprint, local_plan)
+
+        if self._cancel_event.is_set():
+            return
+
+        try:
+            self.signals.finished.emit(self._generation_id, results)
+        except RuntimeError:
+            # Qt signal carrier may already be destroyed during tab or app shutdown.
+            pass
+
+
+def _is_layer_active(layer: Layer) -> bool:
+    return bool(layer.properties.visible and layer.properties.opacity > 0.0)
+
+
+def _count_layer_pixels(layer: Layer) -> int:
+    count = 0
+    for partition in layer.partitions.values():
+        for shape in getattr(partition, "route", ()) or ():
+            if hasattr(shape, "x") and hasattr(shape, "y") and not hasattr(shape, "path"):
+                count += 1
+    return count
+
+
+def _hash_partitions(partitions: dict[str, Any]) -> bytes:
+    hasher = hashlib.blake2b(digest_size=16)
+    for partition_uuid, partition in partitions.items():
+        hasher.update(str(partition_uuid).encode("utf-8"))
+        hasher.update(b"\x00")
+        raw_color = getattr(partition, "color", "") or ""
+        color_str = raw_color.name() if hasattr(raw_color, "name") else str(raw_color)
+        hasher.update(color_str.encode("utf-8"))
+        hasher.update(b"\x00")
+        for shape in getattr(partition, "route", ()) or ():
+            if hasattr(shape, "path"):
+                hasher.update(b"P")
+                for pt in shape.path:
+                    hasher.update(f"{float(pt.x):.6f},{float(pt.y):.6f};".encode("ascii"))
+            elif hasattr(shape, "x") and hasattr(shape, "y"):
+                hasher.update(f"R{int(shape.x)},{int(shape.y)};".encode("ascii"))
+            else:
+                hasher.update(repr(shape).encode("utf-8"))
+        hasher.update(b"\x01")
+    return hasher.digest()
+
+
+def _compute_tier1_fingerprint(layer: Layer) -> tuple:
+    """Compute a layer-local fingerprint invariant to position and rotation.
+
+    Captures image dimensions, physical pixel size, fill parameters, and
+    partition routes so interactive drags keep Tier 1 valid.
+    """
+    fill_params = FillParams.from_obj(layer.embroidery_params)
+    tier1_params = (
+        fill_params.pull_compensation_mm,
+        fill_params.max_stitch_length_mm,
+        fill_params.fill_method,
+        fill_params.odd_pixel_angle_degrees,
+        fill_params.even_pixel_angle_degrees,
+        fill_params.fill_underlay,
+        fill_params.row_spacing_mm,
+        fill_params.cross_stitch_passes,
+    )
+    return (
+        int(layer.image.width()),
+        int(layer.image.height()),
+        round(float(layer.properties.pixel_size[0]), 6),
+        round(float(layer.properties.pixel_size[1]), 6),
+        tier1_params,
+        _hash_partitions(layer.partitions),
+    )
+
+
+def _snapshot_layer(layer: Layer) -> _LayerSnapshot:
+    """Copy a live ``Layer`` into a thread-safe pure-Python snapshot on the GUI thread.
+
+    Avoids touching Qt objects (``QImage``, ``QColor``, ``Layer``) from worker threads.
+    """
+    partitions_snap: dict[str, _PartitionSnapshot] = {}
+    for partition_uuid, partition in layer.partitions.items():
+        raw_color = getattr(partition, "color", "#000000") or "#000000"
+        color_str = raw_color.name() if hasattr(raw_color, "name") else str(raw_color)
+        route_snaps: list[Any] = []
+        for shape in getattr(partition, "route", ()) or ():
+            if hasattr(shape, "path"):
+                pts = tuple(_PointSnapshot(float(pt.x), float(pt.y)) for pt in shape.path)
+                route_snaps.append(_PathSnapshot(pts))
+            elif hasattr(shape, "x") and hasattr(shape, "y"):
+                route_snaps.append(_RectSnapshot(int(shape.x), int(shape.y)))
+        partitions_snap[str(partition_uuid)] = _PartitionSnapshot(
+            color=color_str,
+            route=tuple(route_snaps),
+        )
+
+    props = layer.properties
+    return _LayerSnapshot(
+        uuid=str(layer.uuid),
+        image_size_px=(int(layer.image.width()), int(layer.image.height())),
+        properties=_LayerPropsSnapshot(
+            position=(float(props.position[0]), float(props.position[1])),
+            rotation=int(props.rotation),
+            pixel_size=(float(props.pixel_size[0]), float(props.pixel_size[1])),
+            visible=bool(props.visible),
+            opacity=float(props.opacity),
+        ),
+        embroidery_params=copy.deepcopy(layer.embroidery_params),
+        partitions=partitions_snap,
+    )
+
+
+def _feed_block_to_hasher(
+    hasher: Any,
+    local_block_idx: int,
+    block: Any,
+) -> None:
+    hasher.update(f"B{local_block_idx}:{block.color_hex}:{block.thread.hex_color};".encode())
+    for run in block.runs:
+        hasher.update(
+            f"R{int(run.trim_before)}{int(run.is_underlay)}{run.partition_uuid or ''}:".encode()
+        )
+        for stitch in run.stitches:
+            hasher.update(
+                f"{stitch.x_mm:.4f},{stitch.y_mm:.4f},{int(stitch.command)};".encode("ascii")
+            )
+
+
+def compute_plan_layer_stitch_digests(plan: StitchPlan | None) -> dict[str, bytes]:
+    """Compute per-layer BLAKE2b stitch geometry digests in a single O(S) pass."""
+    if plan is None:
+        return {}
+    hashers: dict[str, Any] = {}
+    local_counts: dict[str, int] = {}
+    for block in plan.blocks:
+        layer_uuid = block.layer_uuid
+        if not layer_uuid:
+            continue
+        local_idx = local_counts.get(layer_uuid, 0)
+        local_counts[layer_uuid] = local_idx + 1
+        hasher = hashers.get(layer_uuid)
+        if hasher is None:
+            hasher = hashlib.blake2b(digest_size=16)
+            hashers[layer_uuid] = hasher
+        _feed_block_to_hasher(hasher, local_idx, block)
+    return {uid: h.digest() for uid, h in hashers.items()}
+
+
+def compute_layer_block_hash(
+    layer: Layer,
+    plan: StitchPlan | None,
+    show_pixel_underlay: bool,
+    *,
+    precomputed_stitch_digest: bytes | None = None,
+) -> str:
+    """Hash a layer's assembled stitch blocks and optional underlay metadata.
+
+    Used inside Tier-2 cache keys to detect stitch geometry or underlay changes
+    after Tier-2 world assembly completes.
+
+    Args:
+        layer: Target layer.
+        plan: Assembled project ``StitchPlan``, or None.
+        show_pixel_underlay: Whether the faint pixel underlay is enabled.
+        precomputed_stitch_digest: Optional cached 16-byte layer stitch digest.
+
+    Returns:
+        32-character hexadecimal BLAKE2b digest.
+    """
+    if precomputed_stitch_digest is None:
+        stitch_hasher = hashlib.blake2b(digest_size=16)
+        has_blocks = False
+        if plan is not None:
+            local_idx = 0
+            for block in plan.blocks:
+                if block.layer_uuid != layer.uuid:
+                    continue
+                _feed_block_to_hasher(stitch_hasher, local_idx, block)
+                local_idx += 1
+                has_blocks = True
+        stitch_digest = stitch_hasher.digest() if has_blocks else b""
+    else:
+        stitch_digest = precomputed_stitch_digest
+
+    hasher = hashlib.blake2b(digest_size=16)
+    hasher.update(stitch_digest)
+    if show_pixel_underlay:
+        props = layer.properties
+        hasher.update(
+            (
+                f"U{props.opacity:.4f}:{int(layer.image.cacheKey())}:"
+                f"{props.position[0]:.4f},{props.position[1]:.4f},{int(props.rotation)},"
+                f"{props.pixel_size[0]:.4f},{props.pixel_size[1]:.4f}"
+            ).encode("ascii")
+        )
+    return hasher.hexdigest()
+
+
+class StitchPlanCache(QObject):
+    """Coordinates Tier-1 local geometry caching, async digitization, and Tier-2 rasters.
+
+    Tier 1 maps ``layer.uuid -> (tier1_fingerprint, LocalLayerPlan)`` so changing
+    layer ``position`` or ``rotation`` never re-digitizes fill geometry.
+    Tier 2 maps ``Tier2CacheKey`` tuples to pre-rasterized ``Tier2Entry`` tiles.
+    """
+
+    plan_updated = Signal(object)
+    digitization_started = Signal()
+    digitization_finished = Signal()
+
+    def __init__(
+        self,
+        state: State | None = None,
+        parent: QObject | None = None,
+        planner: StitchPlanner | None = None,
+        async_pixel_threshold: int = ASYNC_PIXEL_THRESHOLD,
+        thread_pool: QThreadPool | None = None,
+        max_tier2_entries: int = MAX_TIER2_CACHE_ENTRIES,
+        max_tier2_bytes: int = MAX_TIER2_CACHE_BYTES,
+    ):
+        """Initialize the two-tier stitch cache and optionally bind a ``State``.
+
+        Args:
+            state: Optional ``State`` whose signals invalidate cached tiers.
+            parent: Optional Qt parent ``QObject``.
+            planner: Optional custom ``StitchPlanner``.
+            async_pixel_threshold: Dirty pixel count above which digitization
+                runs asynchronously on ``thread_pool``.
+            thread_pool: Optional ``QThreadPool`` override for testing.
+            max_tier2_entries: Maximum LRU raster tiles kept in Tier 2.
+            max_tier2_bytes: Maximum pixel byte footprint kept in Tier 2.
+        """
+        super().__init__(parent)
+        self._state: State | None = None
+        self._planner: StitchPlanner = planner if planner is not None else StitchPlanner()
+        self._async_pixel_threshold = int(async_pixel_threshold)
+        self._thread_pool = thread_pool if thread_pool is not None else QThreadPool.globalInstance()
+        self._max_tier2_entries = max(1, int(max_tier2_entries))
+        self._max_tier2_bytes = max(1, int(max_tier2_bytes))
+
+        self._tier1_cache: dict[str, tuple[tuple, LocalLayerPlan]] = {}
+        self._tier2_cache: OrderedDict[tuple, Tier2Entry] = OrderedDict()
+        self._current_plan: StitchPlan | None = None
+        self._layer_stitch_digests: dict[str, bytes] = {}
+        self._last_world_fingerprint: tuple | None = None
+
+        self._generation_id: int = 0
+        self._active_cancel_event: threading.Event | None = None
+        self._in_flight_jobs: dict[str, tuple] = {}
+        self._is_digitizing: bool = False
+        self._disposed: bool = False
+
+        if state is not None:
+            self.bind_state(state)
+
+    @property
+    def plan(self) -> StitchPlan | None:
+        return self._current_plan
+
+    @property
+    def planner(self) -> StitchPlanner:
+        return self._planner
+
+    @property
+    def is_digitizing(self) -> bool:
+        return self._is_digitizing
+
+    @property
+    def generation_id(self) -> int:
+        return self._generation_id
+
+    @property
+    def tier1_count(self) -> int:
+        return len(self._tier1_cache)
+
+    @property
+    def tier2_count(self) -> int:
+        return len(self._tier2_cache)
+
+    def bind_state(self, state: State | None) -> None:
+        """Bind cache invalidation hooks to a State instance."""
+        if self._disposed:
+            return
+        if state is not None and not shiboken6.isValid(state):
+            return
+        if state is self._state:
+            return
+        was_digitizing = self._cancel_active_worker(reset_digitizing=True, emit_signal=False)
+        self._unbind_state_signals()
+        self._generation_id += 1
+        self._tier1_cache.clear()
+        self._tier2_cache.clear()
+        self._current_plan = None
+        self._layer_stitch_digests.clear()
+        self._last_world_fingerprint = None
+
+        self._state = state
+        if state is not None:
+            state.layer_added.connect(self._on_layer_changed)
+            state.layer_removed.connect(self._on_layer_removed)
+            state.layer_property_changed.connect(self._on_layer_property_changed)
+            state.layer_pixels_changed.connect(self._on_layer_changed)
+            state.layer_embroidery_params_changed.connect(self._on_layer_changed)
+            state.partition_route_updated.connect(self._on_partition_changed)
+            state.layer_partitions_changed.connect(self._on_layer_changed)
+            state.layers_reordered.connect(self._on_layers_reordered)
+            state.state_property_changed.connect(self._on_state_property_changed)
+
+        if was_digitizing and not self._disposed and shiboken6.isValid(self):
+            self.digitization_finished.emit()
+
+    def unbind_state(self) -> None:
+        """Cancel any active worker and disconnect signal handlers from the bound State."""
+        was_digitizing = self._cancel_active_worker(reset_digitizing=True, emit_signal=False)
+        self._unbind_state_signals()
+        if was_digitizing and not self._disposed and shiboken6.isValid(self):
+            self.digitization_finished.emit()
+
+    def _unbind_state_signals(self) -> None:
+        state = self._state
+        self._state = None
+        if state is None or not shiboken6.isValid(self) or not shiboken6.isValid(state):
+            return
+
+        signal_slots = (
+            (state.layer_added, self._on_layer_changed),
+            (state.layer_removed, self._on_layer_removed),
+            (state.layer_property_changed, self._on_layer_property_changed),
+            (state.layer_pixels_changed, self._on_layer_changed),
+            (state.layer_embroidery_params_changed, self._on_layer_changed),
+            (state.partition_route_updated, self._on_partition_changed),
+            (state.layer_partitions_changed, self._on_layer_changed),
+            (state.layers_reordered, self._on_layers_reordered),
+            (state.state_property_changed, self._on_state_property_changed),
+        )
+        for sig, slot in signal_slots:
+            try:
+                sig.disconnect(slot)
+            except (RuntimeError, TypeError, SystemError):
+                pass
+
+    def cleanup(self) -> None:
+        """Cancel pending workers and release cached resources safely upon close."""
+        if not shiboken6.isValid(self):
+            return
+        self._disposed = True
+        self._generation_id += 1
+        self._cancel_active_worker(reset_digitizing=True, emit_signal=False)
+        self.unbind_state()
+        self._tier1_cache.clear()
+        self._tier2_cache.clear()
+        self._current_plan = None
+        self._layer_stitch_digests.clear()
+        self._last_world_fingerprint = None
+        self._is_digitizing = False
+
+    def get_layer_block_hash(
+        self,
+        layer: Layer,
+        plan: StitchPlan | None,
+        show_pixel_underlay: bool,
+    ) -> str:
+        """Return O(1) Tier-2 block hash using cached plan digests when available."""
+        precomputed = (
+            self._layer_stitch_digests.get(layer.uuid, b"")
+            if plan is not None and plan is self._current_plan
+            else None
+        )
+        return compute_layer_block_hash(
+            layer,
+            plan,
+            show_pixel_underlay,
+            precomputed_stitch_digest=precomputed,
+        )
+
+    def get_tier2(self, key: tuple) -> Tier2Entry | None:
+        """Return a cached Tier-2 raster entry and mark it recently used."""
+        if self._disposed:
+            return None
+        entry = self._tier2_cache.get(key)
+        if entry is None:
+            return None
+        self._tier2_cache.move_to_end(key)
+        return entry
+
+    def put_tier2(self, key: tuple, entry: Tier2Entry) -> None:
+        """Insert a Tier-2 raster entry with count- and byte-bounded LRU eviction."""
+        if self._disposed:
+            return
+        self._tier2_cache[key] = entry
+        self._tier2_cache.move_to_end(key)
+        total_bytes = sum(e.size_bytes for e in self._tier2_cache.values())
+        while self._tier2_cache and (
+            len(self._tier2_cache) > self._max_tier2_entries
+            or (len(self._tier2_cache) > 1 and total_bytes > self._max_tier2_bytes)
+        ):
+            _evicted_key, evicted_entry = self._tier2_cache.popitem(last=False)
+            total_bytes -= evicted_entry.size_bytes
+
+    def invalidate_tier2(self, layer_uuid: str | None = None) -> None:
+        """Invalidate either a specific layer's Tier-2 entries or all Tier-2 entries."""
+        if layer_uuid is None:
+            self._tier2_cache.clear()
+            return
+        stale_keys = [
+            key
+            for key in self._tier2_cache
+            if (key.layer_uuid if isinstance(key, Tier2CacheKey) else key[0]) == layer_uuid
+        ]
+        for key in stale_keys:
+            self._tier2_cache.pop(key, None)
+
+    def request_plan(self, state: State | None, allow_async: bool = True) -> StitchPlan | None:
+        """Return the current ``StitchPlan``, computing dirty layers sync or async.
+
+        Args:
+            state: Active project ``State``.
+            allow_async: When True and dirty pixels exceed ``async_pixel_threshold``,
+                start a background worker and return the previous plan immediately.
+
+        Returns:
+            Current or refreshed ``StitchPlan``, or None if disposed or invalid.
+        """
+        if state is None or self._disposed or not shiboken6.isValid(state):
+            return None
+        if self._state is None:
+            self.bind_state(state)
+        return self._sync_plan_internal(state, allow_async=allow_async, emit_signal=True)
+
+    def ensure_up_to_date(self, state: State | None) -> StitchPlan:
+        """Cancel pending workers, flush all dirty layers, and return the latest plan.
+
+        Used before synchronous export, stitch playback activation, and headless
+        MCP render or summary requests.
+
+        Args:
+            state: Active project ``State``.
+
+        Returns:
+            Up-to-date ``StitchPlan`` reflecting all current layers.
+        """
+        if self._disposed or state is None or not shiboken6.isValid(state):
+            hoop_mm = (
+                (float(state.hoop_size[0]) * 25.4, float(state.hoop_size[1]) * 25.4)
+                if state is not None and shiboken6.isValid(state)
+                else (100.0, 100.0)
+            )
+            return StitchPlan(hoop_size_mm=hoop_mm)
+        if self._state is not state:
+            self.bind_state(state)
+        was_digitizing = self._cancel_active_worker(reset_digitizing=True, emit_signal=False)
+        self._generation_id += 1
+        plan = self._sync_plan_internal(state, allow_async=False, emit_signal=True)
+        if (
+            was_digitizing
+            and not self._is_digitizing
+            and not self._disposed
+            and shiboken6.isValid(self)
+        ):
+            self.digitization_finished.emit()
+        return plan
+
+    def _cancel_active_worker(
+        self,
+        reset_digitizing: bool = True,
+        emit_signal: bool = True,
+    ) -> bool:
+        had_active = self._active_cancel_event is not None or bool(self._in_flight_jobs)
+        if self._active_cancel_event is not None:
+            self._active_cancel_event.set()
+            self._active_cancel_event = None
+        self._in_flight_jobs = {}
+        if had_active:
+            self._generation_id += 1
+
+        was_digitizing = self._is_digitizing
+        if reset_digitizing:
+            self._is_digitizing = False
+            if was_digitizing and emit_signal and not self._disposed and shiboken6.isValid(self):
+                self.digitization_finished.emit()
+        return was_digitizing
+
+    def _compute_world_fingerprint(
+        self,
+        state: State,
+        active_fps: dict[str, tuple],
+    ) -> tuple:
+        layer_entries = []
+        for layer in state.layers:
+            props = layer.properties
+            layer_entries.append(
+                (
+                    layer.uuid,
+                    bool(props.visible),
+                    round(float(props.opacity), 6),
+                    round(float(props.position[0]), 6),
+                    round(float(props.position[1]), 6),
+                    int(props.rotation),
+                    round(float(layer.embroidery_params.min_jump_stitch_length_mm), 6),
+                    active_fps.get(layer.uuid),
+                )
+            )
+        return (
+            round(float(state.hoop_size[0]), 6),
+            round(float(state.hoop_size[1]), 6),
+            tuple(layer_entries),
+        )
+
+    def _prune_removed_layers(self, state: State) -> None:
+        live_uuids = {layer.uuid for layer in state.layers}
+        for cached_uuid in list(self._tier1_cache):
+            if cached_uuid not in live_uuids:
+                self._tier1_cache.pop(cached_uuid, None)
+                self.invalidate_tier2(cached_uuid)
+
+    def _prune_stale_block_tier2(self, state: State, plan: StitchPlan) -> None:
+        if not self._tier2_cache:
+            return
+        valid_hashes = {
+            layer.uuid: (
+                self.get_layer_block_hash(layer, plan, False),
+                self.get_layer_block_hash(layer, plan, True),
+            )
+            for layer in state.layers
+        }
+        stale_keys = []
+        for key in self._tier2_cache:
+            if isinstance(key, Tier2CacheKey):
+                layer_uuid = key.layer_uuid
+                show_underlay = key.show_underlay
+                block_hash = key.block_hash
+            else:
+                layer_uuid = key[0]
+                show_underlay = bool(key[6])
+                block_hash = key[8]
+            hashes = valid_hashes.get(layer_uuid)
+            if hashes is None or block_hash != hashes[1 if show_underlay else 0]:
+                stale_keys.append(key)
+        for key in stale_keys:
+            self._tier2_cache.pop(key, None)
+
+    def _sync_plan_internal(
+        self,
+        state: State,
+        allow_async: bool,
+        emit_signal: bool,
+    ) -> StitchPlan:
+        self._prune_removed_layers(state)
+
+        active_fps: dict[str, tuple] = {}
+        dirty_layers: list[tuple[Layer, tuple]] = []
+        dirty_pixel_count = 0
+
+        for layer in state.layers:
+            if not _is_layer_active(layer):
+                continue
+            fp = _compute_tier1_fingerprint(layer)
+            active_fps[layer.uuid] = fp
+            cached = self._tier1_cache.get(layer.uuid)
+            if cached is None or cached[0] != fp:
+                dirty_layers.append((layer, fp))
+                dirty_pixel_count += _count_layer_pixels(layer)
+
+        if dirty_layers and allow_async and dirty_pixel_count > self._async_pixel_threshold:
+            dirty_fp_map = {layer.uuid: fp for layer, fp in dirty_layers}
+            if not (self._is_digitizing and self._in_flight_jobs == dirty_fp_map):
+                self._start_async_digitization(dirty_layers, dirty_fp_map)
+            if self._current_plan is not None:
+                return self._current_plan
+            return StitchPlan(
+                hoop_size_mm=(
+                    float(state.hoop_size[0]) * 25.4,
+                    float(state.hoop_size[1]) * 25.4,
+                )
+            )
+
+        was_digitizing = self._cancel_active_worker(reset_digitizing=True, emit_signal=False)
+        for layer, fp in dirty_layers:
+            local_plan = _safe_digitize_layer(self._planner, layer, layer.uuid)
+            self._tier1_cache[layer.uuid] = (fp, local_plan)
+
+        world_fp = self._compute_world_fingerprint(state, active_fps)
+        if self._current_plan is not None and world_fp == self._last_world_fingerprint:
+            if (
+                was_digitizing
+                and not self._is_digitizing
+                and emit_signal
+                and not self._disposed
+                and shiboken6.isValid(self)
+            ):
+                self.digitization_finished.emit()
+            return self._current_plan
+
+        local_plans = {layer_uuid: entry[1] for layer_uuid, entry in self._tier1_cache.items()}
+        plan = self._planner.assemble_project(
+            layers=state.layers,
+            local_plans=local_plans,
+            hoop_size_inches=state.hoop_size,
+        )
+        self._current_plan = plan
+        self._layer_stitch_digests = compute_plan_layer_stitch_digests(plan)
+        self._last_world_fingerprint = world_fp
+        self._prune_stale_block_tier2(state, plan)
+        if emit_signal and not self._disposed and shiboken6.isValid(self):
+            self.plan_updated.emit(plan)
+            if (
+                was_digitizing
+                and not self._is_digitizing
+                and not self._disposed
+                and shiboken6.isValid(self)
+            ):
+                self.digitization_finished.emit()
+        return plan
+
+    def _start_async_digitization(
+        self,
+        dirty_layers: list[tuple[Layer, tuple]],
+        dirty_fp_map: dict[str, tuple],
+    ) -> None:
+        """Snapshot dirty layers and enqueue a generation-tagged worker runnable."""
+        was_digitizing = self._is_digitizing
+        self._cancel_active_worker(reset_digitizing=False, emit_signal=False)
+        # Increment generation_id so stale queued results from superseded workers are ignored.
+        self._generation_id += 1
+        generation_id = self._generation_id
+        cancel_event = threading.Event()
+        self._active_cancel_event = cancel_event
+        self._in_flight_jobs = dirty_fp_map
+
+        jobs = [(fp, _snapshot_layer(layer)) for layer, fp in dirty_layers]
+        worker = _DigitizeWorker(
+            generation_id=generation_id,
+            jobs=jobs,
+            planner=self._planner,
+            cancel_event=cancel_event,
+        )
+        worker.signals.finished.connect(
+            self._on_worker_finished, Qt.ConnectionType.QueuedConnection
+        )
+        self._is_digitizing = True
+        if not was_digitizing and not self._disposed and shiboken6.isValid(self):
+            self.digitization_started.emit()
+        self._thread_pool.start(worker)
+
+    @Slot(int, object)
+    def _on_worker_finished(
+        self,
+        generation_id: int,
+        results: dict[str, tuple[tuple, LocalLayerPlan]],
+    ) -> None:
+        """Commit worker Tier-1 results if generation matches, then re-check dirty layers."""
+        if self._disposed or generation_id != self._generation_id:
+            return
+
+        for layer_uuid, pair in results.items():
+            self._tier1_cache[layer_uuid] = pair
+
+        self._in_flight_jobs = {}
+        self._active_cancel_event = None
+        if self._state is None:
+            self._is_digitizing = False
+            if not self._disposed and shiboken6.isValid(self):
+                self.digitization_finished.emit()
+            return
+
+        # Re-check whether layers mutated while the background worker ran.
+        still_dirty = False
+        for layer in self._state.layers:
+            if not _is_layer_active(layer):
+                continue
+            fp = _compute_tier1_fingerprint(layer)
+            cached = self._tier1_cache.get(layer.uuid)
+            if cached is None or cached[0] != fp:
+                still_dirty = True
+                break
+
+        if still_dirty:
+            self._sync_plan_internal(self._state, allow_async=True, emit_signal=True)
+            return
+
+        self._is_digitizing = False
+        self._sync_plan_internal(self._state, allow_async=False, emit_signal=True)
+        if not self._disposed and shiboken6.isValid(self):
+            self.digitization_finished.emit()
+
+    def _invalidate_layer_world_and_tier2(self, layer: Layer) -> None:
+        self._last_world_fingerprint = None
+        self.invalidate_tier2(layer.uuid)
+
+    @Slot(Layer)
+    def _on_layer_changed(self, layer: Layer) -> None:
+        self._invalidate_layer_world_and_tier2(layer)
+
+    @Slot(Layer)
+    def _on_layer_removed(self, layer: Layer) -> None:
+        self._tier1_cache.pop(layer.uuid, None)
+        self._invalidate_layer_world_and_tier2(layer)
+
+    @Slot(Layer)
+    def _on_layer_property_changed(self, layer: Layer) -> None:
+        # World transform or pixel size changed; Tier-1 fingerprint determines whether
+        # re-digitization is actually required (position/rotation stay Tier-1 hits).
+        self._invalidate_layer_world_and_tier2(layer)
+
+    @Slot(Layer, object)
+    def _on_partition_changed(self, layer: Layer, _partition: Any) -> None:
+        self._invalidate_layer_world_and_tier2(layer)
+
+    @Slot()
+    def _on_layers_reordered(self) -> None:
+        self._last_world_fingerprint = None
+
+    @Slot(object, object)
+    def _on_state_property_changed(self, flags: StatePropertyFlags, _props: Any) -> None:
+        if flags & StatePropertyFlags.CANVAS_BACKGROUND_COLOR:
+            self._tier2_cache.clear()
+        if flags & StatePropertyFlags.HOOP_SIZE:
+            self._last_world_fingerprint = None

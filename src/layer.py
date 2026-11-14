@@ -3,15 +3,17 @@
 
 import copy
 import logging
+import math
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from enum import IntEnum, auto
-from typing import Self, overload
+from typing import Any, Self, overload
 
 from PySide6.QtCore import QPointF, QRectF, QSizeF
 from PySide6.QtGui import QColor, QImage, QTransform
 
 import image_utils
+from embroidery import SUPPORTED_FILL_METHODS
 from image_parser import ImageParser
 from partition import Partition
 from shape import Path, Point, Rect
@@ -33,6 +35,8 @@ class LayerAlign(IntEnum):
 
 @dataclass
 class EmbroideryParameters:
+    """Per-layer machine embroidery digitization parameters."""
+
     pull_compensation_mm: float = 0.0
     max_stitch_length_mm: float = 1000.0
     fill_method: str = "contour_fill"
@@ -40,6 +44,8 @@ class EmbroideryParameters:
     even_pixel_angle_degrees: int = 90
     min_jump_stitch_length_mm: float = 0.0
     fill_underlay: bool = True
+    row_spacing_mm: float = 0.25
+    cross_stitch_passes: int = 1
 
 
 @dataclass
@@ -53,6 +59,71 @@ class LayerProperties:
     opacity: float = 1.0
     name: str | None = None
     pixel_aspect_ratio_mode: str = "Square"
+
+
+EMBROIDERY_FLOAT_BOUNDS: dict[str, tuple[float, float]] = {
+    "pull_compensation_mm": (0.0, 5.0),
+    "max_stitch_length_mm": (0.2, 2000.0),
+    "min_jump_stitch_length_mm": (0.0, 2000.0),
+    "row_spacing_mm": (0.15, 2.0),
+}
+
+EMBROIDERY_INT_BOUNDS: dict[str, tuple[int, int]] = {
+    "odd_pixel_angle_degrees": (0, 360),
+    "even_pixel_angle_degrees": (0, 360),
+    "cross_stitch_passes": (1, 2),
+}
+
+
+def _sanitize_embroidery_params_dict(raw: Any) -> dict[str, Any]:
+    """Sanitize loaded ``embroidery_params`` fields against corruption or schema drift."""
+    if not isinstance(raw, dict):
+        return {}
+
+    defaults = EmbroideryParameters()
+    valid_fields = {f.name for f in fields(EmbroideryParameters)}
+    sanitized: dict[str, Any] = {}
+
+    for key, value in raw.items():
+        if key not in valid_fields:
+            continue
+        if isinstance(value, list):
+            value = tuple(value)
+
+        if key == "fill_method":
+            sanitized[key] = (
+                value
+                if isinstance(value, str) and value in SUPPORTED_FILL_METHODS
+                else defaults.fill_method
+            )
+            continue
+
+        if key == "fill_underlay":
+            sanitized[key] = value if isinstance(value, bool) else defaults.fill_underlay
+            continue
+
+        is_num = (
+            isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        )
+        default_val = getattr(defaults, key)
+        if not is_num:
+            sanitized[key] = default_val
+            continue
+
+        if key in EMBROIDERY_FLOAT_BOUNDS:
+            lo, hi = EMBROIDERY_FLOAT_BOUNDS[key]
+            sanitized[key] = max(lo, min(hi, float(value)))
+        elif key == "cross_stitch_passes":
+            lo_i, hi_i = EMBROIDERY_INT_BOUNDS[key]
+            sanitized[key] = max(lo_i, min(hi_i, round(value)))
+        elif key in ("odd_pixel_angle_degrees", "even_pixel_angle_degrees"):
+            lo_i, hi_i = EMBROIDERY_INT_BOUNDS[key]
+            angle = round(value) % 360 if abs(value) > 360 else round(value)
+            if angle < 0:
+                angle %= 360
+            sanitized[key] = max(lo_i, min(hi_i, angle))
+
+    return sanitized
 
 
 class Layer:
@@ -85,9 +156,13 @@ class Layer:
 
     def populate_from_dict(self, d: dict) -> None:
         if "properties" in d:
-            self._properties = LayerProperties(**d["properties"])
+            # Filter to known dataclass fields so older or newer project files load safely.
+            valid_prop_fields = {f.name for f in fields(LayerProperties)}
+            filtered_props = {k: v for k, v in d["properties"].items() if k in valid_prop_fields}
+            self._properties = LayerProperties(**filtered_props)
         if "embroidery_params" in d:
-            self._embroidery_params = EmbroideryParameters(**d["embroidery_params"])
+            filtered_emb = _sanitize_embroidery_params_dict(d["embroidery_params"])
+            self._embroidery_params = EmbroideryParameters(**filtered_emb)
         # Convert list to tuple. Needed for some comparisons.
         self._properties.position = (
             self._properties.position[0],
@@ -415,7 +490,7 @@ class ImageLayer(Layer):
             if image is None:
                 raise ValueError(f"Invalid image: {filename_or_image}")
         else:
-            raise ValueError(f"Invalid image type: {filename_or_image}")
+            raise TypeError(f"Invalid image type: {filename_or_image}")
         super().__init__(image)
 
     def populate_from_dict(self, d: dict) -> None:
@@ -466,7 +541,7 @@ class TextLayer(Layer):
             self._text = text_or_image
             self._font_name = font_name
         else:
-            raise ValueError(f"Invalid type for text_or_image: {text_or_image}")
+            raise TypeError(f"Invalid type for text_or_image: {text_or_image}")
         super().__init__(image)
 
     def populate_from_dict(self, d: dict) -> None:

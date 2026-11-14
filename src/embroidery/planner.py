@@ -1,0 +1,961 @@
+# Pixem
+# Copyright 2025 - Ricardo Quesada
+
+"""Clean-room machine-embroidery stitch planner.
+
+Transforms ordered Pixem layers, partitions, and shapes (``Rect`` and ``Path``)
+into a hierarchical, machine-ready ``StitchPlan`` using a two-tier pipeline:
+
+1. **Tier 1 (Local Layer Digitization):** Digitizes each active layer into
+   layer-local millimetre runs (``LocalLayerPlan``), independent of layer
+   position, rotation, or neighboring layers.
+2. **Tier 2 (World Projection & Global Seam Routing):** Applies rigid
+   ``LayerTransform`` projection into hoop-world millimetres, preserves layer
+   and partition painter order, and applies the unified 3-band gap router
+   (direct stitch, trimless jump, or lock-and-trim) across both intra-block
+   runs and neighbor-aware cross-layer same-color boundaries.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import threading
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Any
+
+from .fills import generate_rect_stitches
+from .model import (
+    PES_MAX_COLOR_CHANGES,
+    PES_MAX_COLOR_STOPS,
+    PES_MAX_ENCODER_COLOR_STOPS,
+    ColorBlock,
+    FillParams,
+    LocalStitchRun,
+    PixelRect,
+    Stitch,
+    StitchCommand,
+    StitchPlan,
+    StitchRun,
+    ThreadSpec,
+    collect_stitch_plan_warnings,
+)
+from .running import generate_lock_stitches, subdivide_running_path
+from .threads import ThreadMatcher, normalize_hex_color
+from .transform import LayerTransform
+
+__all__ = [
+    "DEFAULT_MIN_JUMP_MM",
+    "INCHES_TO_MM",
+    "LOCK_LENGTH_MM",
+    "MICRO_MOVE_MIN_MM",
+    "PES_MAX_COLOR_CHANGES",
+    "PES_MAX_COLOR_STOPS",
+    "PES_MAX_ENCODER_COLOR_STOPS",
+    "RUNNING_STEP_MM",
+    "RUNNING_TOLERANCE_MM",
+    "STITCH_JOIN_TOLERANCE_MM",
+    "LocalLayerPlan",
+    "StitchPlanner",
+]
+
+logger = logging.getLogger(__name__)
+
+INCHES_TO_MM: float = 25.4
+STITCH_JOIN_TOLERANCE_MM: float = 0.35
+# Tiny tolerance prevents IEEE-754 subtraction drift (e.g. 1.2 - 0.85 = 0.3500000000000001)
+# from misclassifying adjacent 1.0 mm auto-fill bridges into Band 2 jumps.
+_BAND1_ULP_EPS_MM: float = 1e-6
+DEFAULT_MIN_JUMP_MM: float = 3.0
+MICRO_MOVE_MIN_MM: float = 0.1
+RUNNING_STEP_MM: float = 2.5
+RUNNING_TOLERANCE_MM: float = 0.2
+LOCK_LENGTH_MM: float = 0.6
+_EXACT_POINT_EPS_MM: float = 1e-6
+
+
+@dataclass(frozen=True)
+class LocalLayerPlan:
+    """Layer-local digitized stitch geometry before world placement.
+
+    This representation is invariant to layer ``position`` and ``rotation`` so
+    it can be cached per layer across interactive placement updates.
+
+    Attributes:
+        layer_uuid: Unique layer identifier.
+        runs: Ordered ``LocalStitchRun`` entries across all layer partitions.
+        warnings: Non-fatal digitization warnings produced for this layer.
+    """
+
+    layer_uuid: str
+    runs: list[LocalStitchRun]
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass
+class _DraftBlock:
+    """Intermediate transformed color block before neighbor-aware lock routing."""
+
+    layer_uuid: str
+    color_hex: str
+    thread: ThreadSpec
+    jump_threshold_mm: float
+    runs: list[LocalStitchRun]
+    partition_uuids: list[str]
+
+
+def _dist_mm(a: tuple[float, float], b: tuple[float, float]) -> float:
+    return math.hypot(b[0] - a[0], b[1] - a[1])
+
+
+def _get_layer_visibility(layer: Any) -> bool:
+    visible = getattr(layer, "visible", None)
+    if visible is not None:
+        return bool(visible)
+    props = getattr(layer, "properties", None)
+    if props is None:
+        return True
+    return bool(getattr(props, "visible", True))
+
+
+def _get_layer_opacity(layer: Any) -> float:
+    opacity = getattr(layer, "opacity", None)
+    if opacity is not None:
+        return float(opacity)
+    props = getattr(layer, "properties", None)
+    if props is None:
+        return 1.0
+    return float(getattr(props, "opacity", 1.0))
+
+
+def _get_image_size_px(layer: Any) -> tuple[int, int]:
+    explicit_size = getattr(layer, "image_size_px", None)
+    if explicit_size is None:
+        explicit_size = getattr(layer, "image_size", None)
+    if explicit_size is not None:
+        return int(explicit_size[0]), int(explicit_size[1])
+
+    image = getattr(layer, "image", None)
+    if image is None:
+        return (0, 0)
+
+    width_attr = getattr(image, "width", None)
+    height_attr = getattr(image, "height", None)
+    if callable(width_attr) and callable(height_attr):
+        return int(width_attr()), int(height_attr())
+    if width_attr is not None and height_attr is not None:
+        return int(width_attr), int(height_attr)
+
+    size_attr = getattr(image, "size", None)
+    if callable(size_attr):
+        sz = size_attr()
+        if hasattr(sz, "width") and hasattr(sz, "height"):
+            return int(sz.width()), int(sz.height())
+        return int(sz[0]), int(sz[1])
+    if size_attr is not None:
+        return int(size_attr[0]), int(size_attr[1])
+    return (0, 0)
+
+
+def _iter_partitions(layer: Any) -> Iterable[tuple[str, Any]]:
+    partitions = getattr(layer, "partitions", None)
+    if not partitions:
+        return ()
+    if isinstance(partitions, dict):
+        return partitions.items()
+    items: list[tuple[str, Any]] = []
+    for idx, part in enumerate(partitions):
+        puuid = str(getattr(part, "uuid", None) or getattr(part, "name", f"part_{idx}"))
+        items.append((puuid, part))
+    return items
+
+
+def _is_path_shape(shape: Any) -> bool:
+    return hasattr(shape, "path")
+
+
+def _is_rect_shape(shape: Any) -> bool:
+    return hasattr(shape, "x") and hasattr(shape, "y") and not hasattr(shape, "path")
+
+
+def _extract_path_points_mm(
+    shape: Any,
+    pixel_size_mm: tuple[float, float],
+) -> list[tuple[float, float]]:
+    raw_points = getattr(shape, "path", ()) or ()
+    pw, ph = pixel_size_mm
+    points: list[tuple[float, float]] = []
+    for pt in raw_points:
+        if hasattr(pt, "x") and hasattr(pt, "y"):
+            points.append((float(pt.x) * pw, float(pt.y) * ph))
+        elif isinstance(pt, (tuple, list)) and len(pt) >= 2:
+            points.append((float(pt[0]) * pw, float(pt[1]) * ph))
+    return points
+
+
+def _next_effective_shape(
+    route: list[Any],
+    start_idx: int,
+    pixel_size_mm: tuple[float, float],
+) -> Any | None:
+    """Return the next non-empty shape in route at or after start_idx, or None."""
+    for cand in route[start_idx:]:
+        if _is_rect_shape(cand):
+            return cand
+        if _is_path_shape(cand) and _extract_path_points_mm(cand, pixel_size_mm):
+            return cand
+    return None
+
+
+def _compute_exit_hint(
+    next_shape: Any | None,
+    pixel_size_mm: tuple[float, float],
+    current_anchor_mm: tuple[float, float] | None = None,
+) -> tuple[float, float] | None:
+    if next_shape is None:
+        return None
+    pw, ph = pixel_size_mm
+    if _is_rect_shape(next_shape):
+        return ((float(next_shape.x) + 0.5) * pw, (float(next_shape.y) + 0.5) * ph)
+    if _is_path_shape(next_shape):
+        pts = _extract_path_points_mm(next_shape, pixel_size_mm)
+        if not pts:
+            return None
+        if current_anchor_mm is None or len(pts) == 1:
+            return pts[0]
+        d_start = _dist_mm(current_anchor_mm, pts[0])
+        d_end = _dist_mm(current_anchor_mm, pts[-1])
+        return pts[-1] if d_end < d_start else pts[0]
+    return None
+
+
+def _dedup_points_mm(
+    points: list[tuple[float, float]],
+    min_step_mm: float,
+    preserve_nonzero: bool = False,
+) -> list[tuple[float, float]]:
+    """Collapse consecutive micro-moves below ``min_step_mm``.
+
+    When ``preserve_nonzero`` is True (used for deliberate retraced patterns
+    such as multi-pass cross-stitch), only exact duplicate coordinates
+    (``< 1e-6 mm``) are dropped so deliberate diagonal return passes remain intact.
+    """
+    if len(points) <= 1:
+        return list(points)
+
+    threshold = _EXACT_POINT_EPS_MM if preserve_nonzero else min_step_mm
+    kept: list[tuple[float, float]] = [points[0]]
+    for pt in points[1:-1]:
+        if _dist_mm(kept[-1], pt) >= threshold:
+            kept.append(pt)
+
+    last_pt = points[-1]
+    if _dist_mm(kept[-1], last_pt) >= threshold:
+        kept.append(last_pt)
+        return kept
+
+    # Preserve exact destination vertex when the overall path still advances cleanly.
+    if len(kept) >= 2 and _dist_mm(kept[-2], last_pt) >= threshold:
+        kept[-1] = last_pt
+    return kept
+
+
+def _find_tie_in_direction(stitches: list[Stitch]) -> tuple[float, float]:
+    first = (stitches[0].x_mm, stitches[0].y_mm)
+    for stitch in stitches[1:]:
+        cand = (stitch.x_mm, stitch.y_mm)
+        if _dist_mm(first, cand) > _EXACT_POINT_EPS_MM:
+            return cand
+    return (first[0] + 1.0, first[1])
+
+
+def _find_tie_off_forward_direction(stitches: list[Stitch]) -> tuple[float, float]:
+    anchor = (stitches[-1].x_mm, stitches[-1].y_mm)
+    for stitch in reversed(stitches[:-1]):
+        prev = (stitch.x_mm, stitch.y_mm)
+        if _dist_mm(anchor, prev) > _EXACT_POINT_EPS_MM:
+            # Running lock helper defines forward vector u = direction - anchor and steps
+            # along -u for tie-off; projecting past anchor steps back into the completed run.
+            return (2.0 * anchor[0] - prev[0], 2.0 * anchor[1] - prev[1])
+    return (anchor[0] + 1.0, anchor[1])
+
+
+def _prepend_tie_in(
+    stitches: list[Stitch],
+    rect_size_mm: tuple[float, float],
+    lock_length_mm: float = LOCK_LENGTH_MM,
+) -> list[Stitch]:
+    if not stitches:
+        return []
+    anchor = (stitches[0].x_mm, stitches[0].y_mm)
+    direction = _find_tie_in_direction(stitches)
+    lock_pts = generate_lock_stitches(
+        anchor,
+        direction,
+        rect_size_mm,
+        length_mm=lock_length_mm,
+        is_tie_in=True,
+    )
+    # lock_pts is [anchor, mid, anchor]; drop trailing anchor so stitches[0] serves as anchor.
+    lock_prefix = [Stitch(pt[0], pt[1], StitchCommand.STITCH) for pt in lock_pts[:-1]]
+    return lock_prefix + list(stitches)
+
+
+def _append_tie_off(
+    stitches: list[Stitch],
+    rect_size_mm: tuple[float, float],
+    lock_length_mm: float = LOCK_LENGTH_MM,
+) -> list[Stitch]:
+    if not stitches:
+        return []
+    anchor = (stitches[-1].x_mm, stitches[-1].y_mm)
+    forward_dir = _find_tie_off_forward_direction(stitches)
+    lock_pts = generate_lock_stitches(
+        anchor,
+        forward_dir,
+        rect_size_mm,
+        length_mm=lock_length_mm,
+        is_tie_in=False,
+    )
+    # lock_pts is [anchor, mid, anchor]; stitches[-1] is already anchor.
+    lock_suffix = [Stitch(pt[0], pt[1], StitchCommand.STITCH) for pt in lock_pts[1:]]
+    return list(stitches) + lock_suffix
+
+
+class StitchPlanner:
+    """Transforms Pixem layers into machine-embroidery stitch plans.
+
+    Example:
+        >>> planner = StitchPlanner()
+        >>> plan = planner.plan_project(layers, hoop_size_inches=(7.0, 5.0))
+        >>> stats = plan.compute_stats()
+    """
+
+    def __init__(
+        self,
+        thread_matcher: ThreadMatcher | None = None,
+        stitch_join_tolerance_mm: float = STITCH_JOIN_TOLERANCE_MM,
+        default_min_jump_mm: float = DEFAULT_MIN_JUMP_MM,
+        micro_move_min_mm: float = MICRO_MOVE_MIN_MM,
+    ) -> None:
+        """Configure planner thread matching and seam-routing thresholds.
+
+        Args:
+            thread_matcher: Optional custom ``ThreadMatcher``. Defaults to Brother PEC.
+            stitch_join_tolerance_mm: Maximum gap merged directly as Band 1 stitch.
+            default_min_jump_mm: Default Band 2 / Band 3 threshold when layer uses ``0.0``.
+            micro_move_min_mm: Minimum step retained during consecutive point deduplication.
+        """
+        self._thread_matcher = thread_matcher if thread_matcher is not None else ThreadMatcher()
+        self._stitch_join_tolerance_mm = float(stitch_join_tolerance_mm)
+        self._default_min_jump_mm = float(default_min_jump_mm)
+        self._micro_move_min_mm = float(micro_move_min_mm)
+
+    def resolve_jump_threshold_mm(self, params: FillParams) -> float:
+        """Return effective Band 2 / Band 3 jump threshold in millimetres.
+
+        Args:
+            params: Layer fill parameters.
+
+        Returns:
+            Positive jump threshold in millimetres.
+        """
+        raw = float(params.min_jump_stitch_length_mm)
+        return raw if raw > 0.0 else self._default_min_jump_mm
+
+    def classify_gap_band(self, dist_mm: float, jump_threshold_mm: float) -> int:
+        """Classify Euclidean transition distance into seam band 1, 2, or 3.
+
+        Args:
+            dist_mm: Euclidean gap between outgoing and incoming stitch points.
+            jump_threshold_mm: Positive Band 2 upper limit in millimetres.
+
+        Returns:
+            ``1`` for direct stitch bridge (``<= 0.35 mm``),
+            ``2`` for trimless short jump (``0.35 < dist <= jump_threshold_mm``), or
+            ``3`` for tie-off, trim, jump, and tie-in (``dist > jump_threshold_mm``).
+        """
+        if dist_mm <= self._stitch_join_tolerance_mm + _BAND1_ULP_EPS_MM:
+            return 1
+        if dist_mm <= jump_threshold_mm:
+            return 2
+        return 3
+
+    def digitize_local_layer(
+        self,
+        layer: Any,
+        cancel_event: threading.Event | None = None,
+    ) -> LocalLayerPlan:
+        """Digitize a single layer into layer-local millimetre runs.
+
+        Skips hidden (``not visible``) and zero-opacity (``opacity <= 0.0``)
+        layers while preserving positive partial opacity (such as ``0.5``).
+
+        Args:
+            layer: Pixem ``Layer`` or pure-Python worker snapshot.
+            cancel_event: Optional cooperative cancellation event for background workers.
+
+        Returns:
+            ``LocalLayerPlan`` independent of layer position and rotation.
+        """
+        layer_uuid = str(getattr(layer, "uuid", ""))
+        if not _get_layer_visibility(layer) or _get_layer_opacity(layer) <= 0.0:
+            return LocalLayerPlan(layer_uuid=layer_uuid, runs=[])
+
+        img_w, img_h = _get_image_size_px(layer)
+        if img_w <= 0 or img_h <= 0:
+            return LocalLayerPlan(
+                layer_uuid=layer_uuid,
+                runs=[],
+                warnings=(f"Layer {layer_uuid or '<unnamed>'} has empty image dimensions.",),
+            )
+
+        props = getattr(layer, "properties", None)
+        raw_px = getattr(props, "pixel_size", (1.0, 1.0)) if props is not None else (1.0, 1.0)
+        pixel_size_mm = (float(raw_px[0]), float(raw_px[1]))
+        if pixel_size_mm[0] <= 0.0 or pixel_size_mm[1] <= 0.0:
+            return LocalLayerPlan(
+                layer_uuid=layer_uuid,
+                runs=[],
+                warnings=(f"Layer {layer_uuid or '<unnamed>'} has non-positive pixel_size.",),
+            )
+
+        params = FillParams.from_obj(getattr(layer, "embroidery_params", None))
+
+        all_runs: list[LocalStitchRun] = []
+        layer_warnings: list[str] = []
+
+        for partition_uuid, partition in _iter_partitions(layer):
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            part_runs, part_warnings = self._digitize_local_partition(
+                partition_uuid=str(partition_uuid),
+                partition=partition,
+                pixel_size_mm=pixel_size_mm,
+                params=params,
+                cancel_event=cancel_event,
+            )
+            all_runs.extend(part_runs)
+            layer_warnings.extend(part_warnings)
+
+        return LocalLayerPlan(
+            layer_uuid=layer_uuid,
+            runs=all_runs,
+            warnings=tuple(layer_warnings),
+        )
+
+    def _digitize_local_partition(
+        self,
+        partition_uuid: str,
+        partition: Any,
+        pixel_size_mm: tuple[float, float],
+        params: FillParams,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[list[LocalStitchRun], tuple[str, ...]]:
+        raw_color = str(getattr(partition, "color", "#000000") or "#000000")
+        color_hex = normalize_hex_color(raw_color)
+        route = list(getattr(partition, "route", ()) or ())
+        if not route:
+            return [], ()
+
+        runs: list[LocalStitchRun] = []
+        warnings: list[str] = []
+        prev_end_pt: tuple[float, float] | None = None
+        preserve_fill_retrace = params.fill_method == "cross_stitch"
+
+        for idx, shape in enumerate(route):
+            if idx & 63 == 0 and cancel_event is not None and cancel_event.is_set():
+                break
+            next_shape = _next_effective_shape(route, idx + 1, pixel_size_mm)
+
+            if _is_rect_shape(shape):
+                rect = PixelRect(
+                    x=int(shape.x),
+                    y=int(shape.y),
+                    width_mm=pixel_size_mm[0],
+                    height_mm=pixel_size_mm[1],
+                )
+                angle = (
+                    params.even_pixel_angle_degrees
+                    if (rect.x + rect.y) % 2 == 0
+                    else params.odd_pixel_angle_degrees
+                )
+                exit_hint = _compute_exit_hint(
+                    next_shape,
+                    pixel_size_mm,
+                    current_anchor_mm=rect.center,
+                )
+                rect_runs = generate_rect_stitches(
+                    rect,
+                    angle,
+                    params,
+                    entry_hint=prev_end_pt,
+                    exit_hint=exit_hint,
+                )
+                for r in rect_runs:
+                    pts = [(s.x_mm, s.y_mm) for s in r.stitches]
+                    dedup_pts = _dedup_points_mm(
+                        pts,
+                        min_step_mm=self._micro_move_min_mm,
+                        preserve_nonzero=preserve_fill_retrace,
+                    )
+                    if not dedup_pts:
+                        continue
+                    runs.append(
+                        LocalStitchRun(
+                            stitches=[Stitch(x, y, StitchCommand.STITCH) for x, y in dedup_pts],
+                            is_underlay=r.is_underlay,
+                            partition_uuid=partition_uuid,
+                            color_hex=color_hex,
+                            rect_size_mm=pixel_size_mm,
+                        )
+                    )
+                    prev_end_pt = dedup_pts[-1]
+                continue
+
+            if _is_path_shape(shape):
+                raw_pts = _extract_path_points_mm(shape, pixel_size_mm)
+                if not raw_pts:
+                    continue
+                if len(raw_pts) == 1:
+                    # PathFinder emits 1-point bridges where diagonal pixels share a vertex.
+                    if prev_end_pt is None or next_shape is None:
+                        continue
+                    dedup_pts = raw_pts
+                else:
+                    if prev_end_pt is not None and (
+                        _dist_mm(prev_end_pt, raw_pts[-1]) < _dist_mm(prev_end_pt, raw_pts[0])
+                    ):
+                        # Reverse connecting paths when the trailing endpoint lies closer.
+                        raw_pts = list(reversed(raw_pts))
+                    elif prev_end_pt is None and next_shape is not None:
+                        # Orient a leading path so its exit lies closer to the following shape.
+                        next_cands: list[tuple[float, float]] = []
+                        if _is_rect_shape(next_shape):
+                            next_cands = [
+                                (
+                                    (float(next_shape.x) + 0.5) * pixel_size_mm[0],
+                                    (float(next_shape.y) + 0.5) * pixel_size_mm[1],
+                                )
+                            ]
+                        elif _is_path_shape(next_shape):
+                            pts = _extract_path_points_mm(next_shape, pixel_size_mm)
+                            if pts:
+                                next_cands = [pts[0], pts[-1]]
+                        if next_cands:
+                            dist_keep = min(_dist_mm(raw_pts[-1], cand) for cand in next_cands)
+                            dist_rev = min(_dist_mm(raw_pts[0], cand) for cand in next_cands)
+                            if dist_rev < dist_keep:
+                                raw_pts = list(reversed(raw_pts))
+                    step_mm = (
+                        min(RUNNING_STEP_MM, params.max_stitch_length_mm)
+                        if params.max_stitch_length_mm > 0.0
+                        else RUNNING_STEP_MM
+                    )
+                    sub_pts = subdivide_running_path(
+                        raw_pts,
+                        step_mm=step_mm,
+                        tolerance_mm=RUNNING_TOLERANCE_MM,
+                    )
+                    dedup_pts = _dedup_points_mm(
+                        sub_pts,
+                        min_step_mm=self._micro_move_min_mm,
+                        preserve_nonzero=False,
+                    )
+                if not dedup_pts:
+                    continue
+                if (
+                    len(dedup_pts) == 1
+                    and prev_end_pt is not None
+                    and _dist_mm(prev_end_pt, dedup_pts[0]) < self._micro_move_min_mm
+                ):
+                    continue
+                runs.append(
+                    LocalStitchRun(
+                        stitches=[Stitch(x, y, StitchCommand.STITCH) for x, y in dedup_pts],
+                        is_underlay=False,
+                        partition_uuid=partition_uuid,
+                        color_hex=color_hex,
+                        rect_size_mm=pixel_size_mm,
+                    )
+                )
+                prev_end_pt = dedup_pts[-1]
+                continue
+
+            warnings.append(
+                f"Skipped unsupported shape {type(shape).__name__} in partition {partition_uuid}."
+            )
+
+        return runs, tuple(warnings)
+
+    def assemble_project(
+        self,
+        layers: Iterable[Any],
+        local_plans: dict[str, LocalLayerPlan] | None,
+        hoop_size_inches: tuple[float, float],
+        default_spm: int = 400,
+    ) -> StitchPlan:
+        """Transform cached local layer plans to world space and route seams.
+
+        Runs Tier 2 of the pipeline. Projects cached ``LocalLayerPlan`` items
+        with each layer's ``LayerTransform``, groups consecutive same-color runs,
+        and routes intra-block and cross-layer gaps.
+
+        Args:
+            layers: Ordered project layers (painter order).
+            local_plans: Optional map ``layer_uuid -> LocalLayerPlan`` from Tier 1.
+            hoop_size_inches: Target hoop size ``(width, height)`` in inches.
+            default_spm: Baseline simulation speed in stitches per minute.
+
+        Returns:
+            Assembled ``StitchPlan`` ready for preview, telemetry, or export.
+        """
+        hoop_size_mm = (
+            float(hoop_size_inches[0]) * INCHES_TO_MM,
+            float(hoop_size_inches[1]) * INCHES_TO_MM,
+        )
+        cached_plans = local_plans or {}
+        warnings: list[str] = []
+        draft_blocks: list[_DraftBlock] = []
+
+        for layer in layers:
+            if not _get_layer_visibility(layer) or _get_layer_opacity(layer) <= 0.0:
+                continue
+
+            layer_uuid = str(getattr(layer, "uuid", ""))
+            local_plan = cached_plans.get(layer_uuid)
+            if local_plan is None:
+                local_plan = self.digitize_local_layer(layer)
+            warnings.extend(local_plan.warnings)
+            if not local_plan.runs:
+                continue
+
+            transform = self._build_layer_transform(layer)
+            if transform is None:
+                warnings.append(f"Skipped layer {layer_uuid or '<unnamed>'} with invalid layout.")
+                continue
+
+            params = FillParams.from_obj(getattr(layer, "embroidery_params", None))
+            jump_threshold_mm = self.resolve_jump_threshold_mm(params)
+            layer_drafts = self._transform_and_group_layer_runs(
+                layer_uuid=layer_uuid,
+                local_runs=local_plan.runs,
+                transform=transform,
+                jump_threshold_mm=jump_threshold_mm,
+            )
+            draft_blocks.extend(layer_drafts)
+
+        if not draft_blocks:
+            return StitchPlan(
+                hoop_size_mm=hoop_size_mm,
+                blocks=[],
+                warnings=warnings,
+                default_spm=default_spm,
+            )
+
+        blocks = self._route_draft_blocks(draft_blocks)
+        plan = StitchPlan(
+            hoop_size_mm=hoop_size_mm,
+            blocks=blocks,
+            warnings=warnings,
+            default_spm=default_spm,
+        )
+        stats = plan.compute_stats()
+        plan.warnings = collect_stitch_plan_warnings(
+            plan,
+            stats=stats,
+            hoop_size_mm=hoop_size_mm,
+        )
+        return plan
+
+    def plan_project(
+        self,
+        layers: Iterable[Any],
+        hoop_size_inches: tuple[float, float],
+        default_spm: int = 400,
+    ) -> StitchPlan:
+        """Run full Tier-1 and Tier-2 stitch planning across all project layers.
+
+        Args:
+            layers: Ordered project layers (painter order).
+            hoop_size_inches: Target hoop size ``(width, height)`` in inches.
+            default_spm: Baseline simulation speed in stitches per minute.
+
+        Returns:
+            Complete ``StitchPlan`` in world hoop millimetres.
+        """
+        layer_list = list(layers)
+        local_plans: dict[str, LocalLayerPlan] = {}
+        for layer in layer_list:
+            layer_uuid = str(getattr(layer, "uuid", ""))
+            local_plans[layer_uuid] = self.digitize_local_layer(layer)
+        return self.assemble_project(
+            layers=layer_list,
+            local_plans=local_plans,
+            hoop_size_inches=hoop_size_inches,
+            default_spm=default_spm,
+        )
+
+    def route_seam_or_jump(
+        self,
+        outgoing_stitches: list[Stitch],
+        incoming_stitches: list[Stitch],
+        outgoing_rect_size_mm: tuple[float, float],
+        incoming_rect_size_mm: tuple[float, float],
+        jump_threshold_mm: float,
+    ) -> tuple[list[Stitch], list[Stitch], bool, bool]:
+        """Apply the 3-band seam router between two consecutive same-color stitch lists.
+
+        Args:
+            outgoing_stitches: Completed stitches of the previous run.
+            incoming_stitches: Planned stitches of the next run.
+            outgoing_rect_size_mm: Pixel dimensions ``(w, h)`` for tie-off scaling.
+            incoming_rect_size_mm: Pixel dimensions ``(w, h)`` for tie-in scaling.
+            jump_threshold_mm: Band 2 / Band 3 threshold in millimetres.
+
+        Returns:
+            Tuple ``(updated_outgoing, updated_incoming, trim_before, merged_directly)``.
+            Band 1 (``<= 0.35 mm``) sets ``merged_directly=True`` and drops exact
+            junction duplicates. Band 2 (``0.35..jump_threshold_mm``) prepends a
+            trimless ``StitchCommand.JUMP``. Band 3 (``> jump_threshold_mm``) adds
+            tie-off and tie-in locks and sets ``trim_before=True``.
+        """
+        if not outgoing_stitches or not incoming_stitches:
+            return list(outgoing_stitches), list(incoming_stitches), False, False
+
+        end_pt = (outgoing_stitches[-1].x_mm, outgoing_stitches[-1].y_mm)
+        start_pt = (incoming_stitches[0].x_mm, incoming_stitches[0].y_mm)
+        band = self.classify_gap_band(_dist_mm(end_pt, start_pt), jump_threshold_mm)
+
+        if band == 1:
+            trimmed_incoming = (
+                list(incoming_stitches[1:])
+                if _dist_mm(end_pt, start_pt) < _EXACT_POINT_EPS_MM
+                else list(incoming_stitches)
+            )
+            return list(outgoing_stitches), trimmed_incoming, False, True
+
+        if band == 2:
+            jump_stitch = Stitch(start_pt[0], start_pt[1], StitchCommand.JUMP)
+            return list(outgoing_stitches), [jump_stitch, *incoming_stitches], False, False
+
+        locked_out = _append_tie_off(outgoing_stitches, outgoing_rect_size_mm)
+        locked_in = _prepend_tie_in(incoming_stitches, incoming_rect_size_mm)
+        return locked_out, locked_in, True, False
+
+    def _build_layer_transform(self, layer: Any) -> LayerTransform | None:
+        img_w, img_h = _get_image_size_px(layer)
+        if img_w <= 0 or img_h <= 0:
+            return None
+        props = getattr(layer, "properties", None)
+        pos = getattr(props, "position", (0.0, 0.0)) if props is not None else (0.0, 0.0)
+        rot = float(getattr(props, "rotation", 0.0)) if props is not None else 0.0
+        px = getattr(props, "pixel_size", (1.0, 1.0)) if props is not None else (1.0, 1.0)
+        px_mm = (float(px[0]), float(px[1]))
+        if px_mm[0] <= 0.0 or px_mm[1] <= 0.0:
+            return None
+        return LayerTransform.from_layer(
+            position_mm=(float(pos[0]), float(pos[1])),
+            rotation_deg=rot,
+            pixel_size_mm=px_mm,
+            image_size_px=(img_w, img_h),
+        )
+
+    def _transform_and_group_layer_runs(
+        self,
+        layer_uuid: str,
+        local_runs: list[LocalStitchRun],
+        transform: LayerTransform,
+        jump_threshold_mm: float,
+    ) -> list[_DraftBlock]:
+        blocks: list[_DraftBlock] = []
+        for local_run in local_runs:
+            if not local_run.stitches:
+                continue
+            color_hex = normalize_hex_color(local_run.color_hex or "#000000")
+
+            world_stitches = [
+                Stitch(*transform.local_to_world(s.x_mm, s.y_mm), command=s.command)
+                for s in local_run.stitches
+            ]
+            world_run = LocalStitchRun(
+                stitches=world_stitches,
+                is_underlay=local_run.is_underlay,
+                partition_uuid=local_run.partition_uuid,
+                color_hex=color_hex,
+                rect_size_mm=local_run.rect_size_mm,
+            )
+            if blocks and blocks[-1].color_hex == color_hex:
+                blocks[-1].runs.append(world_run)
+                if local_run.partition_uuid and (
+                    not blocks[-1].partition_uuids
+                    or blocks[-1].partition_uuids[-1] != local_run.partition_uuid
+                ):
+                    blocks[-1].partition_uuids.append(local_run.partition_uuid)
+                continue
+
+            thread = self._thread_matcher.match(color_hex, preserve_color=True)
+            part_uuids = [local_run.partition_uuid] if local_run.partition_uuid else []
+            blocks.append(
+                _DraftBlock(
+                    layer_uuid=layer_uuid,
+                    color_hex=color_hex,
+                    thread=thread,
+                    jump_threshold_mm=jump_threshold_mm,
+                    runs=[world_run],
+                    partition_uuids=part_uuids,
+                )
+            )
+        return blocks
+
+    def _route_draft_blocks(self, draft_blocks: list[_DraftBlock]) -> list[ColorBlock]:
+        count = len(draft_blocks)
+        need_start_tie_in = [False] * count
+        need_end_tie_off = [False] * count
+        cross_block_join: list[str | None] = [None] * count
+
+        need_start_tie_in[0] = True
+        need_end_tie_off[-1] = True
+
+        # Resolve neighbor boundaries globally first so same-color adjacent layers
+        # do not inject spurious tie-off/tie-in locks on Band 1 or Band 2 transitions.
+        for idx in range(1, count):
+            prev_block = draft_blocks[idx - 1]
+            curr_block = draft_blocks[idx]
+            if prev_block.color_hex != curr_block.color_hex:
+                need_end_tie_off[idx - 1] = True
+                need_start_tie_in[idx] = True
+                continue
+
+            end_stitch = prev_block.runs[-1].stitches[-1]
+            start_stitch = curr_block.runs[0].stitches[0]
+            dist = _dist_mm(
+                (end_stitch.x_mm, end_stitch.y_mm),
+                (start_stitch.x_mm, start_stitch.y_mm),
+            )
+            threshold = min(prev_block.jump_threshold_mm, curr_block.jump_threshold_mm)
+            band = self.classify_gap_band(dist, threshold)
+            if band == 1:
+                cross_block_join[idx] = "band1_exact" if dist < _EXACT_POINT_EPS_MM else "band1"
+            elif band == 2:
+                cross_block_join[idx] = "band2"
+            else:
+                need_end_tie_off[idx - 1] = True
+                need_start_tie_in[idx] = True
+                cross_block_join[idx] = "band3"
+
+        result_blocks: list[ColorBlock] = []
+        for idx, draft in enumerate(draft_blocks):
+            routed_runs = self._route_intra_block_runs(
+                draft.runs,
+                jump_threshold_mm=draft.jump_threshold_mm,
+                add_start_tie_in=need_start_tie_in[idx],
+                add_end_tie_off=need_end_tie_off[idx],
+                cross_block_mode=cross_block_join[idx],
+            )
+            result_blocks.append(
+                ColorBlock(
+                    color_hex=draft.color_hex,
+                    thread=draft.thread,
+                    runs=routed_runs,
+                    layer_uuid=draft.layer_uuid,
+                    partition_uuids=tuple(draft.partition_uuids),
+                    jump_threshold_mm=draft.jump_threshold_mm,
+                )
+            )
+        return result_blocks
+
+    def _route_intra_block_runs(
+        self,
+        local_runs: list[LocalStitchRun],
+        jump_threshold_mm: float,
+        add_start_tie_in: bool,
+        add_end_tie_off: bool,
+        cross_block_mode: str | None,
+    ) -> list[StitchRun]:
+        routed: list[StitchRun] = []
+        first_run = local_runs[0]
+        first_rect_size = first_run.rect_size_mm or (1.0, 1.0)
+        first_stitches = list(first_run.stitches)
+        first_trim = False
+
+        if add_start_tie_in:
+            first_stitches = _prepend_tie_in(first_stitches, first_rect_size)
+        elif cross_block_mode == "band1_exact" and len(first_stitches) > 1:
+            # Drop the overlapping entry point across an exact cross-layer Band 1 join.
+            first_stitches = first_stitches[1:]
+        if cross_block_mode == "band2":
+            p0 = first_stitches[0]
+            first_stitches = [Stitch(p0.x_mm, p0.y_mm, StitchCommand.JUMP), *first_stitches]
+        elif cross_block_mode == "band3":
+            first_trim = True
+
+        active_stitches = first_stitches
+        active_trim = first_trim
+        active_underlay = first_run.is_underlay
+        active_partition = first_run.partition_uuid
+        active_rect_size = first_rect_size
+
+        for incoming in local_runs[1:]:
+            incoming_rect_size = incoming.rect_size_mm or (1.0, 1.0)
+            if not active_stitches:
+                active_stitches = list(incoming.stitches)
+                active_underlay = incoming.is_underlay
+                active_partition = incoming.partition_uuid
+                active_rect_size = incoming_rect_size
+                continue
+
+            # Only the tail stitches affect seam distance, tie-off direction, and merge checks;
+            # slicing a bounded suffix avoids O(N^2) list concatenation across long runs.
+            tail_len = min(len(active_stitches), 8)
+            out_tail, in_s, trim_before, merged = self.route_seam_or_jump(
+                outgoing_stitches=active_stitches[-tail_len:],
+                incoming_stitches=incoming.stitches,
+                outgoing_rect_size_mm=active_rect_size,
+                incoming_rect_size_mm=incoming_rect_size,
+                jump_threshold_mm=jump_threshold_mm,
+            )
+            active_stitches[-tail_len:] = out_tail
+            if not in_s:
+                continue
+
+            # Keep separate StitchRuns across partition or underlay boundaries so
+            # Canvas selection dimming highlights each partition cleanly.
+            if (
+                merged
+                and incoming.partition_uuid == active_partition
+                and incoming.is_underlay == active_underlay
+            ):
+                active_stitches.extend(in_s)
+                active_rect_size = incoming_rect_size
+                continue
+
+            if active_stitches:
+                routed.append(
+                    StitchRun(
+                        stitches=active_stitches,
+                        trim_before=active_trim,
+                        is_underlay=active_underlay,
+                        partition_uuid=active_partition,
+                    )
+                )
+            active_stitches = in_s
+            active_trim = trim_before
+            active_underlay = incoming.is_underlay
+            active_partition = incoming.partition_uuid
+            active_rect_size = incoming_rect_size
+
+        if add_end_tie_off and active_stitches:
+            active_stitches = _append_tie_off(active_stitches, active_rect_size)
+
+        if active_stitches:
+            routed.append(
+                StitchRun(
+                    stitches=active_stitches,
+                    trim_before=active_trim,
+                    is_underlay=active_underlay,
+                    partition_uuid=active_partition,
+                )
+            )
+        return routed

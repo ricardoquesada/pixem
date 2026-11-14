@@ -4,7 +4,6 @@
 import base64
 import logging
 import math
-from typing import Optional
 
 from PySide6.QtCore import QBuffer, QByteArray, QFile, QIODevice, Qt
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
@@ -36,7 +35,7 @@ def qimage_to_base64_string(image: QImage, fmt: str = "PNG") -> str | None:
         image.save(buffer, fmt)
         encoded_string = base64.b64encode(byte_array.data()).decode("utf-8")
         return encoded_string
-    except Exception as e:
+    except (TypeError, ValueError, RuntimeError, AttributeError, OSError) as e:
         logger.error(f"Error encoding QImage: {e}")
         return ""
 
@@ -56,7 +55,7 @@ def base64_string_to_qimage(base64_string: str) -> QImage:
         qimage = QImage()
         qimage.loadFromData(QByteArray(image_bytes))
         return qimage
-    except Exception as e:
+    except (ValueError, TypeError, RuntimeError) as e:
         logger.error(f"Error decoding Base64 string: {e}")
         return QImage()  # Return a null QImage on error
 
@@ -73,10 +72,11 @@ _ascii2petscii_table = [
     0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0x5B, 0x5C, 0x5D, 0x5E, 0x5F,
     0xC0, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F,
     0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0xDB, 0xDD, 0xDD, 0x5E, 0xDF,
-]  # fmt: on
+]
+# fmt: on
 
 
-def _ascii_to_petscii_screencode(ascii_chr: chr) -> Optional[int]:
+def _ascii_to_petscii_screencode(ascii_chr: chr) -> int | None:
     """
     Converts an ASCII character to its Commodore 64 screen code equivalent.
 
@@ -115,8 +115,6 @@ def _ascii_to_petscii_screencode(ascii_chr: chr) -> Optional[int]:
         petscii += 64
     elif petscii <= 191:
         petscii -= 64
-    elif petscii <= 223:
-        petscii -= 128
     elif petscii <= 254:
         petscii -= 128
     else:  # petscii = 255
@@ -125,7 +123,7 @@ def _ascii_to_petscii_screencode(ascii_chr: chr) -> Optional[int]:
     return petscii
 
 
-def text_to_qimage(text: str, font_path: str, color_name: str) -> Optional[QImage]:
+def text_to_qimage(text: str, font_path: str, color_name: str) -> QImage | None:
     """
     Renders a string of text into a QImage using a custom 8x8 bitmapped font.
 

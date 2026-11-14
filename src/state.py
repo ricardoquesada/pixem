@@ -3,15 +3,17 @@
 
 import copy
 import logging
-from dataclasses import asdict
+from dataclasses import asdict, fields
+from pathlib import Path
 from typing import Self
 
 import toml
 from PySide6.QtCore import QByteArray, QObject, Signal
 from PySide6.QtGui import QImage, QImageWriter, QUndoStack
 
+from embroidery import EmbroideryExporter, StitchPlan, StitchPlanner
 from export_svg import ExportToSvg
-from layer import Layer, LayerProperties
+from layer import EmbroideryParameters, Layer, LayerProperties
 from partition import Partition
 from preferences import get_global_preferences
 from shape import Shape
@@ -20,6 +22,7 @@ from undo_commands import (
     AddLayerCommand,
     DeleteLayerCommand,
     DeletePartitionCommand,
+    UpdateLayerEmbroideryParamsCommand,
     UpdateLayerImageCommand,
     UpdateLayerNameCommand,
     UpdateLayerOpacityCommand,
@@ -31,6 +34,7 @@ from undo_commands import (
     UpdateLayerVisibleCommand,
     UpdatePartitionRouteCommand,
     UpdateStateCanvasBackgroundColorCommand,
+    UpdateStateEmbroideryExportSettingsCommand,
     UpdateStateHoopColorCommand,
     UpdateStateHoopSizeCommand,
     UpdateStateHoopVisibleCommand,
@@ -62,6 +66,8 @@ class State(QObject):
     layer_partitions_changed = Signal(Layer)
     # Triggered when layers are reordered.
     layers_reordered = Signal()
+    # Triggered when a layer's machine embroidery parameters change.
+    layer_embroidery_params_changed = Signal(Layer)
 
     def __init__(self):
         super().__init__()
@@ -77,6 +83,9 @@ class State(QObject):
             partition_foreground_color=prefs.get_partition_foreground_color_name(),
             partition_background_color=prefs.get_partition_background_color_name(),
             export_filename=None,
+            embroidery_export_filename=None,
+            embroidery_origin_mode="design_center",
+            embroidery_snap_to_pec=False,
         )
         self._layers: dict[str, Layer] = {}
 
@@ -92,15 +101,19 @@ class State(QObject):
             if key != layer.uuid:
                 logger.error(f"Dictionary key {key} does not match layer UUID {layer.uuid}")
         if "properties" in d:
-            # Handle backward compatibility:
-            # Old files might miss some properties.
-            # We start with the defaults (initialized in __init__) and update them with the loaded values.
+            # Handle backward and forward compatibility:
+            # Old files might miss newer fields; future files might contain unknown keys.
+            valid_prop_fields = {f.name for f in fields(StateProperties)}
             props_data = asdict(state._properties)
-            props_data.update(d["properties"])
+            props_data.update({k: v for k, v in d["properties"].items() if k in valid_prop_fields})
 
             state._properties = StateProperties(**props_data)
-            # Covert to tuple, not list since it is being compared
+            # Convert to tuple, not list since it is being compared.
             state._properties.hoop_size = tuple(state._properties.hoop_size)
+            if state._properties.embroidery_origin_mode not in ("design_center", "hoop_center"):
+                state._properties.embroidery_origin_mode = "design_center"
+            if not isinstance(state._properties.embroidery_snap_to_pec, bool):
+                state._properties.embroidery_snap_to_pec = False
         return state
 
     def to_dict(self) -> dict:
@@ -121,13 +134,20 @@ class State(QObject):
         try:
             with open(filename, "r", encoding="utf-8") as f:
                 d = toml.load(f)
-                if not d:
+                if not isinstance(d, dict) or not d:
                     logger.error(f"Failed to load project from {filename}")
                     return None
                 state = cls.from_dict(d)
                 state._project_filename = filename
                 return state
-        except FileNotFoundError as e:
+        except (
+            FileNotFoundError,
+            OSError,
+            toml.TomlDecodeError,
+            KeyError,
+            TypeError,
+            ValueError,
+        ) as e:
             logger.error(f"Could not load file from {filename}, error: {e}")
             return None
 
@@ -146,7 +166,7 @@ class State(QObject):
         except FileNotFoundError as e:
             logger.error(f"Could not save file to {filename}, error: {e}")
         except Exception:
-            logging.exception("An unexpected error occurred:")
+            logger.exception("An unexpected error occurred:")
 
     def export_to_svg(self, filename: str) -> None:
         if len(self._layers) == 0:
@@ -159,6 +179,55 @@ class State(QObject):
             export.add_layer(layer)
         export.write_to_svg()
         self._properties.export_filename = filename
+
+    def export_to_embroidery(
+        self,
+        filename: str,
+        stitch_plan: StitchPlan | None = None,
+        origin_mode: str = "design_center",
+        snap_to_pec: bool = False,
+        remember_settings: bool = True,
+    ) -> StitchPlan:
+        """Digitize the project if needed and export to a machine embroidery file.
+
+        Args:
+            filename: Destination machine file path (extension selects format).
+            stitch_plan: Optional precomputed ``StitchPlan`` to avoid re-planning.
+            origin_mode: Coordinate origin (``"design_center"`` or ``"hoop_center"``).
+            snap_to_pec: If True, quantize thread colors to the Brother PEC palette.
+            remember_settings: If True, push changed export defaults onto the undo stack.
+
+        Returns:
+            The exported ``StitchPlan``.
+        """
+        plan = stitch_plan
+        if plan is None:
+            plan = StitchPlanner().plan_project(self.layers, self.hoop_size)
+        design_name = Path(filename).stem or "Pixem Design"
+        EmbroideryExporter().export(
+            plan=plan,
+            filepath=filename,
+            design_name=design_name,
+            origin_mode=origin_mode,
+            snap_to_pec=snap_to_pec,
+        )
+        new_filename = str(filename)
+        new_snap_to_pec = bool(snap_to_pec)
+        if remember_settings and (
+            self._properties.embroidery_export_filename != new_filename
+            or self._properties.embroidery_origin_mode != origin_mode
+            or bool(self._properties.embroidery_snap_to_pec) != new_snap_to_pec
+        ):
+            self._undo_stack.push(
+                UpdateStateEmbroideryExportSettingsCommand(
+                    self,
+                    new_filename,
+                    origin_mode,
+                    new_snap_to_pec,
+                    None,
+                )
+            )
+        return plan
 
     def export_to_png(self, filename: str, image: QImage) -> None:
         # FIXME: Ideally the state should be able to create the QImage itself.
@@ -279,6 +348,24 @@ class State(QObject):
 
         if changes_count > 1:
             self._undo_stack.endMacro()
+
+    def set_layer_embroidery_params(self, layer: Layer, params: EmbroideryParameters) -> None:
+        """Push an undoable command to update ``layer.embroidery_params``.
+
+        Args:
+            layer: Target layer owned by this state.
+            params: New ``EmbroideryParameters`` values.
+        """
+        if layer.uuid not in self._layers:
+            logger.error(
+                f"Cannot set embroidery params. Layer {layer.name} does not belong to this state"
+            )
+            return
+
+        if params == layer.embroidery_params:
+            return
+
+        self._undo_stack.push(UpdateLayerEmbroideryParamsCommand(self, layer, params, None))
 
     def update_partition_route(self, layer: Layer, partition: Partition, route: list[Shape]):
         if layer.uuid not in self._layers:
@@ -485,6 +572,18 @@ class State(QObject):
         layer.properties = properties
         self.layer_property_changed.emit(layer)
 
+    def _set_layer_embroidery_params(self, layer: Layer, params: EmbroideryParameters) -> None:
+        """Apply deep-copied embroidery parameters and emit ``layer_embroidery_params_changed``."""
+        if layer.uuid not in self._layers:
+            logger.error(
+                f"Cannot set embroidery params. Layer {layer.name} does not belong to this state"
+            )
+            return
+        target_layer = self._layers[layer.uuid]
+        # Deep-copy params so undo snapshots cannot be mutated by later edits.
+        target_layer.embroidery_params = copy.deepcopy(params)
+        self.layer_embroidery_params_changed.emit(target_layer)
+
     def _update_partition_route(self, layer: Layer, partition: Partition, route: list[Shape]):
         if layer.uuid not in self._layers:
             logger.error(
@@ -558,6 +657,16 @@ class State(QObject):
     def _set_zoom_factor(self, zoom_factor: float) -> None:
         self._properties.zoom_factor = zoom_factor
         self.state_property_changed.emit(StatePropertyFlags.ZOOM_FACTOR, self.properties)
+
+    def _set_embroidery_export_settings(
+        self,
+        filename: str | None,
+        origin_mode: str,
+        snap_to_pec: bool,
+    ) -> None:
+        self._properties.embroidery_export_filename = filename
+        self._properties.embroidery_origin_mode = origin_mode
+        self._properties.embroidery_snap_to_pec = bool(snap_to_pec)
 
     #
     # Compatibility methods for PreferenceDialog

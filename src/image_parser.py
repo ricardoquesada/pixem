@@ -3,6 +3,7 @@
 
 import logging
 import uuid
+from typing import ClassVar
 
 from coloraide import Color
 from PySide6.QtGui import QColor, QImage
@@ -31,7 +32,7 @@ class ImageParser:
     4.  Storing the final result in a dictionary of Partition objects.
     """
 
-    OFFSETS = {
+    OFFSETS: ClassVar[dict[str, tuple[int, int]]] = {
         "NW": (-1, -1),
         "N": (0, -1),
         "NE": (1, -1),
@@ -93,7 +94,7 @@ class ImageParser:
         name = f"#{color:06x}_0"
         color_str = f"#{color:06x}"
 
-        rects = [Rect(x, y) for x, y in image_graph.keys()]
+        rects = [Rect(x, y) for x, y in image_graph]
         shapes = self._path_finder.optimize_route(color, rects)
 
         if not shapes:

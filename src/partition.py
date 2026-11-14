@@ -54,14 +54,14 @@ class Partition:
                     points = [Point(x=p[0], y=p[1]) for p in shape["path"]]
                     route.append(Path(points))
                 else:
-                    raise Exception(f"Unknown shape type: {shape['type']}")
+                    raise ValueError(f"Unknown shape type: {shape['type']}")
             elif isinstance(shape, list):
                 # Backward compatible
                 # Sanity check
                 assert isinstance(shape[0], int) and isinstance(shape[1], int)
                 route.append(Rect(shape[0], shape[1]))
             else:
-                raise Exception(f"Unknown shape type: {shape}")
+                raise TypeError(f"Unknown shape type: {shape}")
         part = Partition(route)
 
         if "name" in d:
@@ -86,7 +86,7 @@ class Partition:
                 path_as_tuples = [(p.x, p.y) for p in shape.path]
                 e = {"type": "path", "path": path_as_tuples}
             else:
-                raise Exception(f"Unknown shape type: {shape}")
+                raise TypeError(f"Unknown shape type: {shape}")
             route.append(e)
         d = {
             "route": route,

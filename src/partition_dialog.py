@@ -356,7 +356,7 @@ class ImageWidget(QWidget):
                     path.lineTo(point.x, point.y)
                 self._cached_selected_paths.append(path)
             else:
-                raise Exception(f"Unknown shape: {shape}")
+                raise TypeError(f"Unknown shape: {shape}")
         self.update()
 
     def set_selected_shapes(self, shapes: list[Shape]):
@@ -1057,7 +1057,7 @@ class PartitionDialog(QDialog):
                 self._list_widget.addItem(item)
                 item.setData(Qt.UserRole, shape)
             else:
-                raise Exception(f"Unknown shape: {shape}")
+                raise TypeError(f"Unknown shape: {shape}")
 
     def _set_edit_mode(self, mode: ImageWidget.EditMode):
         if mode != self._edit_mode:
@@ -1278,7 +1278,7 @@ class PartitionDialog(QDialog):
             elif isinstance(shape, Path):
                 item.setText(f"{i} - Path({shape.path})")
             else:
-                raise Exception(f"Unknown shape: {shape}")
+                raise TypeError(f"Unknown shape: {shape}")
             item.setData(Qt.UserRole, shape)
             selected = shape in selected_shapes
             item.setSelected(selected)

@@ -7,8 +7,8 @@ all: help
 run:
 	pyside6-project run
 
-dist: resources icon
-	pyinstaller --clean --noconfirm --onefile --windowed --icon=src/res/Pixem.icns --name pixem src/main.py
+dist: resources
+	pyinstaller --clean --noconfirm pixem.spec
 
 icon:
 	mkdir -p src/res/Pixem.iconset
@@ -29,10 +29,10 @@ resources: lrelease
 	pyside6-rcc src/res/resources.qrc -o src/res/rc_resources.py
 
 lupdate:
-	pyside6-lupdate ./src/*.py -ts src/res/translations/**/*.ts
+	pyside6-lupdate ./src/*.py -ts src/res/translations/*/*.ts
 
 lrelease:
-	pyside6-lrelease ./src/res/translations/**/*.ts
+	pyside6-lrelease ./src/res/translations/*/*.ts
 
 venv:
 	rm -rf venv
@@ -40,13 +40,13 @@ venv:
 	source venv/bin/activate && pip install -r requirements.txt
 
 format:
-	black --line-length=100 *.py
+	black --extend-exclude 'rc_resources\.py' --line-length=100 src tests
 
 lint:
-	ruff check --line-length=100 --fix *.py
+	ruff check --line-length=100 --fix --exclude src/res/rc_resources.py src tests
 
 tests:
-	python3 -m unittest discover tests
+	QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests -p "test*.py"
 
 clean:
 	pyside6-project clean

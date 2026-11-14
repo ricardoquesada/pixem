@@ -3,17 +3,52 @@
 
 import os
 import sys
+import tempfile
 import unittest
+from contextlib import ExitStack, contextmanager
 from unittest.mock import MagicMock, patch
 
 # Ensure src is in path
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
+from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
+import preferences
 from document import Document
 from main import main
 from main_window import MainWindow
+
+
+@contextmanager
+def _isolated_preferences():
+    """Provide ephemeral Preferences backed by a temporary INI file."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ini_path = os.path.join(tmpdir, "pixem_test_prefs.ini")
+        with patch(
+            "preferences.QSettings",
+            side_effect=lambda *args, **kwargs: QSettings(ini_path, QSettings.Format.IniFormat),
+        ):
+            prefs = preferences.Preferences()
+        with (
+            patch("preferences.get_global_preferences", return_value=prefs),
+            patch("main_window.get_global_preferences", return_value=prefs),
+            patch("state.get_global_preferences", return_value=prefs),
+            patch("canvas.get_global_preferences", return_value=prefs),
+            patch("partition_dialog.get_global_preferences", return_value=prefs),
+            patch("preference_dialog.get_global_preferences", return_value=prefs),
+        ):
+            yield prefs
+
+
+def _close_clean_window(window: MainWindow) -> None:
+    """Mark all open document tabs clean and close ``window`` headlessly."""
+    for i in range(window._tab_widget.count()):
+        doc = window._tab_widget.widget(i)
+        if isinstance(doc, Document):
+            doc.state.undo_stack.setClean()
+    window.close()
+    QApplication.processEvents()
 
 
 class TestMainArgParsing(unittest.TestCase):
@@ -61,11 +96,16 @@ class TestMainWindowOpenFile(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self._exit_stack = ExitStack()
+        self.addCleanup(self._exit_stack.close)
+        self._exit_stack.enter_context(_isolated_preferences())
         self.window = MainWindow()
 
     def tearDown(self):
-        # Clean up window
-        self.window.close()
+        try:
+            _close_clean_window(self.window)
+        finally:
+            self._exit_stack.close()
 
     def test_open_image_file_via_cli(self):
         test_file = os.path.join(os.path.dirname(__file__), "../examples/guali_adidas.png")
@@ -107,15 +147,16 @@ class TestMainWindowTabs(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self._exit_stack = ExitStack()
+        self.addCleanup(self._exit_stack.close)
+        self._exit_stack.enter_context(_isolated_preferences())
         self.window = MainWindow()
 
     def tearDown(self):
-        # Mark all states as clean to avoid "unsaved changes" dialog on close
-        for i in range(self.window._tab_widget.count()):
-            doc = self.window._tab_widget.widget(i)
-            if isinstance(doc, Document):
-                doc.state.undo_stack.setClean()
-        self.window.close()
+        try:
+            _close_clean_window(self.window)
+        finally:
+            self._exit_stack.close()
 
     def test_tab_dirty_indicator(self):
         # 1. Create a new project (should have 1 tab "Untitled")

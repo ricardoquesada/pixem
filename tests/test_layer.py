@@ -150,7 +150,7 @@ class TestLayer(unittest.TestCase):
         self.assertEqual(layer.partitions["part1_uuid"].route[1], Path([Point(1, 1), Point(2, 2)]))
 
         # Flip vertical
-        flipped_img_v, flipped_parts_v = layer.flipped_image_and_partitions(False, True)
+        _flipped_img_v, flipped_parts_v = layer.flipped_image_and_partitions(False, True)
         flipped_part_v = flipped_parts_v["part1_uuid"]
         # Rect(2,3) flipped vert (height=10) -> Rect(2, 10 - 1 - 3) = Rect(2, 6)
         self.assertEqual(flipped_part_v.route[0], Rect(2, 6))

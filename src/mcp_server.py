@@ -5,11 +5,19 @@ import asyncio
 import json
 import logging
 from concurrent.futures import Future
+from typing import Annotated, Any
 
 from mcp.server.fastmcp import FastMCP
+from pydantic import WithJsonSchema
 from PySide6.QtCore import QObject, QThread, Signal
 
 logger = logging.getLogger(__name__)
+
+# Constrain JSON schema to numbers/integers + null so FastMCP does not advertise
+# boolean inputs, while keeping runtime coercion permissive enough for handlers
+# to reject explicit True/False payloads with structured errors.
+_OptFloat = Annotated[Any, WithJsonSchema({"anyOf": [{"type": "number"}, {"type": "null"}]})]
+_OptInt = Annotated[Any, WithJsonSchema({"anyOf": [{"type": "integer"}, {"type": "null"}]})]
 
 
 class McpBridge(QObject):
@@ -24,12 +32,16 @@ class McpBridge(QObject):
     duplicate_layer_requested = Signal(str, Future)
     fit_layer_to_hoop_requested = Signal(str, Future)
     set_layer_properties_requested = Signal(str, dict, Future)
+    set_layer_embroidery_params_requested = Signal(str, dict, Future)
     set_partition_route_requested = Signal(str, str, list, Future)
     delete_partition_requested = Signal(str, str, Future)
     update_layer_partitions_requested = Signal(str, list, Future)
     undo_requested = Signal(Future)
     redo_requested = Signal(Future)
     set_project_properties_requested = Signal(dict, Future)
+    get_stitch_plan_summary_requested = Signal(Future)
+    export_embroidery_requested = Signal(str, str, bool, Future)
+    render_stitch_preview_requested = Signal(str, object, bool, Future)
 
     def __init__(self):
         super().__init__()
@@ -47,8 +59,8 @@ class McpServerThread(QThread):
         super().__init__()
         self.bridge = bridge
         self.port = port
-        # Initialize FastMCP with the specified port
-        self.mcp = FastMCP("Pixem", port=self.port)
+        # Explicitly restrict MCP HTTP binding to localhost only.
+        self.mcp = FastMCP("Pixem", host="127.0.0.1", port=self.port)
         self._setup_tools()
 
     def _setup_tools(self):
@@ -58,7 +70,7 @@ class McpServerThread(QThread):
             try:
                 res = await self.bridge._call_main_thread(self.bridge.get_project_info_requested)
                 return json.dumps(res)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 return json.dumps({"success": False, "error": str(e)})
 
         @self.mcp.tool()
@@ -73,7 +85,7 @@ class McpServerThread(QThread):
                     self.bridge.get_layer_details_requested, layer_uuid
                 )
                 return json.dumps(res)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 return json.dumps({"success": False, "error": str(e)})
 
         @self.mcp.tool()
@@ -88,7 +100,7 @@ class McpServerThread(QThread):
                     self.bridge.get_layer_image_requested, layer_uuid
                 )
                 return json.dumps(res)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 return json.dumps({"success": False, "error": str(e)})
 
         @self.mcp.tool()
@@ -104,7 +116,7 @@ class McpServerThread(QThread):
                     self.bridge.get_partition_route_requested, layer_uuid, partition_uuid
                 )
                 return json.dumps(res)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 return json.dumps({"success": False, "error": str(e)})
 
         @self.mcp.tool()
@@ -148,19 +160,23 @@ class McpServerThread(QThread):
                     simplify,
                 )
                 return json.dumps(res)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 return json.dumps({"success": False, "error": str(e)})
 
         @self.mcp.tool()
         async def pixem_add_layer(
-            filepath: str = None, text: str = None, font_name: str = None, color_name: str = None
+            filepath: str | None = None,
+            text: str | None = None,
+            font_name: str | None = None,
+            color_name: str | None = None,
         ) -> str:
             """Add a new image or text layer. Provide filepath for image layer, or text/font_name/color_name for text layer.
 
             Args:
                 filepath: Path to the image file (for image layers).
                 text: Text content (for text layers).
-                font_name: Name of the font to use (for text layers, defaults to 'Arial').
+                font_name: Name or resource path of the font to use (for text layers,
+                    defaults to ':/fonts/petscii-charset.bin').
                 color_name: Hex color code, e.g., '#RRGGBB' (for text layers, defaults to black '#000000').
             """
             try:
@@ -172,7 +188,7 @@ class McpServerThread(QThread):
                 }
                 res = await self.bridge._call_main_thread(self.bridge.add_layer_requested, args)
                 return json.dumps(res)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 return json.dumps({"success": False, "error": str(e)})
 
         @self.mcp.tool()
@@ -187,7 +203,7 @@ class McpServerThread(QThread):
                     self.bridge.delete_layer_requested, layer_uuid
                 )
                 return json.dumps(res)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 return json.dumps({"success": False, "error": str(e)})
 
         @self.mcp.tool()
@@ -202,7 +218,7 @@ class McpServerThread(QThread):
                     self.bridge.duplicate_layer_requested, layer_uuid
                 )
                 return json.dumps(res)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 return json.dumps({"success": False, "error": str(e)})
 
         @self.mcp.tool()
@@ -217,21 +233,21 @@ class McpServerThread(QThread):
                     self.bridge.fit_layer_to_hoop_requested, layer_uuid
                 )
                 return json.dumps(res)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 return json.dumps({"success": False, "error": str(e)})
 
         @self.mcp.tool()
         async def pixem_set_layer_properties(
             layer_uuid: str,
-            position_x: float = None,
-            position_y: float = None,
-            rotation: int = None,
-            opacity: float = None,
-            visible: bool = None,
-            name: str = None,
-            pixel_size_x: float = None,
-            pixel_size_y: float = None,
-            pixel_aspect_ratio_mode: str = None,
+            position_x: _OptFloat = None,
+            position_y: _OptFloat = None,
+            rotation: _OptInt = None,
+            opacity: _OptFloat = None,
+            visible: bool | None = None,
+            name: str | None = None,
+            pixel_size_x: _OptFloat = None,
+            pixel_size_y: _OptFloat = None,
+            pixel_aspect_ratio_mode: str | None = None,
         ) -> str:
             """Update properties of a layer.
 
@@ -245,9 +261,25 @@ class McpServerThread(QThread):
                 name: New name of the layer.
                 pixel_size_x: New pixel width in millimeters.
                 pixel_size_y: New pixel height in millimeters.
-                pixel_aspect_ratio_mode: New pixel aspect ratio mode (e.g. 'square', 'ignore', or 'preserve').
+                pixel_aspect_ratio_mode: Pixel aspect ratio mode (``'Square'``,
+                    ``'VGA / NTSC'``, ``'PAL-N'``, or ``'Freeform'``).
             """
             try:
+                if (position_x is None) != (position_y is None):
+                    return json.dumps(
+                        {
+                            "success": False,
+                            "error": "Both position_x and position_y must be provided together",
+                        }
+                    )
+                if (pixel_size_x is None) != (pixel_size_y is None):
+                    return json.dumps(
+                        {
+                            "success": False,
+                            "error": "Both pixel_size_x and pixel_size_y must be provided together",
+                        }
+                    )
+
                 props = {}
                 if position_x is not None and position_y is not None:
                     props["position"] = (position_x, position_y)
@@ -268,7 +300,7 @@ class McpServerThread(QThread):
                     self.bridge.set_layer_properties_requested, layer_uuid, props
                 )
                 return json.dumps(res)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 return json.dumps({"success": False, "error": str(e)})
 
         @self.mcp.tool()
@@ -285,11 +317,15 @@ class McpServerThread(QThread):
             """
             try:
                 route = json.loads(route_json)
+                if not isinstance(route, list):
+                    return json.dumps(
+                        {"success": False, "error": "route_json must decode to a list"}
+                    )
                 res = await self.bridge._call_main_thread(
                     self.bridge.set_partition_route_requested, layer_uuid, partition_uuid, route
                 )
                 return json.dumps(res)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 return json.dumps({"success": False, "error": str(e)})
 
         @self.mcp.tool()
@@ -305,7 +341,7 @@ class McpServerThread(QThread):
                     self.bridge.delete_partition_requested, layer_uuid, partition_uuid
                 )
                 return json.dumps(res)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 return json.dumps({"success": False, "error": str(e)})
 
         @self.mcp.tool()
@@ -321,7 +357,7 @@ class McpServerThread(QThread):
                     self.bridge.update_layer_partitions_requested, layer_uuid, partition_uuids
                 )
                 return json.dumps(res)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 return json.dumps({"success": False, "error": str(e)})
 
         @self.mcp.tool()
@@ -330,7 +366,7 @@ class McpServerThread(QThread):
             try:
                 res = await self.bridge._call_main_thread(self.bridge.undo_requested)
                 return json.dumps(res)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 return json.dumps({"success": False, "error": str(e)})
 
         @self.mcp.tool()
@@ -339,25 +375,25 @@ class McpServerThread(QThread):
             try:
                 res = await self.bridge._call_main_thread(self.bridge.redo_requested)
                 return json.dumps(res)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 return json.dumps({"success": False, "error": str(e)})
 
         @self.mcp.tool()
         async def pixem_set_project_properties(
-            hoop_size_x: float = None,
-            hoop_size_y: float = None,
-            hoop_visible: bool = None,
-            hoop_color: str = None,
-            canvas_background_color: str = None,
-            partition_foreground_color: str = None,
-            partition_background_color: str = None,
-            zoom_factor: float = None,
+            hoop_size_x: _OptFloat = None,
+            hoop_size_y: _OptFloat = None,
+            hoop_visible: bool | None = None,
+            hoop_color: str | None = None,
+            canvas_background_color: str | None = None,
+            partition_foreground_color: str | None = None,
+            partition_background_color: str | None = None,
+            zoom_factor: _OptFloat = None,
         ) -> str:
             """Set project-wide properties.
 
             Args:
-                hoop_size_x: New hoop width in millimeters.
-                hoop_size_y: New hoop height in millimeters.
+                hoop_size_x: New hoop width in inches.
+                hoop_size_y: New hoop height in inches.
                 hoop_visible: Whether the embroidery hoop should be visible.
                 hoop_color: Hex color code for the hoop boundary.
                 canvas_background_color: Hex color code for the main canvas background.
@@ -366,6 +402,14 @@ class McpServerThread(QThread):
                 zoom_factor: New canvas zoom factor (e.g. 1.0 for 100%).
             """
             try:
+                if (hoop_size_x is None) != (hoop_size_y is None):
+                    return json.dumps(
+                        {
+                            "success": False,
+                            "error": "Both hoop_size_x and hoop_size_y must be provided together",
+                        }
+                    )
+
                 props = {}
                 if hoop_size_x is not None and hoop_size_y is not None:
                     props["hoop_size"] = (hoop_size_x, hoop_size_y)
@@ -386,7 +430,134 @@ class McpServerThread(QThread):
                     self.bridge.set_project_properties_requested, props
                 )
                 return json.dumps(res)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
+                return json.dumps({"success": False, "error": str(e)})
+
+        @self.mcp.tool()
+        async def pixem_set_layer_embroidery_params(
+            layer_uuid: str,
+            pull_compensation_mm: _OptFloat = None,
+            max_stitch_length_mm: _OptFloat = None,
+            fill_method: str | None = None,
+            odd_pixel_angle_degrees: _OptInt = None,
+            even_pixel_angle_degrees: _OptInt = None,
+            min_jump_stitch_length_mm: _OptFloat = None,
+            fill_underlay: bool | None = None,
+            row_spacing_mm: _OptFloat = None,
+            cross_stitch_passes: _OptInt = None,
+            params: dict[str, Any] | None = None,
+        ) -> str:
+            """Update embroidery digitization parameters for a layer with undo support.
+
+            Args:
+                layer_uuid: Unique identifier (UUID) of the target layer.
+                pull_compensation_mm: Pull compensation expansion in millimetres (``0..5``).
+                max_stitch_length_mm: Maximum stitch step in millimetres (``0.2..2000``).
+                fill_method: Fill mode (``auto_fill``, ``legacy_fill``, ``contour_fill``,
+                    ``circular_fill``, or ``cross_stitch``).
+                odd_pixel_angle_degrees: Odd checkerboard pixel scanline angle (``0..360``).
+                even_pixel_angle_degrees: Even checkerboard pixel scanline angle (``0..360``).
+                min_jump_stitch_length_mm: Band 2 / Band 3 trim threshold in mm (``0..2000``).
+                fill_underlay: Whether perpendicular underlay runs under scanline fills.
+                row_spacing_mm: Row or ring spacing in millimetres (``0.15..2.0``).
+                cross_stitch_passes: Passes per diagonal in ``cross_stitch`` mode (``1`` or ``2``).
+                params: Optional parameter dictionary merged before explicit arguments.
+            """
+            try:
+                payload: dict[str, Any] = {}
+                if params is not None:
+                    if not isinstance(params, dict):
+                        return json.dumps({"success": False, "error": "params must be an object"})
+                    payload.update(params)
+
+                explicit_fields = {
+                    "pull_compensation_mm": pull_compensation_mm,
+                    "max_stitch_length_mm": max_stitch_length_mm,
+                    "fill_method": fill_method,
+                    "odd_pixel_angle_degrees": odd_pixel_angle_degrees,
+                    "even_pixel_angle_degrees": even_pixel_angle_degrees,
+                    "min_jump_stitch_length_mm": min_jump_stitch_length_mm,
+                    "fill_underlay": fill_underlay,
+                    "row_spacing_mm": row_spacing_mm,
+                    "cross_stitch_passes": cross_stitch_passes,
+                }
+                for key, val in explicit_fields.items():
+                    if val is not None:
+                        payload[key] = val
+
+                res = await self.bridge._call_main_thread(
+                    self.bridge.set_layer_embroidery_params_requested,
+                    layer_uuid,
+                    payload,
+                )
+                return json.dumps(res)
+            except Exception as e:  # noqa: BLE001
+                return json.dumps({"success": False, "error": str(e)})
+
+        @self.mcp.tool()
+        async def pixem_get_stitch_plan_summary() -> str:
+            """Flush stitch planning and return stats, warnings, and coalesced color blocks.
+
+            Returns:
+                JSON payload with stitch counts, trims, jumps, duration, bounds,
+                hoop status, warnings, and coalesced color-block summaries.
+            """
+            try:
+                res = await self.bridge._call_main_thread(
+                    self.bridge.get_stitch_plan_summary_requested
+                )
+                return json.dumps(res)
+            except Exception as e:  # noqa: BLE001
+                return json.dumps({"success": False, "error": str(e)})
+
+        @self.mcp.tool()
+        async def pixem_export_embroidery(
+            filepath: str,
+            origin_mode: str = "design_center",
+            snap_to_pec: bool = False,
+        ) -> str:
+            """Headlessly export the active document's stitch plan to an embroidery file.
+
+            Args:
+                filepath: Destination file path whose extension selects the format
+                    (``.pes``, ``.dst``, ``.exp``, ``.jef``, ``.vp3``, ``.pec``,
+                    ``.xxx``, ``.u01``, or ``.csv``).
+                origin_mode: Coordinate origin (``"design_center"`` or ``"hoop_center"``).
+                snap_to_pec: If True, quantize thread colors to the Brother PEC palette.
+            """
+            try:
+                res = await self.bridge._call_main_thread(
+                    self.bridge.export_embroidery_requested,
+                    filepath,
+                    origin_mode,
+                    snap_to_pec,
+                )
+                return json.dumps(res)
+            except Exception as e:  # noqa: BLE001
+                return json.dumps({"success": False, "error": str(e)})
+
+        @self.mcp.tool()
+        async def pixem_render_stitch_preview(
+            view_mode: str = "realistic",
+            max_stitches: _OptInt = None,
+            show_hoop: bool = False,
+        ) -> str:
+            """Statelessly render the active document in pixel or stitch view as PNG Base64.
+
+            Args:
+                view_mode: Target render mode (``"pixel"``, ``"realistic"``, or ``"technical"``).
+                max_stitches: Optional non-negative stitch limit for partial playback preview.
+                show_hoop: Whether to render the hoop boundary overlay.
+            """
+            try:
+                res = await self.bridge._call_main_thread(
+                    self.bridge.render_stitch_preview_requested,
+                    view_mode,
+                    max_stitches,
+                    show_hoop,
+                )
+                return json.dumps(res)
+            except Exception as e:  # noqa: BLE001
                 return json.dumps({"success": False, "error": str(e)})
 
     def run(self):

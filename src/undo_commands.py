@@ -3,11 +3,12 @@
 
 import copy
 import logging
+from dataclasses import fields
 from enum import IntEnum, auto
 
-from PySide6.QtGui import QImage, QUndoCommand
+from PySide6.QtGui import QColor, QImage, QUndoCommand
 
-from layer import Layer, LayerProperties, TextLayer
+from layer import EmbroideryParameters, Layer, LayerProperties, TextLayer
 from partition import Partition
 from shape import Shape
 
@@ -18,6 +19,7 @@ class CommandID(IntEnum):
     # Add commands that can be compressed/merged.
     ROTATION_COMMAND_ID = auto()
     OPACITY_COMMAND_ID = auto()
+    EMBROIDERY_PARAMS_COMMAND_ID = auto()
 
 
 class UpdateTextLayerCommand(QUndoCommand):
@@ -34,10 +36,15 @@ class UpdateTextLayerCommand(QUndoCommand):
         self._state = state
         self._old_layer = layer
 
-        # copy.deepcopy fails when trying to copy the QImage
+        # Deep-copy properties and embroidery params so undo snapshots remain isolated.
         self._new_layer = TextLayer(text, font_name, color_name)
         self._new_layer._uuid = self._old_layer.uuid
-        self._new_layer.properties = self._old_layer.properties
+        self._new_layer.properties = copy.deepcopy(self._old_layer.properties)
+        self._new_layer.embroidery_params = copy.deepcopy(self._old_layer.embroidery_params)
+        # Rebuild partitions with the canvas background color so updated glyphs digitize immediately.
+        bg_color_str = getattr(state, "canvas_background_color", None)
+        bg_color = QColor(bg_color_str) if isinstance(bg_color_str, str) else None
+        self._new_layer.create_partitions(bg_color)
         self.setText(f"Update TextLayer {self._new_layer.name}: {self._new_layer.text}")
 
     def undo(self):
@@ -375,3 +382,104 @@ class UpdateStatePartitionBackgroundColorCommand(QUndoCommand):
 
     def redo(self) -> None:
         self._state._set_partition_background_color(self._new_color)
+
+
+class UpdateLayerEmbroideryParamsCommand(QUndoCommand):
+    """Undoable command for updating per-layer machine embroidery parameters."""
+
+    def __init__(
+        self,
+        state,
+        layer: Layer,
+        params: EmbroideryParameters,
+        parent: QUndoCommand | None,
+    ):
+        """Record old and new ``EmbroideryParameters`` snapshots for undo/redo.
+
+        Args:
+            state: Owning project ``State``.
+            layer: Target layer whose parameters changed.
+            params: New ``EmbroideryParameters`` snapshot.
+            parent: Optional parent ``QUndoCommand``.
+        """
+        super().__init__(parent)
+        self._state = state
+        self._layer = layer
+        self._old_params = copy.deepcopy(layer.embroidery_params)
+        self._new_params = copy.deepcopy(params)
+        self._changed_fields = frozenset(
+            f.name
+            for f in fields(EmbroideryParameters)
+            if getattr(self._old_params, f.name) != getattr(self._new_params, f.name)
+        )
+        if not self._changed_fields:
+            self.setObsolete(True)
+        self._update_text()
+
+    def _update_text(self) -> None:
+        if len(self._changed_fields) == 1:
+            field_name = next(iter(self._changed_fields))
+            self.setText(f"Embroidery {field_name}: {getattr(self._new_params, field_name)}")
+            return
+        self.setText("Embroidery Parameters")
+
+    def id(self) -> int:
+        return CommandID.EMBROIDERY_PARAMS_COMMAND_ID
+
+    def mergeWith(self, other: QUndoCommand) -> bool:
+        """Merge consecutive single-field slider or spinbox edits on the same field.
+
+        Multi-field updates (such as batch MCP calls) never merge so each batch
+        stays a discrete undo step.
+        """
+        if not isinstance(other, UpdateLayerEmbroideryParamsCommand):
+            return False
+        if self._layer.uuid != other._layer.uuid:
+            return False
+        if len(self._changed_fields) != 1 or self._changed_fields != other._changed_fields:
+            return False
+        self._new_params = copy.deepcopy(other._new_params)
+        self._update_text()
+        self.setObsolete(self._new_params == self._old_params)
+        return True
+
+    def undo(self) -> None:
+        self._state._set_layer_embroidery_params(self._layer, copy.deepcopy(self._old_params))
+
+    def redo(self) -> None:
+        self._state._set_layer_embroidery_params(self._layer, copy.deepcopy(self._new_params))
+
+
+class UpdateStateEmbroideryExportSettingsCommand(QUndoCommand):
+    """Undoable command recording persisted machine-embroidery export defaults."""
+
+    def __init__(
+        self,
+        state,
+        filename: str | None,
+        origin_mode: str,
+        snap_to_pec: bool,
+        parent: QUndoCommand | None = None,
+    ) -> None:
+        super().__init__("Embroidery Export Settings", parent)
+        self._state = state
+        self._old_filename = state.properties.embroidery_export_filename
+        self._old_origin_mode = state.properties.embroidery_origin_mode
+        self._old_snap_to_pec = bool(state.properties.embroidery_snap_to_pec)
+        self._new_filename = filename
+        self._new_origin_mode = origin_mode
+        self._new_snap_to_pec = bool(snap_to_pec)
+
+    def undo(self) -> None:
+        self._state._set_embroidery_export_settings(
+            self._old_filename,
+            self._old_origin_mode,
+            self._old_snap_to_pec,
+        )
+
+    def redo(self) -> None:
+        self._state._set_embroidery_export_settings(
+            self._new_filename,
+            self._new_origin_mode,
+            self._new_snap_to_pec,
+        )

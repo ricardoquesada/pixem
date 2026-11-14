@@ -129,15 +129,13 @@ class PathFinder:
 
         for y in range(h_vertex):
             for x in range(w_vertex):
-                if x + 1 < w_vertex:
-                    if is_solid(x, y - 1) or is_solid(x, y):
-                        weight = min(get_weight(x, y - 1), get_weight(x, y))
-                        G.add_edge((x, y), (x + 1, y), weight=weight)
+                if x + 1 < w_vertex and (is_solid(x, y - 1) or is_solid(x, y)):
+                    weight = min(get_weight(x, y - 1), get_weight(x, y))
+                    G.add_edge((x, y), (x + 1, y), weight=weight)
 
-                if y + 1 < h_vertex:
-                    if is_solid(x - 1, y) or is_solid(x, y):
-                        weight = min(get_weight(x - 1, y), get_weight(x, y))
-                        G.add_edge((x, y), (x, y + 1), weight=weight)
+                if y + 1 < h_vertex and (is_solid(x - 1, y) or is_solid(x, y)):
+                    weight = min(get_weight(x - 1, y), get_weight(x, y))
+                    G.add_edge((x, y), (x, y + 1), weight=weight)
 
         self._vertex_graph[graph_key] = G
         return self._vertex_graph[graph_key]

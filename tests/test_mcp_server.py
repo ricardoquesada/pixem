@@ -4,18 +4,43 @@
 import asyncio
 import os
 import sys
+import tempfile
 import threading
 import time
 import unittest
 from concurrent.futures import Future
+from contextlib import contextmanager
+from unittest.mock import patch
 
 # Ensure src is in path
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
-from PySide6.QtCore import QCoreApplication
+from PySide6.QtCore import QCoreApplication, QSettings
 from PySide6.QtWidgets import QApplication
 
+import preferences
 from mcp_server import McpBridge, McpServerThread
+
+
+@contextmanager
+def _isolated_preferences():
+    """Provide ephemeral Preferences backed by a temporary INI file."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ini_path = os.path.join(tmpdir, "pixem_test_prefs.ini")
+        with patch(
+            "preferences.QSettings",
+            side_effect=lambda *args, **kwargs: QSettings(ini_path, QSettings.Format.IniFormat),
+        ):
+            prefs = preferences.Preferences()
+        with (
+            patch("preferences.get_global_preferences", return_value=prefs),
+            patch("main_window.get_global_preferences", return_value=prefs),
+            patch("state.get_global_preferences", return_value=prefs),
+            patch("canvas.get_global_preferences", return_value=prefs),
+            patch("partition_dialog.get_global_preferences", return_value=prefs),
+            patch("preference_dialog.get_global_preferences", return_value=prefs),
+        ):
+            yield prefs
 
 
 class TestMcpServer(unittest.TestCase):
@@ -47,7 +72,7 @@ class TestMcpServer(unittest.TestCase):
                     self.server_thread.mcp.call_tool(tool_name, arguments=arguments)
                 )
                 result_future.set_result(res)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 result_future.set_exception(e)
             finally:
                 loop.close()
@@ -416,71 +441,74 @@ class TestMcpServer(unittest.TestCase):
         from main_window import MainWindow
         from state import State
 
-        # 1. Create MainWindow and State
-        window = MainWindow()
-        state = State()
-        window._create_document(state)
+        with _isolated_preferences():
+            # 1. Create MainWindow and State
+            window = MainWindow()
+            try:
+                state = State()
+                window._create_document(state)
 
-        # 2. Create a simple 3x3 image (red)
-        image = QImage(3, 3, QImage.Format_ARGB32)
-        image.fill(QColor("red"))
-        layer = Layer(image)
-        layer.create_partitions(QColor(state.canvas_background_color))
-        state.add_layer(layer)
+                # 2. Create a simple 3x3 image (red)
+                image = QImage(3, 3, QImage.Format_ARGB32)
+                image.fill(QColor("red"))
+                layer = Layer(image)
+                layer.create_partitions(QColor(state.canvas_background_color))
+                state.add_layer(layer)
 
-        # Get the partition created for red
-        self.assertEqual(len(layer.partitions), 1)
-        partition_uuid = list(layer.partitions.keys())[0]
+                # Get the partition created for red
+                self.assertEqual(len(layer.partitions), 1)
+                partition_uuid = next(iter(layer.partitions.keys()))
 
-        # 3. Set up the bridge and link to window
-        window.setup_mcp_bridge(self.bridge)
+                # 3. Set up the bridge and link to window
+                window.setup_mcp_bridge(self.bridge)
 
-        # 4. Call the tool via the bridge (which will trigger the window's slot)
-        res = self._run_tool_with_loop(
-            "pixem_find_auto_path",
-            {
-                "layer_uuid": layer.uuid,
-                "partition_uuid": partition_uuid,
-                "start_x": 0,
-                "start_y": 0,
-                "end_x": 2,
-                "end_y": 2,
-                "use_weights": True,
-                "simplify": False,
-            },
-        )
+                # 4. Call the tool via the bridge (which will trigger the window's slot)
+                res = self._run_tool_with_loop(
+                    "pixem_find_auto_path",
+                    {
+                        "layer_uuid": layer.uuid,
+                        "partition_uuid": partition_uuid,
+                        "start_x": 0,
+                        "start_y": 0,
+                        "end_x": 2,
+                        "end_y": 2,
+                        "use_weights": True,
+                        "simplify": False,
+                    },
+                )
 
-        # 5. Verify the result
-        self.assertTrue(len(res[0]) > 0)
-        result_dict = json.loads(res[0][0].text)
-        self.assertTrue(result_dict["success"])
-        points = result_dict["points"]
-        # Since it's a 3x3 diagonal path, it should find a path with at least 2 points
-        self.assertTrue(len(points) >= 2)
+                # 5. Verify the result
+                self.assertTrue(len(res[0]) > 0)
+                result_dict = json.loads(res[0][0].text)
+                self.assertTrue(result_dict["success"])
+                points = result_dict["points"]
+                # Since it's a 3x3 diagonal path, it should find a path with at least 2 points
+                self.assertTrue(len(points) >= 2)
 
-        # Verify the first point is one of the start pixel's vertices (0,0), (1,0), (0,1), (1,1)
-        start_pixel_vertices = [
-            {"x": 0, "y": 0},
-            {"x": 1, "y": 0},
-            {"x": 0, "y": 1},
-            {"x": 1, "y": 1},
-        ]
-        self.assertIn(points[0], start_pixel_vertices)
+                # Verify the first point is one of the start pixel's vertices (0,0), (1,0), (0,1), (1,1)
+                start_pixel_vertices = [
+                    {"x": 0, "y": 0},
+                    {"x": 1, "y": 0},
+                    {"x": 0, "y": 1},
+                    {"x": 1, "y": 1},
+                ]
+                self.assertIn(points[0], start_pixel_vertices)
 
-        # Verify the last point is one of the end pixel's vertices (2,2), (3,2), (2,3), (3,3)
-        end_pixel_vertices = [
-            {"x": 2, "y": 2},
-            {"x": 3, "y": 2},
-            {"x": 2, "y": 3},
-            {"x": 3, "y": 3},
-        ]
-        self.assertIn(points[-1], end_pixel_vertices)
-
-        # Mark the state as clean to bypass the "unsaved changes" dialog on close
-        state.undo_stack.setClean()
-
-        # Close the window to free resources
-        window.close()
+                # Verify the last point is one of the end pixel's vertices (2,2), (3,2), (2,3), (3,3)
+                end_pixel_vertices = [
+                    {"x": 2, "y": 2},
+                    {"x": 3, "y": 2},
+                    {"x": 2, "y": 3},
+                    {"x": 3, "y": 3},
+                ]
+                self.assertIn(points[-1], end_pixel_vertices)
+            finally:
+                for i in range(window._tab_widget.count()):
+                    doc = window._tab_widget.widget(i)
+                    if hasattr(doc, "state") and hasattr(doc.state, "undo_stack"):
+                        doc.state.undo_stack.setClean()
+                window.close()
+                QApplication.processEvents()
 
 
 if __name__ == "__main__":

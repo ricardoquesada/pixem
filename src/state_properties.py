@@ -27,3 +27,6 @@ class StateProperties:
     partition_foreground_color: str
     partition_background_color: str
     export_filename: str | None = None
+    embroidery_export_filename: str | None = None
+    embroidery_origin_mode: str = "design_center"
+    embroidery_snap_to_pec: bool = False

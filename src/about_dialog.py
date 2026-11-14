@@ -28,7 +28,7 @@ def get_git_version():
             .decode("utf-8")
         )
         return f"{tag} ({h})"
-    except Exception:
+    except (subprocess.SubprocessError, OSError, UnicodeDecodeError):
         return None
 
 
