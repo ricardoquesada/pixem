@@ -264,6 +264,90 @@ class TooManyColorChangesError(EmbroideryExportError):
 
 
 @dataclass(frozen=True, slots=True)
+class ColorBlockStats:
+    """Summary metrics for one coalesced ``ColorBlock``.
+
+    Attributes:
+        needle_stitches: Count of ``StitchCommand.STITCH`` penetrations.
+        trims: Effective thread trim operations. Includes explicit ``TRIM``
+            commands and ``run.trim_before`` on runs after the first non-empty
+            run.
+        jumps: Count of ``StitchCommand.JUMP`` commands.
+        thread_length_mm: Sewn needle-to-needle path length in millimeters.
+            Excludes jumps and trims.
+        bounds_mm: Block bounding box ``(min_x, min_y, max_x, max_y)`` in mm,
+            or ``None`` when ``needle_stitches == 0``.
+    """
+
+    needle_stitches: int
+    trims: int
+    jumps: int
+    thread_length_mm: float
+    bounds_mm: tuple[float, float, float, float] | None
+
+
+def compute_block_stats(block: ColorBlock) -> ColorBlockStats:
+    """Compute stitch, trim, jump, thread-length, and bounds metrics for ``block``.
+
+    Args:
+        block: Target ``ColorBlock`` read without mutation.
+
+    Returns:
+        Immutable ``ColorBlockStats`` metrics for ``block``.
+    """
+    needle_stitches = 0
+    trims = 0
+    jumps = 0
+    thread_length_mm = 0.0
+    min_x = math.inf
+    min_y = math.inf
+    max_x = -math.inf
+    max_y = -math.inf
+
+    prev_pos: tuple[float, float] | None = None
+    non_empty_idx = 0
+    for run in block.runs:
+        if not run.stitches:
+            continue
+        if run.trim_before:
+            # Ignore trim_before on the first non-empty run because block entry handles transitions.
+            if non_empty_idx > 0:
+                trims += 1
+            # Reset thread-length anchor across trims so jump distance is excluded.
+            prev_pos = None
+        non_empty_idx += 1
+
+        for stitch in run.stitches:
+            if stitch.command == StitchCommand.STITCH:
+                needle_stitches += 1
+                if prev_pos is not None:
+                    thread_length_mm += math.hypot(
+                        stitch.x_mm - prev_pos[0], stitch.y_mm - prev_pos[1]
+                    )
+                prev_pos = (stitch.x_mm, stitch.y_mm)
+                min_x = min(min_x, stitch.x_mm)
+                min_y = min(min_y, stitch.y_mm)
+                max_x = max(max_x, stitch.x_mm)
+                max_y = max(max_y, stitch.y_mm)
+                continue
+
+            if stitch.command == StitchCommand.JUMP:
+                jumps += 1
+            elif stitch.command == StitchCommand.TRIM:
+                trims += 1
+            prev_pos = None
+
+    bounds_mm = (min_x, min_y, max_x, max_y) if needle_stitches > 0 else None
+    return ColorBlockStats(
+        needle_stitches=needle_stitches,
+        trims=trims,
+        jumps=jumps,
+        thread_length_mm=thread_length_mm,
+        bounds_mm=bounds_mm,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class StitchStats:
     """Summary metrics surfaced in MainWindow status bar and StitchPlayerWidget.
 
@@ -381,37 +465,17 @@ class StitchPlan:
         max_y = -math.inf
 
         for block in coalesced:
-            prev_pos: tuple[float, float] | None = None
-            non_empty_idx = 0
-            for run in block.runs:
-                if not run.stitches:
-                    continue
-                if run.trim_before:
-                    if non_empty_idx > 0:
-                        total_trims += 1
-                    # Reset thread-length anchor across trims so jump distance is excluded.
-                    prev_pos = None
-                non_empty_idx += 1
-
-                for stitch in run.stitches:
-                    if stitch.command == StitchCommand.STITCH:
-                        total_stitches += 1
-                        if prev_pos is not None:
-                            total_thread_length_mm += math.hypot(
-                                stitch.x_mm - prev_pos[0], stitch.y_mm - prev_pos[1]
-                            )
-                        prev_pos = (stitch.x_mm, stitch.y_mm)
-                        min_x = min(min_x, stitch.x_mm)
-                        min_y = min(min_y, stitch.y_mm)
-                        max_x = max(max_x, stitch.x_mm)
-                        max_y = max(max_y, stitch.y_mm)
-                        continue
-
-                    if stitch.command == StitchCommand.JUMP:
-                        total_jumps += 1
-                    elif stitch.command == StitchCommand.TRIM:
-                        total_trims += 1
-                    prev_pos = None
+            b_stats = compute_block_stats(block)
+            total_stitches += b_stats.needle_stitches
+            total_trims += b_stats.trims
+            total_jumps += b_stats.jumps
+            total_thread_length_mm += b_stats.thread_length_mm
+            if b_stats.bounds_mm is not None:
+                b_min_x, b_min_y, b_max_x, b_max_y = b_stats.bounds_mm
+                min_x = min(min_x, b_min_x)
+                min_y = min(min_y, b_min_y)
+                max_x = max(max_x, b_max_x)
+                max_y = max(max_y, b_max_y)
 
         bounds_mm = (min_x, min_y, max_x, max_y) if total_stitches > 0 else None
         return total_stitches, total_trims, total_jumps, total_thread_length_mm, bounds_mm

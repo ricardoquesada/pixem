@@ -36,17 +36,64 @@ from state import State
 from state_properties import StatePropertyFlags
 from stitch_cache import StitchPlanCache, Tier2CacheKey, Tier2Entry
 
+# Re-export extracted stitch shader symbols and private aliases for Canvas callers and tests.
+from stitch_rendering import (
+    HIGH_ZOOM_DOT_SCALE_THRESHOLD as HIGH_ZOOM_DOT_SCALE_THRESHOLD,
+)
+from stitch_rendering import (
+    THREAD_WIDTH_MM as THREAD_WIDTH_MM,
+)
+from stitch_rendering import (
+    THREE_PASS_MIN_WIDTH_PX as THREE_PASS_MIN_WIDTH_PX,
+)
+from stitch_rendering import (
+    WCAG_TECHNICAL_MIN_RATIO as WCAG_TECHNICAL_MIN_RATIO,
+)
+from stitch_rendering import (
+    PrimitiveBucket as _PrimitiveBucket,
+)
+from stitch_rendering import (
+    ViewMode,
+    contrasting_thread_color,
+    relative_luminance,
+)
+from stitch_rendering import (
+    block_endpoints as _block_endpoints,
+)
+from stitch_rendering import (
+    build_realistic_thread_lines as _build_realistic_thread_lines,  # noqa: F401
+)
+from stitch_rendering import (
+    draw_dashed_jumps as _draw_dashed_jumps,
+)
+from stitch_rendering import (
+    draw_primitive_bucket as _draw_primitive_bucket,
+)
+from stitch_rendering import (
+    draw_realistic_segments as _draw_realistic_segments,  # noqa: F401
+)
+from stitch_rendering import (
+    draw_realistic_single_pass as _draw_realistic_single_pass,  # noqa: F401
+)
+from stitch_rendering import (
+    draw_technical_segments as _draw_technical_segments,  # noqa: F401
+)
+from stitch_rendering import (
+    extract_block_buckets as _extract_block_buckets,
+)
+from stitch_rendering import (
+    mix_color as _mix_color,  # noqa: F401
+)
+from stitch_rendering import (
+    wcag_contrast_ratio as wcag_contrast_ratio,
+)
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_SCALE_FACTOR = 5.0
 INCHES_TO_MM = 25.4
-THREAD_WIDTH_MM = 0.38
-THREE_PASS_MIN_WIDTH_PX = 2.2
-HIGH_ZOOM_DOT_SCALE_THRESHOLD = 10.0
 DIMMED_PARTITION_OPACITY = 0.35
 UNDERLAY_OPACITY = 0.15
-WCAG_TECHNICAL_MIN_RATIO = 2.2
-_REL_LUM_THRESHOLD = 0.179128784747792
 MAX_PREVIEW_IMAGE_DIM = 4096
 MAX_TIER2_TILE_DIM = 8192
 _UNSET = object()
@@ -92,78 +139,6 @@ def _painter_device_pixel_ratio(painter: QPainter) -> float:
     if not math.isfinite(dpr) or dpr < 1.0:
         return 1.0
     return dpr
-
-
-class ViewMode(IntEnum):
-    """Rendering mode for the Canvas viewport."""
-
-    PIXEL = 0
-    REALISTIC_STITCH = 1
-    TECHNICAL_STITCH = 2
-
-
-def _srgb_channel_linear(channel: int) -> float:
-    s = channel / 255.0
-    if s <= 0.04045:
-        return s / 12.92
-    return ((s + 0.055) / 1.055) ** 2.4
-
-
-def relative_luminance(color: QColor) -> float:
-    """Compute WCAG 2.1 relative luminance for a sRGB QColor in [0.0, 1.0]."""
-    return (
-        0.2126 * _srgb_channel_linear(color.red())
-        + 0.7152 * _srgb_channel_linear(color.green())
-        + 0.0722 * _srgb_channel_linear(color.blue())
-    )
-
-
-def wcag_contrast_ratio(fg: QColor, bg: QColor) -> float:
-    """Compute WCAG contrast ratio in [1.0, 21.0] between two opaque colors."""
-    l1 = relative_luminance(fg)
-    l2 = relative_luminance(bg)
-    lighter, darker = (l1, l2) if l1 >= l2 else (l2, l1)
-    return (lighter + 0.05) / (darker + 0.05)
-
-
-def _mix_color(color: QColor, target: QColor, factor: float) -> QColor:
-    """Linearly mix ``color`` toward ``target`` by ``factor`` in [0.0, 1.0]."""
-    inv = 1.0 - factor
-    return QColor(
-        round(color.red() * inv + target.red() * factor),
-        round(color.green() * inv + target.green() * factor),
-        round(color.blue() * inv + target.blue() * factor),
-        color.alpha(),
-    )
-
-
-def contrasting_thread_color(
-    thread_color: QColor,
-    bg_color: QColor,
-    min_ratio: float = WCAG_TECHNICAL_MIN_RATIO,
-) -> QColor:
-    """Return a Technical View thread color meeting minimum WCAG contrast against bg."""
-    if wcag_contrast_ratio(thread_color, bg_color) >= min_ratio:
-        return QColor(thread_color)
-
-    target = (
-        QColor("#ffffff")
-        if relative_luminance(bg_color) < _REL_LUM_THRESHOLD
-        else QColor("#000000")
-    )
-    lo = 0.0
-    hi = 1.0
-    best = QColor(target)
-    best.setAlpha(thread_color.alpha())
-    for _ in range(16):
-        mid = 0.5 * (lo + hi)
-        candidate = _mix_color(thread_color, target, mid)
-        if wcag_contrast_ratio(candidate, bg_color) >= min_ratio:
-            best = candidate
-            hi = mid
-        else:
-            lo = mid
-    return best
 
 
 def _layer_qtransform(
@@ -301,210 +276,6 @@ def _compute_layer_world_bounds(
     return (min(xs), min(ys), max(xs), max(ys))
 
 
-def _block_endpoints(
-    block: ColorBlock,
-) -> tuple[tuple[float, float] | None, tuple[float, float] | None]:
-    """Returns `(first_stitch_pt, last_needle_stitch_pt)`, with `None` if absent."""
-    first_pt: tuple[float, float] | None = None
-    last_pt: tuple[float, float] | None = None
-    for run in block.runs:
-        for stitch in run.stitches:
-            if first_pt is None:
-                first_pt = (stitch.x_mm, stitch.y_mm)
-            if stitch.command == StitchCommand.STITCH:
-                last_pt = (stitch.x_mm, stitch.y_mm)
-    return first_pt, last_pt
-
-
-def _draw_realistic_single_pass(
-    painter: QPainter,
-    segments: list[tuple[tuple[float, float], tuple[float, float]]],
-    color: QColor,
-    scale: float,
-) -> None:
-    """Renders segments as single anti-aliased strokes at low zoom levels."""
-    single_lines = [
-        QLineF(x1, y1, x2, y2)
-        for (x1, y1), (x2, y2) in segments
-        if math.hypot(x2 - x1, y2 - y1) * scale >= 0.05
-    ]
-    if not single_lines:
-        return
-    pen_w_mm = max(1.0 / scale, THREAD_WIDTH_MM)
-    painter.setPen(
-        QPen(
-            color,
-            pen_w_mm,
-            Qt.PenStyle.SolidLine,
-            Qt.PenCapStyle.RoundCap,
-            Qt.PenJoinStyle.RoundJoin,
-        )
-    )
-    painter.setBrush(Qt.BrushStyle.NoBrush)
-    painter.drawLines(single_lines)
-
-
-def _build_realistic_thread_lines(
-    segments: list[tuple[tuple[float, float], tuple[float, float]]],
-    scale: float,
-) -> tuple[list[QLineF], list[QLineF]]:
-    """Builds inset thread-body segments and offset specular highlight segments."""
-    body_lines: list[QLineF] = []
-    highlight_lines: list[QLineF] = []
-    w_mm = THREAD_WIDTH_MM
-    offset_mm = 0.14 * w_mm
-
-    for (x1, y1), (x2, y2) in segments:
-        seg_len = math.hypot(x2 - x1, y2 - y1)
-        if seg_len * scale < 0.05:
-            continue
-        ux = (x2 - x1) / seg_len
-        uy = (y2 - y1) / seg_len
-        # Perpendicular unit normal biased toward top-left (nx + ny <= 0).
-        # Break exact 45-degree ties consistently toward upper (-y).
-        nx = -uy
-        ny = ux
-        if nx + ny > 1e-12 or (abs(nx + ny) <= 1e-12 and ny > 0.0):
-            nx = -nx
-            ny = -ny
-        ox = nx * offset_mm
-        oy = ny * offset_mm
-
-        # Pinch specular highlight endpoints slightly inward so needle penetration
-        # dips remain dark between consecutive stitches.
-        inset = min(0.30 * w_mm, 0.20 * seg_len)
-        ax = x1 + ux * inset
-        ay = y1 + uy * inset
-        bx = x2 - ux * inset
-        by = y2 - uy * inset
-        body_lines.append(QLineF(ax, ay, bx, by))
-
-        hx0 = ax + (bx - ax) * 0.15 + ox
-        hy0 = ay + (by - ay) * 0.15 + oy
-        hx1 = ax + (bx - ax) * 0.85 + ox
-        hy1 = ay + (by - ay) * 0.85 + oy
-        highlight_lines.append(QLineF(hx0, hy0, hx1, hy1))
-
-    return body_lines, highlight_lines
-
-
-def _draw_realistic_segments(
-    painter: QPainter,
-    segments: list[tuple[tuple[float, float], tuple[float, float]]],
-    color: QColor,
-    scale: float,
-) -> None:
-    """Draws thread segments using the 3-pass Realistic Thread Shader.
-
-    Falls back to a single 1-pass stroke when the rendered thread width is
-    below `THREE_PASS_MIN_WIDTH_PX` (2.2 px) to preserve anti-aliased clarity
-    at low zoom levels.
-
-    Args:
-        painter: Active world-coordinate painter.
-        segments: List of `((x1_mm, y1_mm), (x2_mm, y2_mm))` stitch strokes.
-        color: Base thread color.
-        scale: Effective device pixels per millimeter.
-    """
-    if not segments:
-        return
-
-    w_mm = THREAD_WIDTH_MM
-    if w_mm * scale < THREE_PASS_MIN_WIDTH_PX:
-        _draw_realistic_single_pass(painter, segments, color, scale)
-        return
-
-    body_lines, highlight_lines = _build_realistic_thread_lines(segments, scale)
-    if not body_lines:
-        return
-
-    shadow_color = _mix_color(color, QColor("#000000"), 0.50)
-    highlight_color = _mix_color(color, QColor("#ffffff"), 0.45)
-
-    painter.setBrush(Qt.BrushStyle.NoBrush)
-    passes = (
-        (shadow_color, w_mm, body_lines),
-        (color, 0.72 * w_mm, body_lines),
-        (highlight_color, max(0.8 / scale, 0.22 * w_mm), highlight_lines),
-    )
-    for stroke_color, pen_width, lines in passes:
-        painter.setPen(
-            QPen(
-                stroke_color,
-                pen_width,
-                Qt.PenStyle.SolidLine,
-                Qt.PenCapStyle.RoundCap,
-                Qt.PenJoinStyle.RoundJoin,
-            )
-        )
-        painter.drawLines(lines)
-
-
-def _draw_technical_segments(
-    painter: QPainter,
-    segments: list[tuple[tuple[float, float], tuple[float, float]]],
-    dot_points: list[tuple[float, float]],
-    start_points: list[tuple[float, float]],
-    trim_points: list[tuple[float, float]],
-    color: QColor,
-    bg_color: QColor,
-    scale: float,
-) -> None:
-    """Render crisp WCAG-contrasting vectors, penetration dots, and start/trim markers."""
-    stroke_color = contrasting_thread_color(color, bg_color, WCAG_TECHNICAL_MIN_RATIO)
-    stroke_mm = 1.2 / scale
-
-    lines = [QLineF(x1, y1, x2, y2) for (x1, y1), (x2, y2) in segments]
-    if lines:
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(
-            QPen(
-                stroke_color,
-                stroke_mm,
-                Qt.PenStyle.SolidLine,
-                Qt.PenCapStyle.RoundCap,
-                Qt.PenJoinStyle.RoundJoin,
-            )
-        )
-        painter.drawLines(lines)
-
-    if scale > HIGH_ZOOM_DOT_SCALE_THRESHOLD and dot_points:
-        dot_radius_mm = max(1.2, min(2.2, 0.12 * scale)) / scale
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(stroke_color)
-        for px, py in dot_points:
-            painter.drawEllipse(QPointF(px, py), dot_radius_mm, dot_radius_mm)
-
-    if start_points:
-        marker_r = 2.6 / scale
-        painter.setPen(QPen(QColor("#34c759"), 1.2 / scale))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        for sx, sy in start_points:
-            painter.drawEllipse(QPointF(sx, sy), marker_r, marker_r)
-
-    if trim_points:
-        half_s = 2.4 / scale
-        painter.setPen(QPen(QColor("#ff3b30"), 1.2 / scale))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        for tx, ty in trim_points:
-            painter.drawRect(QRectF(tx - half_s, ty - half_s, half_s * 2.0, half_s * 2.0))
-
-
-def _draw_dashed_jumps(
-    painter: QPainter,
-    jump_segments: list[tuple[tuple[float, float], tuple[float, float]]],
-    scale: float,
-) -> None:
-    """Draw dashed gray travel/jump indicators between disconnected stitch sequences."""
-    if not jump_segments:
-        return
-    pen = QPen(QColor(136, 136, 136, 210), 1.2 / scale, Qt.PenStyle.CustomDashLine)
-    pen.setDashPattern([4.0, 3.0])
-    painter.setPen(pen)
-    painter.setBrush(Qt.BrushStyle.NoBrush)
-    painter.drawLines([QLineF(x1, y1, x2, y2) for (x1, y1), (x2, y2) in jump_segments])
-
-
 def _draw_needle_reticle(
     painter: QPainter,
     point_mm: tuple[float, float],
@@ -535,20 +306,6 @@ def _draw_needle_reticle(
     painter.drawLine(QLineF(rx - arm_mm, ry, rx + arm_mm, ry))
     painter.drawLine(QLineF(rx, ry - arm_mm, rx, ry + arm_mm))
     painter.restore()
-
-
-class _PrimitiveBucket:
-    """Mutable collector of vector primitives for one opacity pass."""
-
-    __slots__ = ("dot_points", "intra_jumps", "segments", "start_points", "trim_points")
-
-    def __init__(self) -> None:
-        """Initializes an empty vector primitive collector."""
-        self.segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
-        self.dot_points: list[tuple[float, float]] = []
-        self.start_points: list[tuple[float, float]] = []
-        self.trim_points: list[tuple[float, float]] = []
-        self.intra_jumps: list[tuple[tuple[float, float], tuple[float, float]]] = []
 
 
 @dataclass
@@ -584,103 +341,6 @@ class _SnapTracker:
         ):
             self.best_dy = delta
             self.guide_y = target_val
-
-
-def _extract_block_buckets(
-    block: ColorBlock,
-    selected_partition_uuid: str | None,
-    max_stitches: int | None = None,
-) -> tuple[_PrimitiveBucket, _PrimitiveBucket, int, tuple[float, float] | None]:
-    """Extract primary (un-dimmed) and dimmed primitives from one ColorBlock."""
-    primary = _PrimitiveBucket()
-    dimmed = _PrimitiveBucket()
-    emitted = 0
-    last_pt: tuple[float, float] | None = None
-    last_bucket: _PrimitiveBucket | None = None
-
-    for run_idx, run in enumerate(block.runs):
-        if max_stitches is not None and emitted >= max_stitches:
-            break
-
-        is_dimmed = (
-            selected_partition_uuid is not None and run.partition_uuid != selected_partition_uuid
-        )
-        target = dimmed if is_dimmed else primary
-        prev_solid_pt: tuple[float, float] | None = None
-        pending_trim_jump = run_idx > 0 and run.trim_before and last_pt is not None
-        pending_trim_marker = pending_trim_jump
-        trim_anchor_pt = last_pt
-        trim_anchor_bucket = last_bucket
-
-        for stitch in run.stitches:
-            pt = (stitch.x_mm, stitch.y_mm)
-            if stitch.command == StitchCommand.JUMP:
-                if max_stitches is not None and emitted >= max_stitches:
-                    break
-                if pending_trim_marker and trim_anchor_pt is not None:
-                    (trim_anchor_bucket or target).trim_points.append(trim_anchor_pt)
-                    pending_trim_marker = False
-                if last_pt is not None and pt != last_pt:
-                    target.intra_jumps.append((last_pt, pt))
-                last_pt = pt
-                last_bucket = target
-                prev_solid_pt = None
-                pending_trim_jump = False
-                continue
-
-            if stitch.command != StitchCommand.STITCH:
-                continue
-
-            if max_stitches is not None and emitted >= max_stitches:
-                break
-
-            if pending_trim_marker and trim_anchor_pt is not None:
-                (trim_anchor_bucket or target).trim_points.append(trim_anchor_pt)
-                pending_trim_marker = False
-
-            if pending_trim_jump and last_pt is not None:
-                target.intra_jumps.append((last_pt, pt))
-                pending_trim_jump = False
-
-            if (run_idx == 0 and prev_solid_pt is None) or (
-                run.trim_before and prev_solid_pt is None
-            ):
-                target.start_points.append(pt)
-
-            target.dot_points.append(pt)
-            if prev_solid_pt is not None:
-                target.segments.append((prev_solid_pt, pt))
-            prev_solid_pt = pt
-            last_pt = pt
-            last_bucket = target
-            emitted += 1
-
-    return primary, dimmed, emitted, last_pt
-
-
-def _draw_primitive_bucket(
-    painter: QPainter,
-    bucket: _PrimitiveBucket,
-    color: QColor,
-    bg_color: QColor,
-    view_mode: ViewMode,
-    scale: float,
-) -> None:
-    """Render a _PrimitiveBucket onto painter in Realistic or Technical view mode."""
-    if view_mode == ViewMode.REALISTIC_STITCH:
-        _draw_realistic_segments(painter, bucket.segments, color, scale)
-        return
-
-    _draw_technical_segments(
-        painter=painter,
-        segments=bucket.segments,
-        dot_points=bucket.dot_points,
-        start_points=bucket.start_points,
-        trim_points=bucket.trim_points,
-        color=color,
-        bg_color=bg_color,
-        scale=scale,
-    )
 
 
 def _paint_layer_pixel_underlay(painter: QPainter, layer: Layer) -> None:

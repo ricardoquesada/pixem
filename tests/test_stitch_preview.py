@@ -21,6 +21,7 @@ from PySide6.QtWidgets import QApplication, QScrollArea
 
 import canvas as canvas_mod
 import state as state_mod
+import stitch_rendering
 from canvas import (
     Canvas,
     ViewMode,
@@ -29,7 +30,7 @@ from canvas import (
     relative_luminance,
     wcag_contrast_ratio,
 )
-from embroidery import StitchCommand, StitchPlanner
+from embroidery import ColorBlock, Stitch, StitchCommand, StitchPlanner, StitchRun, ThreadMatcher
 from layer import EmbroideryParameters, Layer, LayerProperties
 from state import State
 from stitch_cache import StitchPlanCache
@@ -1374,6 +1375,308 @@ class TestStitchPreview(unittest.TestCase):
         self.assertIsNotNone(fallback_img)
         self.assertEqual(len(canvas.stitch_cache._tier2_cache), 0)
         self.assertGreater(_count_non_bg_pixels(fallback_img, QColor("#000000")), 10)
+
+
+class TestStitchRenderingPrimitives(unittest.TestCase):
+    """Tests SR-01..SR-04 for extracted stitch_rendering primitives and canvas re-exports."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_sr01_view_mode_identity_and_reexport_parity(self) -> None:
+        """SR-01: Canvas re-exports share exact object identity with stitch_rendering."""
+        self.assertIs(canvas_mod.ViewMode, stitch_rendering.ViewMode)
+        self.assertIs(Canvas.ViewMode, stitch_rendering.ViewMode)
+        self.assertIs(ViewMode(0), ViewMode.PIXEL)
+
+        identity_pairs = [
+            ("THREAD_WIDTH_MM", "THREAD_WIDTH_MM"),
+            ("THREE_PASS_MIN_WIDTH_PX", "THREE_PASS_MIN_WIDTH_PX"),
+            ("HIGH_ZOOM_DOT_SCALE_THRESHOLD", "HIGH_ZOOM_DOT_SCALE_THRESHOLD"),
+            ("WCAG_TECHNICAL_MIN_RATIO", "WCAG_TECHNICAL_MIN_RATIO"),
+            ("relative_luminance", "relative_luminance"),
+            ("wcag_contrast_ratio", "wcag_contrast_ratio"),
+            ("contrasting_thread_color", "contrasting_thread_color"),
+            ("_mix_color", "mix_color"),
+            ("_draw_realistic_single_pass", "draw_realistic_single_pass"),
+            ("_build_realistic_thread_lines", "build_realistic_thread_lines"),
+            ("_draw_realistic_segments", "draw_realistic_segments"),
+            ("_draw_technical_segments", "draw_technical_segments"),
+            ("_draw_dashed_jumps", "draw_dashed_jumps"),
+            ("_PrimitiveBucket", "PrimitiveBucket"),
+            ("_extract_block_buckets", "extract_block_buckets"),
+            ("_draw_primitive_bucket", "draw_primitive_bucket"),
+        ]
+        for canvas_attr, sr_attr in identity_pairs:
+            with self.subTest(canvas_attr=canvas_attr, sr_attr=sr_attr):
+                self.assertIs(getattr(canvas_mod, canvas_attr), getattr(stitch_rendering, sr_attr))
+
+    def test_sr02_high_dpi_min_stroke_floor_and_dot_override(self) -> None:
+        """SR-02: min_stroke_mm enforces visible strokes/markers/dashes at 1200 DPI."""
+        scale_1200_dpi = 1200.0 / 25.4  # ~47.244 px/mm
+        bg = QColor("#ffffff")
+        thread = QColor("#0044aa")
+
+        bucket = stitch_rendering.PrimitiveBucket()
+        bucket.segments = [((2.0, 5.0), (12.0, 5.0))]
+        # Place isolated penetration dot clear of the line so dot toggle is directly measurable.
+        bucket.dot_points = [(7.0, 2.5)]
+        bucket.start_points = [(2.0, 5.0)]
+        bucket.trim_points = [(12.0, 5.0)]
+
+        def render_bucket(min_stroke_mm: float, draw_dots: bool | None) -> QImage:
+            img = QImage(700, 450, QImage.Format.Format_ARGB32)
+            img.fill(bg)
+            p = QPainter(img)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.scale(scale_1200_dpi, scale_1200_dpi)
+            stitch_rendering.draw_primitive_bucket(
+                p,
+                bucket,
+                color=thread,
+                bg_color=bg,
+                view_mode=ViewMode.TECHNICAL_STITCH,
+                scale=scale_1200_dpi,
+                min_stroke_mm=min_stroke_mm,
+                draw_penetration_dots=draw_dots,
+            )
+            p.end()
+            return img
+
+        legacy_img = render_bucket(min_stroke_mm=0.0, draw_dots=None)
+        report_img = render_bucket(min_stroke_mm=0.18, draw_dots=False)
+
+        # Measure vertical stroke thickness at line midpoint x = 7.0 mm.
+        mid_x = round(7.0 * scale_1200_dpi)
+        mid_y = round(5.0 * scale_1200_dpi)
+
+        def vertical_thickness(img: QImage) -> int:
+            return sum(1 for y in range(mid_y - 15, mid_y + 16) if img.pixelColor(mid_x, y) != bg)
+
+        legacy_thickness = vertical_thickness(legacy_img)
+        report_thickness = vertical_thickness(report_img)
+        self.assertLessEqual(legacy_thickness, 3)
+        self.assertGreaterEqual(report_thickness, 6)
+
+        # Legacy draws penetration dot at (7.0, 2.5) because scale > 10.0; report omits it.
+        dot_roi = (
+            round(7.0 * scale_1200_dpi) - 6,
+            round(2.5 * scale_1200_dpi) - 6,
+            round(7.0 * scale_1200_dpi) + 7,
+            round(2.5 * scale_1200_dpi) + 7,
+        )
+        self.assertGreater(_count_non_bg_pixels(legacy_img, bg, dot_roi), 0)
+        self.assertEqual(_count_non_bg_pixels(report_img, bg, dot_roi), 0)
+
+        # Report mode enlarges start circle (radius ~17 px) & trim square (half-side ~17 px).
+        start_ring_sample = report_img.pixelColor(
+            round(2.0 * scale_1200_dpi),
+            round((5.0 - 0.36) * scale_1200_dpi),
+        )
+        self.assertNotEqual(start_ring_sample, bg)
+        trim_edge_sample = report_img.pixelColor(
+            round((12.0 + 0.36) * scale_1200_dpi),
+            round(5.0 * scale_1200_dpi),
+        )
+        self.assertNotEqual(trim_edge_sample, bg)
+
+        # Dashed jumps at 1200 DPI with min_stroke_mm=0.18 produce visible painted & blank gaps.
+        jump_img = QImage(700, 300, QImage.Format.Format_ARGB32)
+        jump_img.fill(bg)
+        jp = QPainter(jump_img)
+        jp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        jp.scale(scale_1200_dpi, scale_1200_dpi)
+        stitch_rendering.draw_dashed_jumps(
+            jp,
+            [((2.0, 3.0), (12.0, 3.0))],
+            scale=scale_1200_dpi,
+            min_stroke_mm=0.18,
+        )
+        jp.end()
+
+        jy = round(3.0 * scale_1200_dpi)
+        jx0 = round(2.2 * scale_1200_dpi)
+        jx1 = round(11.8 * scale_1200_dpi)
+        row_states = [jump_img.pixelColor(x, jy) != bg for x in range(jx0, jx1)]
+        transitions = sum(1 for a, b in zip(row_states, row_states[1:]) if a != b)
+        self.assertTrue(any(row_states))
+        self.assertFalse(all(row_states))
+        self.assertGreaterEqual(transitions, 4)
+
+    def test_sr03_draw_color_blocks_coalesced_jumps_and_modes(self) -> None:
+        """SR-03: draw_color_blocks renders intra/cross-block jumps when layer_uuid is None."""
+        matcher = ThreadMatcher()
+        blk1 = ColorBlock(
+            color_hex="#d02020",
+            thread=matcher.match("#d02020", preserve_color=True),
+            layer_uuid=None,
+            runs=[
+                StitchRun(
+                    stitches=[
+                        Stitch(2.0, 4.0, StitchCommand.STITCH),
+                        Stitch(6.0, 4.0, StitchCommand.STITCH),
+                        Stitch(6.0, 10.0, StitchCommand.JUMP),
+                        Stitch(8.0, 10.0, StitchCommand.STITCH),
+                    ]
+                )
+            ],
+        )
+        blk2 = ColorBlock(
+            color_hex="#2060d0",
+            thread=matcher.match("#2060d0", preserve_color=True),
+            layer_uuid=None,
+            runs=[
+                StitchRun(
+                    stitches=[
+                        Stitch(13.0, 10.0, StitchCommand.STITCH),
+                        Stitch(17.0, 10.0, StitchCommand.STITCH),
+                    ]
+                )
+            ],
+        )
+        bg = QColor("#ffffff")
+        scale = 10.0
+
+        for mode in (ViewMode.REALISTIC_STITCH, ViewMode.TECHNICAL_STITCH):
+            with self.subTest(view_mode=mode):
+                img_no_jumps = QImage(200, 150, QImage.Format.Format_ARGB32)
+                img_no_jumps.fill(bg)
+                p1 = QPainter(img_no_jumps)
+                p1.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                p1.scale(scale, scale)
+                stitch_rendering.draw_color_blocks(
+                    p1,
+                    [blk1, blk2],
+                    view_mode=mode,
+                    bg_color=bg,
+                    scale_px_per_mm=scale,
+                    show_jumps=False,
+                )
+                p1.end()
+
+                img_jumps = QImage(200, 150, QImage.Format.Format_ARGB32)
+                img_jumps.fill(bg)
+                p2 = QPainter(img_jumps)
+                p2.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                p2.scale(scale, scale)
+                stitch_rendering.draw_color_blocks(
+                    p2,
+                    [blk1, blk2],
+                    view_mode=mode,
+                    bg_color=bg,
+                    scale_px_per_mm=scale,
+                    show_jumps=True,
+                )
+                p2.end()
+
+                # Intra-block jump region: x=6.0 mm, y in [5.0, 9.0] mm
+                intra_roi = (58, 50, 63, 90)
+                self.assertEqual(_count_non_bg_pixels(img_no_jumps, bg, intra_roi), 0)
+                self.assertGreater(_count_non_bg_pixels(img_jumps, bg, intra_roi), 0)
+
+                # Cross-block jump region (5.0 mm gap): x in [9.0, 12.0] mm, y=10.0 mm
+                cross_roi = (90, 98, 120, 103)
+                self.assertEqual(_count_non_bg_pixels(img_no_jumps, bg, cross_roi), 0)
+                self.assertGreater(_count_non_bg_pixels(img_jumps, bg, cross_roi), 0)
+
+    def test_sr04_ghost_silhouette_no_double_darkening_and_degenerate_bounds(self) -> None:
+        """SR-04: Ghost silhouette has uniform alpha on overlaps & guards 0-span bounds."""
+        matcher = ThreadMatcher()
+        overlap_blocks = [
+            ColorBlock(
+                color_hex="#ff0000",
+                thread=matcher.match("#ff0000", preserve_color=True),
+                runs=[
+                    StitchRun(
+                        stitches=[
+                            Stitch(0.0, 5.0, StitchCommand.STITCH),
+                            Stitch(10.0, 5.0, StitchCommand.STITCH),
+                        ]
+                    ),
+                    StitchRun(
+                        stitches=[
+                            Stitch(2.0, 5.0, StitchCommand.STITCH),
+                            Stitch(8.0, 5.0, StitchCommand.STITCH),
+                        ],
+                        trim_before=True,
+                    ),
+                ],
+            )
+        ]
+        ghost = stitch_rendering.render_design_ghost_silhouette(
+            overlap_blocks,
+            world_bounds_mm=(0.0, 0.0, 10.0, 10.0),
+            target_size_px=240,
+            stroke_color=QColor("#8c8c8c"),
+        )
+        self.assertEqual(ghost.width(), 240)
+        self.assertEqual(ghost.height(), 240)
+
+        # Centerline y=5.0 mm maps to pixel row 120; non-overlap (0..2) & overlap (2..8) share alpha=255.
+        non_overlap_alphas = {ghost.pixelColor(x, 120).alpha() for x in range(12, 36)}
+        overlap_alphas = {ghost.pixelColor(x, 120).alpha() for x in range(72, 168)}
+        self.assertEqual(non_overlap_alphas, {255})
+        self.assertEqual(overlap_alphas, {255})
+
+        # Background pixels remain fully transparent, and no colored start/trim markers appear.
+        self.assertEqual(ghost.pixelColor(120, 20).alpha(), 0)
+        for y in range(ghost.height()):
+            for x in range(ghost.width()):
+                c = ghost.pixelColor(x, y)
+                if c.alpha() > 0:
+                    self.assertEqual(c.red(), c.green())
+                    self.assertEqual(c.green(), c.blue())
+
+        # Degenerate zero-width vertical line (5, 0) -> (5, 10)
+        vert_blocks = [
+            ColorBlock(
+                color_hex="#112233",
+                thread=matcher.match("#112233", preserve_color=True),
+                runs=[
+                    StitchRun(
+                        stitches=[
+                            Stitch(5.0, 0.0, StitchCommand.STITCH),
+                            Stitch(5.0, 10.0, StitchCommand.STITCH),
+                        ]
+                    )
+                ],
+            )
+        ]
+        vert_ghost = stitch_rendering.render_design_ghost_silhouette(
+            vert_blocks,
+            world_bounds_mm=(5.0, 0.0, 5.0, 10.0),
+            target_size_px=120,
+        )
+        vert_non_empty = sum(
+            1
+            for y in range(vert_ghost.height())
+            for x in range(vert_ghost.width())
+            if vert_ghost.pixelColor(x, y).alpha() > 0
+        )
+        self.assertGreater(vert_non_empty, 0)
+
+        # Degenerate zero-area single-point (5, 5, 5, 5)
+        pt_blocks = [
+            ColorBlock(
+                color_hex="#112233",
+                thread=matcher.match("#112233", preserve_color=True),
+                runs=[StitchRun(stitches=[Stitch(5.0, 5.0, StitchCommand.STITCH)])],
+            )
+        ]
+        pt_ghost = stitch_rendering.render_design_ghost_silhouette(
+            pt_blocks,
+            world_bounds_mm=(5.0, 5.0, 5.0, 5.0),
+            target_size_px=120,
+        )
+        pt_non_empty = sum(
+            1
+            for y in range(pt_ghost.height())
+            for x in range(pt_ghost.width())
+            if pt_ghost.pixelColor(x, y).alpha() > 0
+        )
+        self.assertGreater(pt_non_empty, 0)
+        self.assertEqual(pt_ghost.pixelColor(0, 0).alpha(), 0)
 
 
 if __name__ == "__main__":

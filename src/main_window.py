@@ -110,6 +110,7 @@ from path_finder import PathFinder
 from pixel_editor_dialog import PixelEditorDialog
 from preference_dialog import PreferenceDialog
 from preferences import get_global_preferences
+from report_dialog import EmbroideryReportDialog
 from shape import Path, Point, Rect
 from state import State
 from state_properties import StateProperties, StatePropertyFlags
@@ -371,6 +372,14 @@ class MainWindow(QMainWindow):
         self._export_to_png_as_action = QAction(self.tr("Export to PNG As..."), self)
         self._export_to_png_as_action.triggered.connect(self._on_export_to_png_as)
         file_menu.addAction(self._export_to_png_as_action)
+
+        print_icon = create_icon_from_svg(
+            ":/icons/svg/actions/document-print-symbolic.svg"
+        ) or QIcon.fromTheme("document-print")
+        self._print_report_action = QAction(print_icon, self.tr("Print / Report..."), self)
+        self._print_report_action.setShortcut(QKeySequence.StandardKey.Print)
+        self._print_report_action.triggered.connect(self._on_print_report)
+        file_menu.addAction(self._print_report_action)
 
         # TEMPORARY: keep legacy Ink/Stitch SVG export available during transition.
         self._export_legacy_svg_action = QAction(
@@ -662,7 +671,8 @@ class MainWindow(QMainWindow):
         menu_bar.addMenu(partition_menu)
 
         self._edit_partition_action = QAction(self.tr("Edit Partition"), self)
-        self._edit_partition_action.setShortcut(QKeySequence("Ctrl+P"))
+        # Reassign from Ctrl+P so QKeySequence.StandardKey.Print stays unambiguous.
+        self._edit_partition_action.setShortcut(QKeySequence("Ctrl+Alt+P"))
         self._edit_partition_action.triggered.connect(self._on_partition_edit)
         partition_menu.addAction(self._edit_partition_action)
 
@@ -690,6 +700,7 @@ class MainWindow(QMainWindow):
 
         self._toolbar.addAction(self._open_action)
         self._toolbar.addAction(self._save_action)
+        self._toolbar.addAction(self._print_report_action)
         self._toolbar.addSeparator()
 
         self._toolbar.addAction(self._add_image_layer_action)
@@ -1044,6 +1055,7 @@ class MainWindow(QMainWindow):
         self._export_action.setEnabled(enabled)
         self._export_as_action.setEnabled(enabled)
         self._export_to_png_as_action.setEnabled(enabled)
+        self._print_report_action.setEnabled(enabled)
         self._export_legacy_svg_action.setEnabled(enabled)
 
         self._add_text_layer_action.setEnabled(enabled)
@@ -1679,6 +1691,44 @@ class MainWindow(QMainWindow):
             ext = match.group(1) if match and match.group(1) in SUPPORTED_EXTENSIONS else "pes"
             filename = f"{filename}.{ext}"
         return filename
+
+    @Slot()
+    def _on_print_report(self) -> None:
+        """Flush pending stitch digitization and open the Embroidery Report dialog.
+
+        Shows an informational alert and returns early if the active design has
+        zero stitches.
+        """
+        if self.state is None or self.active_document is None:
+            return
+
+        plan = self._flush_active_stitch_plan()
+        if plan is None or plan.compute_stats().total_stitches <= 0:
+            QMessageBox.information(
+                self,
+                self.tr("Print / Report"),
+                self.tr("Cannot generate a report for a design with zero stitches."),
+            )
+            return
+
+        if self.state.project_filename:
+            base, _ = os.path.splitext(self.state.project_filename)
+            project_title = os.path.basename(base) or self.tr("Pixem Design")
+            default_pdf_path = f"{base}_report.pdf"
+        else:
+            project_title = self.tr("Untitled")
+            default_pdf_path = None
+
+        dialog = EmbroideryReportDialog(
+            plan=plan,
+            project_title=project_title,
+            default_origin_mode=self.state.properties.embroidery_origin_mode,
+            default_snap_to_pec=self.state.properties.embroidery_snap_to_pec,
+            default_pdf_path=default_pdf_path,
+            preferences=get_global_preferences(),
+            parent=self,
+        )
+        dialog.exec()
 
     @Slot()
     def _on_export_legacy_svg(self) -> None:

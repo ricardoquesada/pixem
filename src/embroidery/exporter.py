@@ -19,7 +19,7 @@ import stat
 import struct
 import tempfile
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Protocol, TypedDict
@@ -117,8 +117,27 @@ def _load_pystitch() -> _PystitchModule:
     return pystitch  # type: ignore[return-value]
 
 
-def _validate_output_path(filepath: str | os.PathLike[str]) -> tuple[Path, str]:
-    """Validate export path safety and verify that the extension is supported."""
+def validate_output_path(
+    filepath: str | os.PathLike[str],
+    allowed_extensions: frozenset[str] = SUPPORTED_EXTENSIONS,
+) -> tuple[Path, str]:
+    """Validate export path safety and verify that the extension is allowed.
+
+    Rejects empty paths, null bytes, missing parent directories, symbolic links,
+    directories, non-regular files, and extensions outside ``allowed_extensions``.
+
+    Args:
+        filepath: Candidate output file path.
+        allowed_extensions: Permitted lowercase file extensions without leading
+            dots. Defaults to ``SUPPORTED_EXTENSIONS``.
+
+    Returns:
+        Tuple ``(out_path, ext)`` with resolved ``Path`` and lowercase extension.
+
+    Raises:
+        EmbroideryExportError: If path validation fails or the extension is
+            unsupported.
+    """
     if not isinstance(filepath, (str, os.PathLike)):
         raise EmbroideryExportError(f"Invalid export path: {filepath!r}")
     try:
@@ -145,28 +164,106 @@ def _validate_output_path(filepath: str | os.PathLike[str]) -> tuple[Path, str]:
         if not stat.S_ISREG(st.st_mode):
             raise EmbroideryExportError(f"Export path must be a regular file: '{raw_path}'.")
 
+    normalized_allowed = frozenset(item.lstrip(".").lower() for item in allowed_extensions)
     out_path = Path(raw_path)
     ext = out_path.suffix.lstrip(".").lower()
-    if not ext or ext not in SUPPORTED_EXTENSIONS:
-        supported = ", ".join(f".{item}" for item, _, _ in SUPPORTED_MACHINE_FORMATS)
+    if not ext or ext not in normalized_allowed:
+        if normalized_allowed == SUPPORTED_EXTENSIONS:
+            # Preserve exact machine-format error text expected by existing callers and tests.
+            supported = ", ".join(f".{item}" for item, _, _ in SUPPORTED_MACHINE_FORMATS)
+            raise EmbroideryExportError(
+                f"Unsupported embroidery format {out_path.suffix or '<none>'!r}. "
+                f"Supported formats: {supported}."
+            )
+        supported = ", ".join(f".{item}" for item in sorted(normalized_allowed))
         raise EmbroideryExportError(
-            f"Unsupported embroidery format {out_path.suffix or '<none>'!r}. "
+            f"Unsupported file format {out_path.suffix or '<none>'!r}. "
             f"Supported formats: {supported}."
         )
     return out_path, ext
 
 
-def _resolve_origin_mm(
+# Keep private alias for legacy MainWindow and test callers.
+_validate_output_path = validate_output_path
+
+
+@contextlib.contextmanager
+def atomic_temp_output(
+    out_path: Path,
+    suffix: str | None = None,
+) -> Iterator[str]:
+    """Yield a sibling temporary file path and atomically replace ``out_path`` on exit.
+
+    Creates the temporary file in the parent directory of ``out_path``. Preserves
+    existing file permissions or applies ``_DEFAULT_EXPORT_FILE_MODE`` for new
+    files. Replaces ``out_path`` via ``os.replace`` on normal exit, or deletes
+    the temporary file on error.
+
+    Args:
+        out_path: Destination file path whose parent directory hosts the temp file.
+        suffix: Optional temp filename suffix. Defaults to ``out_path.suffix``.
+
+    Yields:
+        Filesystem path string of the closed temporary file ready for writing.
+    """
+    parent_dir = str(out_path.parent) if str(out_path.parent) else "."
+    try:
+        target_mode = stat.S_IMODE(os.lstat(out_path).st_mode)
+    except FileNotFoundError:
+        target_mode = _DEFAULT_EXPORT_FILE_MODE
+
+    effective_suffix = out_path.suffix if suffix is None else suffix
+    tmp_fd, tmp_path = tempfile.mkstemp(
+        prefix=f".{out_path.stem or 'pixem'}.",
+        suffix=effective_suffix,
+        dir=parent_dir,
+    )
+    os.close(tmp_fd)
+
+    replaced = False
+    try:
+        yield tmp_path
+        with contextlib.suppress(OSError):
+            os.chmod(tmp_path, target_mode)
+        os.replace(tmp_path, out_path)
+        replaced = True
+    finally:
+        if not replaced:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
+
+
+def resolve_origin_mm(
     plan: StitchPlan,
     origin_mode: str,
     bounds_mm: tuple[float, float, float, float],
 ) -> tuple[float, float]:
-    """Compute the world-mm origin shifted to (0, 0) in machine coordinates."""
+    """Compute the world-millimeter origin shifted to ``(0, 0)`` in machine coordinates.
+
+    Args:
+        plan: Source ``StitchPlan`` providing ``hoop_size_mm``.
+        origin_mode: Origin mode (``"design_center"`` or ``"hoop_center"``).
+        bounds_mm: Design bounding box ``(min_x, min_y, max_x, max_y)`` in mm.
+
+    Returns:
+        Tuple ``(origin_x_mm, origin_y_mm)`` in world millimeters.
+
+    Raises:
+        EmbroideryExportError: If ``origin_mode`` is not in ``VALID_ORIGIN_MODES``.
+    """
+    if origin_mode not in VALID_ORIGIN_MODES:
+        raise EmbroideryExportError(
+            f"Invalid origin_mode {origin_mode!r}; expected 'design_center' or 'hoop_center'."
+        )
     if origin_mode == "hoop_center":
         return (0.5 * plan.hoop_size_mm[0], 0.5 * plan.hoop_size_mm[1])
 
     min_x, min_y, max_x, max_y = bounds_mm
     return (0.5 * (min_x + max_x), 0.5 * (min_y + max_y))
+
+
+# Keep private alias for legacy callers and tests.
+_resolve_origin_mm = resolve_origin_mm
 
 
 def _mm_to_units(
@@ -257,17 +354,17 @@ class EmbroideryExporter:
             TooManyColorChangesError: If the format rejects the block count.
             EmbroideryExportError: On unsupported formats, invalid options, or I/O errors.
         """
-        out_path, ext = _validate_output_path(filepath)
+        out_path, ext = validate_output_path(filepath)
         if origin_mode not in VALID_ORIGIN_MODES:
             raise EmbroideryExportError(
                 f"Invalid origin_mode {origin_mode!r}; expected 'design_center' or 'hoop_center'."
             )
 
         stats = plan.compute_stats()
-        if stats.total_stitches == 0:
+        if stats.total_stitches == 0 or stats.bounds_mm is None:
             raise EmptyStitchPlanError("Cannot export a stitch plan with zero stitches.")
 
-        origin_mm = _resolve_origin_mm(plan, origin_mode, stats.bounds_mm)
+        origin_mm = resolve_origin_mm(plan, origin_mode, stats.bounds_mm)
 
         export_blocks = self.resolve_export_blocks(plan, snap_to_pec=snap_to_pec)
         if not export_blocks:
@@ -485,27 +582,10 @@ class EmbroideryExporter:
         settings: _WriterSettings,
     ) -> None:
         too_many_exc = pystitch.exceptions.TooManyColorChangesError
-        parent_dir = str(out_path.parent) if str(out_path.parent) else "."
-        try:
-            target_mode = stat.S_IMODE(os.lstat(out_path).st_mode)
-        except FileNotFoundError:
-            target_mode = _DEFAULT_EXPORT_FILE_MODE
-
-        tmp_path: str | None = None
-        replaced = False
         try:
             # Keep out_path.suffix on the temp file so pystitch infers the same encoder.
-            tmp_fd, tmp_path = tempfile.mkstemp(
-                prefix=f".{out_path.stem or 'pixem'}.",
-                suffix=out_path.suffix,
-                dir=parent_dir,
-            )
-            os.close(tmp_fd)
-            pystitch.write(pattern, tmp_path, settings)
-            with contextlib.suppress(OSError):
-                os.chmod(tmp_path, target_mode)
-            os.replace(tmp_path, out_path)
-            replaced = True
+            with atomic_temp_output(out_path) as tmp_path:
+                pystitch.write(pattern, tmp_path, settings)
         except too_many_exc as exc:
             raise TooManyColorChangesError(
                 f"Format rejected color change count (Brother PES/PEC supports at most "
@@ -516,7 +596,3 @@ class EmbroideryExporter:
             raise EmbroideryExportError(
                 f"Failed to export embroidery file '{out_path}': {exc}"
             ) from exc
-        finally:
-            if not replaced and tmp_path is not None:
-                with contextlib.suppress(OSError):
-                    os.unlink(tmp_path)

@@ -4,12 +4,103 @@
 """Persistent application preferences backed by Qt ``QSettings``."""
 
 import logging
+import math
 import os.path
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from PySide6.QtCore import QByteArray, QObject, QSettings, Signal
 
 logger = logging.getLogger(__name__)
+
+_REPORT_PAPER_SIZES: frozenset[str] = frozenset(("letter", "a4"))
+_REPORT_ORIENTATIONS: frozenset[str] = frozenset(("portrait", "landscape"))
+_REPORT_RENDER_STYLES: frozenset[str] = frozenset(("realistic", "technical"))
+
+_REPORT_ENUM_SPECS: dict[str, tuple[frozenset[str], str]] = {
+    "paper_size": (_REPORT_PAPER_SIZES, "letter"),
+    "orientation": (_REPORT_ORIENTATIONS, "portrait"),
+    "render_style": (_REPORT_RENDER_STYLES, "realistic"),
+}
+
+_REPORT_BOOL_SPECS: dict[str, bool] = {
+    "include_overview": True,
+    "include_color_sequence": True,
+    "include_scale_template": True,
+    "show_jump_stitches": False,
+    "show_ghost_silhouette": True,
+    "include_hoop_in_template": True,
+    "auto_rotate_template": True,
+}
+
+_REPORT_INT_SPECS: dict[str, tuple[int, int, int]] = {
+    "machine_spm": (700, 100, 2000),
+}
+
+_REPORT_FLOAT_SPECS: dict[str, tuple[float, float, float]] = {
+    "tile_overlap_mm": (10.0, 0.0, 30.0),
+    "trim_seconds": (10.0, 0.0, 120.0),
+    "color_change_seconds": (10.0, 0.0, 300.0),
+    "setup_seconds": (0.0, 0.0, 3600.0),
+    "upper_thread_factor": (2.0, 1.0, 10.0),
+    "bobbin_thread_factor": (1.0, 0.5, 10.0),
+}
+
+
+def _sanitize_enum(value: Any, allowed: frozenset[str], default: str) -> str:
+    """Return lowercase ``value`` if present in ``allowed``, otherwise ``default``."""
+    if isinstance(value, str):
+        candidate = value.strip().lower()
+        if candidate in allowed:
+            return candidate
+    return default
+
+
+def _sanitize_bool(value: Any, default: bool) -> bool:
+    """Coerce a raw ``QSettings`` boolean without treating ``"false"`` as True."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        # QSettings INI storage can return strings such as "false", where bool("false") is True.
+        lowered = value.strip().lower()
+        if lowered in {"false", "0", "no", "off", ""}:
+            return False
+        if lowered in {"true", "1", "yes", "on"}:
+            return True
+        return default
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and not math.isfinite(value):
+            return default
+        return bool(value)
+    return default
+
+
+def _sanitize_int(value: Any, default: int, lo: int, hi: int) -> int:
+    """Parse an integer and clamp to ``[lo, hi]``, rejecting bools and non-finite floats."""
+    # Reject bools explicitly because bool is a subclass of int in Python.
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, float) and not math.isfinite(value):
+        return default
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(lo, min(hi, parsed))
+
+
+def _sanitize_float(value: Any, default: float, lo: float, hi: float) -> float:
+    """Parse a finite float and clamp to ``[lo, hi]``, rejecting bools and NaN/Inf."""
+    if isinstance(value, bool):
+        return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    # Guard NaN and Inf before clamping because max/min do not sanitize non-finite floats.
+    if not math.isfinite(parsed):
+        return default
+    return max(lo, min(hi, parsed))
 
 
 class Preferences(QObject):
@@ -265,6 +356,71 @@ class Preferences(QObject):
     def get_delete_point_enabled(self) -> bool:
         """Returns whether deleting points in the partition editor is enabled."""
         return bool(self._settings.value("partition/delete_point_enabled", defaultValue=False))
+
+    def get_report_settings(self) -> dict[str, Any]:
+        """Return sanitized embroidery report settings from ``report/*`` in ``QSettings``.
+
+        Validates enums, parses booleans safely, rejects non-finite numbers,
+        and clamps numeric ranges across all 17 report preference keys.
+
+        Returns:
+            Dictionary mapping each report preference key to its sanitized value.
+        """
+        result: dict[str, Any] = {}
+        for key, (allowed, default) in _REPORT_ENUM_SPECS.items():
+            raw = self._settings.value(f"report/{key}", defaultValue=default, type=str)
+            result[key] = _sanitize_enum(raw, allowed, default)
+
+        for key, default in _REPORT_BOOL_SPECS.items():
+            result[key] = self._read_report_bool(key, default)
+
+        for key, (default, lo, hi) in _REPORT_INT_SPECS.items():
+            result[key] = self._read_report_int(key, default, lo, hi)
+
+        for key, (default, lo, hi) in _REPORT_FLOAT_SPECS.items():
+            result[key] = self._read_report_float(key, default, lo, hi)
+
+        return result
+
+    def set_report_settings(self, settings: Mapping[str, Any]) -> None:
+        """Persist sanitized, clamped embroidery report settings under ``report/*``.
+
+        Args:
+            settings: Mapping with any subset of the 17 report preference keys.
+        """
+        for key, (allowed, default) in _REPORT_ENUM_SPECS.items():
+            if key in settings:
+                self._settings.setValue(
+                    f"report/{key}", _sanitize_enum(settings[key], allowed, default)
+                )
+
+        for key, default in _REPORT_BOOL_SPECS.items():
+            if key in settings:
+                self._settings.setValue(f"report/{key}", _sanitize_bool(settings[key], default))
+
+        for key, (default, lo, hi) in _REPORT_INT_SPECS.items():
+            if key in settings:
+                self._settings.setValue(
+                    f"report/{key}", _sanitize_int(settings[key], default, lo, hi)
+                )
+
+        for key, (default, lo, hi) in _REPORT_FLOAT_SPECS.items():
+            if key in settings:
+                self._settings.setValue(
+                    f"report/{key}", _sanitize_float(settings[key], default, lo, hi)
+                )
+
+    def _read_report_bool(self, key: str, default: bool) -> bool:
+        raw = self._settings.value(f"report/{key}", defaultValue=default)
+        return _sanitize_bool(raw, default)
+
+    def _read_report_int(self, key: str, default: int, lo: int, hi: int) -> int:
+        raw = self._settings.value(f"report/{key}", defaultValue=default)
+        return _sanitize_int(raw, default, lo, hi)
+
+    def _read_report_float(self, key: str, default: float, lo: float, hi: float) -> float:
+        raw = self._settings.value(f"report/{key}", defaultValue=default)
+        return _sanitize_float(raw, default, lo, hi)
 
     def _load_recent_files(self) -> None:
         recent_files = self._settings.value("files/recent_files", [])
