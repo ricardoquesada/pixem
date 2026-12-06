@@ -30,7 +30,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       - name: Install dependencies
         run: |
@@ -45,6 +45,9 @@ jobs:
 
       - name: Generate Resources
         run: pyside6-rcc src/res/resources.qrc -o src/res/rc_resources.py
+
+      - name: Run Tests
+        run: QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -p "test*.py"
 
       - name: Generate Windows Icon
         if: matrix.os == 'windows-latest'
