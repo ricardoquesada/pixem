@@ -1082,6 +1082,20 @@ class TestStitchPlayerAndMcp(unittest.TestCase):
         self.assertIn("Jumps: 1", win._stitch_telemetry_label.text())
         self.assertEqual(doc.stitch_player.total_stitches, 12)
 
+        # Pull compensation is disabled for cross_stitch and enabled for all other fill methods
+        self.assertFalse(win._pull_compensation_spinbox.isEnabled())
+        for method in ("auto_fill", "legacy_fill", "contour_fill", "circular_fill"):
+            idx = win._fill_method_combo.findData(method)
+            self.assertNotEqual(idx, -1)
+            win._fill_method_combo.setCurrentIndex(idx)
+            self.assertTrue(
+                win._pull_compensation_spinbox.isEnabled(),
+                msg=f"pull_compensation should be enabled for {method}",
+            )
+        cross_idx = win._fill_method_combo.findData("cross_stitch")
+        win._fill_method_combo.setCurrentIndex(cross_idx)
+        self.assertFalse(win._pull_compensation_spinbox.isEnabled())
+
 
 if __name__ == "__main__":
     unittest.main()

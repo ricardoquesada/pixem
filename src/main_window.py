@@ -2342,6 +2342,7 @@ class MainWindow(QMainWindow):
         self._row_spacing_spinbox.setEnabled(
             fill_method in ("auto_fill", "legacy_fill", "contour_fill", "circular_fill")
         )
+        self._pull_compensation_spinbox.setEnabled(fill_method != "cross_stitch")
         self._cross_stitch_passes_spinbox.setEnabled(fill_method == "cross_stitch")
 
     @Slot()
