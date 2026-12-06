@@ -37,7 +37,7 @@ lrelease:
 venv:
 	rm -rf venv
 	python3 -m venv venv
-	source venv/bin/activate && pip install -r requirements.txt
+	source venv/bin/activate && pip install -r requirements-dev.txt
 
 format:
 	black --extend-exclude 'rc_resources\.py' --line-length=100 src tests

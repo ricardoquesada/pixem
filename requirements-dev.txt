@@ -1,0 +1,6 @@
+-r requirements.txt
+black==25.1.0
+isort==6.0.1
+pre_commit==4.2.0
+pyinstaller==6.15.0
+ruff==0.12.7
