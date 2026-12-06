@@ -1071,16 +1071,16 @@ class TestStitchPlayerAndMcp(unittest.TestCase):
         self.assertEqual(spin.specialValueText(), "Auto (3.0 mm)")
         self.assertEqual(spin.text(), "Auto (3.0 mm)")
 
-        # ~4.24mm gap exceeds default 3.0mm -> Band-3 trim (1 trim, 0 jumps, 16 stitches)
+        # ~4.24mm gap exceeds default 3.0mm -> Band-3 trim (1 trim, 0 jumps, 18 stitches)
         self.assertIn("Trims: 1", win._stitch_telemetry_label.text())
         self.assertIn("Jumps: 0", win._stitch_telemetry_label.text())
-        self.assertEqual(doc.stitch_player.total_stitches, 16)
+        self.assertEqual(doc.stitch_player.total_stitches, 18)
 
         # Raising threshold via spinbox in Pixel View immediately updates telemetry & player
         spin.setValue(10.0)
         self.assertIn("Trims: 0", win._stitch_telemetry_label.text())
         self.assertIn("Jumps: 1", win._stitch_telemetry_label.text())
-        self.assertEqual(doc.stitch_player.total_stitches, 12)
+        self.assertEqual(doc.stitch_player.total_stitches, 14)
 
         # Pull compensation is disabled for cross_stitch and enabled for all other fill methods
         self.assertFalse(win._pull_compensation_spinbox.isEnabled())

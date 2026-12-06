@@ -1816,6 +1816,9 @@ class TestStitchRenderingPrimitives(unittest.TestCase):
             cross_roi = (58, 25, 82, 55)
 
             b0_count = plan.blocks[0].needle_stitch_count
+            run0_count = sum(
+                1 for s in plan.blocks[0].runs[0].stitches if s.command == StitchCommand.STITCH
+            )
             for mode in (ViewMode.REALISTIC_STITCH, ViewMode.TECHNICAL_STITCH):
                 with self.subTest(mode=mode):
                     # Full Tier-2 render with jumps ON
@@ -1824,7 +1827,7 @@ class TestStitchRenderingPrimitives(unittest.TestCase):
                     self.assertTrue(has_gray_pixel(im_full, cross_roi))
 
                     # Simulator partial render just after Band-2 starts, before color 2 starts
-                    im_mid = render_canvas(mode, show_jumps=True, stitch_limit=7)
+                    im_mid = render_canvas(mode, show_jumps=True, stitch_limit=run0_count + 1)
                     self.assertTrue(has_amber_pixel(im_mid, band2_roi))
                     self.assertEqual(_count_non_bg_pixels(im_mid, bg, cross_roi), 0)
 

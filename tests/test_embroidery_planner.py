@@ -217,8 +217,8 @@ class TestStitchPlanner(unittest.TestCase):
         self.assertEqual(second_run.stitches[0].command, StitchCommand.JUMP)
         self.assertEqual(second_run.stitches[1].command, StitchCommand.STITCH)
 
-        # Single pixel with tie-in (2) + 4 stitches, jump (1) + 4 stitches + tie-off (2): no gap lock
-        self.assertEqual(stats.total_stitches, 12)
+        # Single pixel with tie-in (2) + 5 stitches, jump (1) + 5 stitches + tie-off (2): no gap lock
+        self.assertEqual(stats.total_stitches, 14)
 
         # Custom larger threshold (5.0 mm) retains a ~4.24 mm gap inside Band 2
         part_wide = Partition(name="p1", color="#00AA00", route=[Rect(0, 0), Rect(5, 0)])
@@ -252,8 +252,8 @@ class TestStitchPlanner(unittest.TestCase):
         self.assertEqual(stats_default.total_trims, 1)
         self.assertEqual(stats_default.total_jumps, 0)
         self.assertTrue(plan_default.blocks[0].runs[1].trim_before)
-        # Expect tie-in + fill + tie-off on both runs (12 baseline + 2 tie-off + 2 tie-in = 16)
-        self.assertEqual(stats_default.total_stitches, 16)
+        # Expect tie-in + fill + tie-off on both runs (14 baseline + 2 tie-off + 2 tie-in = 18)
+        self.assertEqual(stats_default.total_stitches, 18)
 
         # Custom tighter threshold (1.0 mm) promotes a ~1.24 mm Band 2 gap into Band 3
         part_tight = Partition(name="p1", color="#0000FF", route=[Rect(0, 0), Rect(2, 0)])
@@ -269,7 +269,7 @@ class TestStitchPlanner(unittest.TestCase):
         stats_tight = plan_tight.compute_stats()
         self.assertEqual(stats_tight.total_trims, 1)
         self.assertEqual(stats_tight.total_jumps, 0)
-        self.assertEqual(stats_tight.total_stitches, 16)
+        self.assertEqual(stats_tight.total_stitches, 18)
 
         # Reversed running Path after Rect(0, 0) must auto-reverse to sew (1, 0) -> (10, 0) forward
         part_rev = Partition(
@@ -485,8 +485,8 @@ class TestStitchPlanner(unittest.TestCase):
         self.assertEqual(stats_b1.total_jumps, 0)
         self.assertEqual(stats_b1.total_trims, 0)
         self.assertEqual(stats_b1.color_changes, 0)
-        # 2 tie-in + 4 (l1) + 4 (l2) + 2 tie-off = 12 stitches (no boundary locks)
-        self.assertEqual(stats_b1.total_stitches, 12)
+        # 2 tie-in + 5 (l1) + 5 (l2) + 2 tie-off = 14 stitches (no boundary locks)
+        self.assertEqual(stats_b1.total_stitches, 14)
         self.assertEqual(
             sum(b.needle_stitch_count for b in plan_b1.blocks),
             sum(b.needle_stitch_count for b in plan_b1.coalesced_export_blocks()),
@@ -504,7 +504,7 @@ class TestStitchPlanner(unittest.TestCase):
         stats_b2 = plan_b2.compute_stats()
         self.assertEqual(stats_b2.total_jumps, 1)
         self.assertEqual(stats_b2.total_trims, 0)
-        self.assertEqual(stats_b2.total_stitches, 12)
+        self.assertEqual(stats_b2.total_stitches, 14)
         self.assertEqual(
             sum(b.needle_stitch_count for b in plan_b2.blocks),
             sum(b.needle_stitch_count for b in plan_b2.coalesced_export_blocks()),
@@ -521,7 +521,7 @@ class TestStitchPlanner(unittest.TestCase):
         plan_b3 = self.planner.plan_project([l1, l2_band3], hoop_size_inches=(5.0, 5.0))
         stats_b3 = plan_b3.compute_stats()
         self.assertEqual(stats_b3.total_trims, 1)
-        self.assertEqual(stats_b3.total_stitches, 16)
+        self.assertEqual(stats_b3.total_stitches, 18)
         self.assertEqual(
             sum(b.needle_stitch_count for b in plan_b3.blocks),
             sum(b.needle_stitch_count for b in plan_b3.coalesced_export_blocks()),
@@ -539,7 +539,7 @@ class TestStitchPlanner(unittest.TestCase):
         plan_diff = self.planner.plan_project([l1, l2_diff], hoop_size_inches=(5.0, 5.0))
         stats_diff = plan_diff.compute_stats()
         self.assertEqual(stats_diff.color_changes, 1)
-        self.assertEqual(stats_diff.total_stitches, 16)
+        self.assertEqual(stats_diff.total_stitches, 18)
 
     def test_ep08b_band1_exact_dup_empty_guard_and_pes_color_warning(self) -> None:
         """EP-08b: Cross-layer exact dup strips, empty in_s stays safe, and >=255 stops warn."""

@@ -709,7 +709,7 @@ class TestEmbroideryExporter(unittest.TestCase):
         plan_long = self.planner.plan_project([layer_long], hoop_size_inches=(5.0, 7.0))
         self.assertEqual(plan_long.compute_stats().total_jumps, 1)
         self.assertEqual(plan_long.compute_stats().total_trims, 0)
-        self.assertEqual(plan_long.compute_stats().total_stitches, 12)
+        self.assertEqual(plan_long.compute_stats().total_stitches, 14)
 
         with tempfile.TemporaryDirectory() as tmpdir:
             # Short Band-2: PES omits internal TRIM (0 trims, 1 initial JUMP); DST keeps JUMP without TRIM
@@ -721,30 +721,30 @@ class TestEmbroideryExporter(unittest.TestCase):
             cmds_dst_short = _commands(pystitch.read(str(dst_short)))
             self.assertEqual(cmds_pes_short.count(pystitch.TRIM), 0)
             self.assertEqual(cmds_pes_short.count(pystitch.JUMP), 1)
-            self.assertEqual(cmds_pes_short.count(pystitch.STITCH), 12)
+            self.assertEqual(cmds_pes_short.count(pystitch.STITCH), 14)
             self.assertEqual(cmds_dst_short.count(pystitch.JUMP), 2)
             self.assertEqual(cmds_dst_short.count(pystitch.TRIM), 1)
 
-            # Band-3: PES keeps lock stitches (16) and emits TRIM + JUMP
+            # Band-3: PES keeps lock stitches (18) and emits TRIM + JUMP
             pes_band3 = Path(tmpdir) / "band3.pes"
             self.exporter.export(plan_band3, pes_band3)
             cmds_pes_band3 = _commands(pystitch.read(str(pes_band3)))
-            self.assertEqual(cmds_pes_band3.count(pystitch.STITCH), 16)
+            self.assertEqual(cmds_pes_band3.count(pystitch.STITCH), 18)
             self.assertEqual(cmds_pes_band3.count(pystitch.TRIM), 1)
             self.assertEqual(cmds_pes_band3.count(pystitch.JUMP), 2)
 
-            # Long Band-2 (>12.7mm): PES adds 4 safety lock stitches (12 -> 16) around TRIM+JUMP;
-            # DST stays trimless with 12 stitches
+            # Long Band-2 (>12.7mm): PES adds 4 safety lock stitches (14 -> 18) around TRIM+JUMP;
+            # DST stays trimless with 14 stitches
             pes_long = Path(tmpdir) / "long_band2.pes"
             dst_long = Path(tmpdir) / "long_band2.dst"
             self.exporter.export(plan_long, pes_long)
             self.exporter.export(plan_long, dst_long)
             cmds_pes_long = _commands(pystitch.read(str(pes_long)))
             cmds_dst_long = _commands(pystitch.read(str(dst_long)))
-            self.assertEqual(cmds_pes_long.count(pystitch.STITCH), 16)
+            self.assertEqual(cmds_pes_long.count(pystitch.STITCH), 18)
             self.assertEqual(cmds_pes_long.count(pystitch.TRIM), 1)
             self.assertEqual(cmds_pes_long.count(pystitch.JUMP), 2)
-            self.assertEqual(cmds_dst_long.count(pystitch.STITCH), 12)
+            self.assertEqual(cmds_dst_long.count(pystitch.STITCH), 14)
 
             # 4. Real outrun.pixemproj: 16 color stops (15 color changes), 1221 tiny Band-2 jumps ->
             # PES eliminates all 1221 Band-2 trims (leaving only 15 color changes + 9 splits for

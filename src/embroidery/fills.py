@@ -585,7 +585,13 @@ def _generate_cross_stitch(
     entry_hint: tuple[float, float] | None,
     exit_hint: tuple[float, float] | None,
 ) -> list[StitchRun]:
-    """Generates pixel X-stitch with consistent global diagonal order (BL<->TR under BR<->TL)."""
+    """Generates pixel X-stitch routed strictly along diagonals via pixel center.
+
+    Every segment inside the pixel lies on either the ``BL <-> TR`` or
+    ``TL <-> BR`` diagonal (passing through the pixel center to switch diagonals
+    or reach entry/exit corners), avoiding straight horizontal or vertical edge
+    lines.
+    """
     x0, y0, x1, y1 = raw_rect
     width = x1 - x0
     height = y1 - y0
@@ -601,38 +607,47 @@ def _generate_cross_stitch(
     tr = (inset_box[2], inset_box[1])
     bl = (inset_box[0], inset_box[3])
     br = (inset_box[2], inset_box[3])
+    center = (0.5 * (x0 + x1), 0.5 * (y0 + y1))
 
-    entry_anchor = (
-        _project_to_rect_boundary(entry_hint, inset_box) if entry_hint is not None else None
-    )
-
-    if entry_anchor is not None and _dist(entry_anchor, tr) < _dist(entry_anchor, bl):
+    if entry_hint is not None and _dist(entry_hint, tr) < _dist(entry_hint, bl):
         u_start, u_end = tr, bl
     else:
         u_start, u_end = bl, tr
 
-    if (
-        entry_hint is not None
-        and entry_anchor is not None
-        and _dist(entry_hint, entry_anchor) <= 0.35
-        and _dist(entry_anchor, u_start) > _DEDUP_EPS_MM
-    ):
-        pts: list[tuple[float, float]] = [entry_anchor]
-        _append_leg(pts, u_start, max_stitch_len)
+    if entry_hint is not None:
+        closest_entry = min((bl, tr, tl, br), key=lambda pt: _dist(entry_hint, pt))
+        if _dist(entry_hint, closest_entry) <= 0.35:
+            if closest_entry in (bl, tr):
+                u_start = closest_entry
+                u_end = tr if u_start == bl else bl
+                pts: list[tuple[float, float]] = [u_start]
+            else:
+                pts = [closest_entry]
+                _append_leg(pts, center, max_stitch_len)
+                _append_leg(pts, u_start, max_stitch_len)
+        else:
+            pts = [u_start]
     else:
         pts = [u_start]
+
     for pass_idx in range(passes):
         _append_leg(pts, u_end if (pass_idx % 2 == 0) else u_start, max_stitch_len)
 
     t_start, t_end = _select_cross_top_diagonal(tl, br, passes, exit_hint)
+    # Route through pixel center to switch diagonals without drawing straight edge bars.
+    _append_leg(pts, center, max_stitch_len)
     _append_leg(pts, t_start, max_stitch_len)
     for pass_idx in range(passes):
         _append_leg(pts, t_end if (pass_idx % 2 == 0) else t_start, max_stitch_len)
 
-    if exit_hint is not None and _dist(pts[-1], exit_hint) > 0.35:
-        exit_anchor = _project_to_rect_boundary(exit_hint, inset_box)
-        if _dist(exit_anchor, exit_hint) <= 0.35 and _dist(pts[-1], exit_anchor) > _DEDUP_EPS_MM:
-            _append_leg(pts, exit_anchor, max_stitch_len)
+    if exit_hint is not None:
+        closest_exit = min((tl, br, bl, tr), key=lambda pt: _dist(exit_hint, pt))
+        if (
+            closest_exit != pts[-1]
+            and _dist(exit_hint, closest_exit) + 1e-6 < _dist(exit_hint, pts[-1])
+        ):
+            _append_leg(pts, center, max_stitch_len)
+            _append_leg(pts, closest_exit, max_stitch_len)
 
     stitches = _pts_to_stitches(pts)
     return [StitchRun(stitches=stitches, is_underlay=False)] if stitches else []

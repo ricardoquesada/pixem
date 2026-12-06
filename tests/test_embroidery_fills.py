@@ -373,6 +373,7 @@ class TestEmbroideryFills(unittest.TestCase):
         tr = (2.5 - margin, margin)
         bl = (margin, 2.5 - margin)
         br = (2.5 - margin, 2.5 - margin)
+        center_r = (round(1.25, 6), round(1.25, 6))
         tl_r = (round(tl[0], 6), round(tl[1], 6))
         tr_r = (round(tr[0], 6), round(tr[1], 6))
         bl_r = (round(bl[0], 6), round(bl[1], 6))
@@ -393,7 +394,7 @@ class TestEmbroideryFills(unittest.TestCase):
         )
         self.assertEqual(len(unhinted), 1)
         pts0 = [(round(s.x_mm, 6), round(s.y_mm, 6)) for s in unhinted[0].stitches]
-        self.assertEqual(pts0, [bl_r, tr_r, br_r, tl_r])
+        self.assertEqual(pts0, [bl_r, tr_r, center_r, br_r, tl_r])
 
         for entry in corners:
             for exit_pt in corners:
@@ -420,10 +421,10 @@ class TestEmbroideryFills(unittest.TestCase):
                 self.assertEqual(pts1[0], corner_map[entry])
                 self.assertEqual(pts1[-1], corner_map[exit_pt])
                 if entry in {(2.5, 0.0), (0.0, 2.5)} and exit_pt in {(0.0, 0.0), (2.5, 2.5)}:
-                    self.assertEqual(len(pts1), 4)
+                    self.assertEqual(len(pts1), 5)
 
                 # Under-diagonal (BL <-> TR) ALWAYS precedes top-diagonal (BR <-> TL),
-                # and any perimeter connector follows inset edges without interior shortcuts.
+                # and every connector routes through center with zero straight edge lines.
                 under_indices = [
                     idx
                     for idx, (a, b) in enumerate(itertools.pairwise(pts1))
@@ -438,13 +439,19 @@ class TestEmbroideryFills(unittest.TestCase):
                 self.assertEqual(len(top_indices), 1)
                 self.assertLess(under_indices[0], top_indices[0])
                 for idx, (a, b) in enumerate(itertools.pairwise(pts1)):
-                    if idx in (under_indices[0], top_indices[0]):
-                        continue
                     self.assertNotEqual(a, b)
-                    self.assertTrue(
-                        a[0] == b[0] or a[1] == b[1],
-                        msg=f"Expected inset-perimeter step, got {a} -> {b} in {pts1}",
+                    self.assertNotAlmostEqual(
+                        a[0], b[0], places=5, msg=f"Unexpected vertical edge {a} -> {b} in {pts1}"
                     )
+                    self.assertNotAlmostEqual(
+                        a[1], b[1], places=5, msg=f"Unexpected horizontal edge {a} -> {b} in {pts1}"
+                    )
+                    if idx not in (under_indices[0], top_indices[0]):
+                        self.assertIn(
+                            center_r,
+                            (a, b),
+                            msg=f"Expected center-routed diagonal step, got {a} -> {b} in {pts1}",
+                        )
 
                 runs_p2 = generate_rect_stitches(
                     rect,
@@ -458,11 +465,12 @@ class TestEmbroideryFills(unittest.TestCase):
                     exit_hint=exit_pt,
                 )
                 self.assertGreater(len(runs_p2[0].stitches), len(runs_p1[0].stitches))
-                end_p2 = (
-                    round(runs_p2[0].stitches[-1].x_mm, 6),
-                    round(runs_p2[0].stitches[-1].y_mm, 6),
-                )
-                self.assertEqual(end_p2, corner_map[exit_pt])
+                pts2 = [(round(s.x_mm, 6), round(s.y_mm, 6)) for s in runs_p2[0].stitches]
+                for a, b in itertools.pairwise(pts2):
+                    self.assertNotEqual(a, b)
+                    self.assertNotAlmostEqual(a[0], b[0], places=5)
+                    self.assertNotAlmostEqual(a[1], b[1], places=5)
+                self.assertEqual(pts2[-1], corner_map[exit_pt])
 
     def test_ef09_running_path_corners_1pt_and_lock_guards(self):
         self.assertEqual(subdivide_running_path([], step_mm=2.5, tolerance_mm=0.2), [])
