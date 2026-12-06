@@ -178,7 +178,7 @@ class Preferences(QObject):
 
     def get_hoop_visible(self) -> bool:
         """Returns whether the hoop overlay is visible by default."""
-        return bool(self._settings.value("hoop/visible", defaultValue=True))
+        return _sanitize_bool(self._settings.value("hoop/visible", defaultValue=True), True)
 
     def set_hoop_size(self, size: tuple[float, float]) -> None:
         """Updates the default hoop size ``(width_in, height_in)`` and emits on change."""
@@ -210,7 +210,9 @@ class Preferences(QObject):
 
     def get_open_file_on_startup(self) -> bool:
         """Returns whether previously open files are reopened on startup."""
-        return bool(self._settings.value("files/open_file_on_startup", defaultValue=True))
+        return _sanitize_bool(
+            self._settings.value("files/open_file_on_startup", defaultValue=True), True
+        )
 
     def set_open_files(self, files: Sequence[str]) -> None:
         """Persists the list of currently open file paths."""
@@ -301,7 +303,9 @@ class Preferences(QObject):
 
     def get_grid_visible(self) -> bool:
         """Returns whether the canvas millimeter grid overlay is enabled."""
-        return bool(self._settings.value("canvas/grid_visible", defaultValue=False, type=bool))
+        return _sanitize_bool(
+            self._settings.value("canvas/grid_visible", defaultValue=False), False
+        )
 
     def set_grid_visible(self, visible: bool) -> None:
         """Updates grid visibility and emits on change."""
@@ -321,7 +325,7 @@ class Preferences(QObject):
 
     def get_snap_to_grid(self) -> bool:
         """Returns whether dragging snaps to the canvas grid."""
-        return bool(self._settings.value("canvas/snap_to_grid", defaultValue=True, type=bool))
+        return _sanitize_bool(self._settings.value("canvas/snap_to_grid", defaultValue=True), True)
 
     def set_snap_to_grid(self, snap: bool) -> None:
         """Updates snap-to-grid mode and emits on change."""
@@ -331,7 +335,7 @@ class Preferences(QObject):
 
     def get_snap_to_hoop(self) -> bool:
         """Returns whether dragging snaps to the embroidery hoop boundary."""
-        return bool(self._settings.value("canvas/snap_to_hoop", defaultValue=True, type=bool))
+        return _sanitize_bool(self._settings.value("canvas/snap_to_hoop", defaultValue=True), True)
 
     def set_snap_to_hoop(self, snap: bool) -> None:
         """Updates snap-to-hoop mode and emits on change."""
@@ -341,7 +345,9 @@ class Preferences(QObject):
 
     def get_snap_to_layers(self) -> bool:
         """Returns whether dragging snaps to sibling layer edges."""
-        return bool(self._settings.value("canvas/snap_to_layers", defaultValue=True, type=bool))
+        return _sanitize_bool(
+            self._settings.value("canvas/snap_to_layers", defaultValue=True), True
+        )
 
     def set_snap_to_layers(self, snap: bool) -> None:
         """Updates snap-to-layers mode and emits on change."""
@@ -355,7 +361,9 @@ class Preferences(QObject):
 
     def get_delete_point_enabled(self) -> bool:
         """Returns whether deleting points in the partition editor is enabled."""
-        return bool(self._settings.value("partition/delete_point_enabled", defaultValue=False))
+        return _sanitize_bool(
+            self._settings.value("partition/delete_point_enabled", defaultValue=False), False
+        )
 
     def get_report_settings(self) -> dict[str, Any]:
         """Return sanitized embroidery report settings from ``report/*`` in ``QSettings``.

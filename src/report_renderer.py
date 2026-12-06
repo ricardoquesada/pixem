@@ -165,6 +165,37 @@ def _make_font(point_size: float, *, bold: bool = False) -> QFont:
     return font
 
 
+def _fit_point_size(
+    text: str,
+    base_point_size: float,
+    max_width_px: float,
+    *,
+    bold: bool = False,
+    min_point_size: float = 5.0,
+    device: QPaintDevice | None = None,
+) -> float:
+    """Scale ``base_point_size`` down to ``min_point_size`` so ``text`` fits ``max_width_px``."""
+    if max_width_px <= 1.0 or not text:
+        return base_point_size
+    font = _make_font(base_point_size, bold=bold)
+    metrics = QFontMetricsF(font, device) if device is not None else QFontMetricsF(font)
+    advance_px = metrics.horizontalAdvance(text)
+    if advance_px <= max_width_px:
+        return base_point_size
+
+    scaled = max(min_point_size, base_point_size * (max_width_px / advance_px) * 0.96)
+    while scaled > min_point_size:
+        test_metrics = (
+            QFontMetricsF(_make_font(scaled, bold=bold), device)
+            if device is not None
+            else QFontMetricsF(_make_font(scaled, bold=bold))
+        )
+        if test_metrics.horizontalAdvance(text) <= max_width_px:
+            break
+        scaled = max(min_point_size, scaled - 0.25)
+    return scaled
+
+
 def _elide_text(
     text: str,
     font: QFont,
@@ -591,16 +622,25 @@ class EmbroideryReportRenderer:
             scale_text_mm = scale_metrics.horizontalAdvance(scale_text) / max(
                 1e-3, geom.px_per_mm_x
             )
-            pill_w = min(w, max(98.0, min(114.0, scale_text_mm + 6.0)))
+            pill_w = min(w, max(92.0, min(w * 0.56, 110.0, scale_text_mm + 6.0)))
             pill_rect = geom.rect_px(0.0, 6.6, pill_w, 6.0)
             painter.setPen(QPen(QColor("#d97706"), geom.pen_width_px(0.25)))
             painter.setBrush(QColor("#fef3c7"))
             painter.drawRoundedRect(pill_rect, geom.x_px(1.2), geom.y_px(1.2))
+            pill_inner_rect = geom.rect_px(2.0, 6.6, max(4.0, pill_w - 4.0), 6.0)
+            scale_pt = _fit_point_size(
+                scale_text,
+                7.4,
+                pill_inner_rect.width(),
+                bold=True,
+                min_point_size=5.0,
+                device=device,
+            )
             _draw_text_box(
                 painter,
-                geom.rect_px(2.0, 6.6, max(4.0, pill_w - 4.0), 6.0),
+                pill_inner_rect,
                 scale_text,
-                point_size=7.4,
+                point_size=scale_pt,
                 color=QColor("#92400e"),
                 bold=True,
                 alignment=Qt.AlignmentFlag.AlignCenter,
@@ -612,11 +652,20 @@ class EmbroideryReportRenderer:
                 if tile is not None and tile.rotated_90:
                     header_parts.append("Rotated 90° CW")
                 right_label = " · ".join(header_parts)
+                right_rect = geom.rect_px(pill_w + 2.0, 6.6, w - pill_w - 2.0, 6.0)
+                right_pt = _fit_point_size(
+                    right_label,
+                    7.8,
+                    right_rect.width(),
+                    bold=True,
+                    min_point_size=5.0,
+                    device=device,
+                )
                 _draw_text_box(
                     painter,
-                    geom.rect_px(pill_w + 2.0, 6.6, w - pill_w - 2.0, 6.0),
+                    right_rect,
                     right_label,
-                    point_size=7.8,
+                    point_size=right_pt,
                     color=QColor("#374151"),
                     bold=True,
                     alignment=Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
@@ -738,19 +787,29 @@ class EmbroideryReportRenderer:
         painter.restore()
 
         # Ruler labels drawn under identity transform with clean gap from x_start + 50.8 mm.
+        device = painter.device()
+        label_w_mm = max(34.0, min(55.0, geom.paint_w_mm - 60.0 - (x_start_mm + 53.5) - 2.0))
+        mm_rect = geom.rect_px(x_start_mm + 53.5, footer_top_mm + 2.4, label_w_mm, 4.4)
+        mm_text = "0–50 mm"
         _draw_text_box(
             painter,
-            geom.rect_px(x_start_mm + 53.5, footer_top_mm + 2.4, 34.0, 4.4),
-            "0–50 mm",
-            point_size=7.0,
+            mm_rect,
+            mm_text,
+            point_size=_fit_point_size(
+                mm_text, 7.0, mm_rect.width(), bold=True, min_point_size=5.0, device=device
+            ),
             color=QColor("#374151"),
             bold=True,
         )
+        in_rect = geom.rect_px(x_start_mm + 53.5, footer_top_mm + 8.8, label_w_mm, 4.4)
+        in_text = "0–2 in (50.8 mm)"
         _draw_text_box(
             painter,
-            geom.rect_px(x_start_mm + 53.5, footer_top_mm + 8.8, 34.0, 4.4),
-            "0–2 in (50.8 mm)",
-            point_size=7.0,
+            in_rect,
+            in_text,
+            point_size=_fit_point_size(
+                in_text, 7.0, in_rect.width(), bold=True, min_point_size=5.0, device=device
+            ),
             color=QColor("#374151"),
             bold=True,
         )

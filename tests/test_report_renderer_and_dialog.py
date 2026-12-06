@@ -741,6 +741,30 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
             null_logo_img = _render_page_to_qimage(ov_renderer, 0, p_size, dpi=150.0)
         self.assertFalse(null_logo_img.isNull())
 
+    def test_fit_point_size_prevents_elision_for_header_labels(self) -> None:
+        """Header auto-fit shrinks wide text so _elide_text preserves Overlap & Rotated labels."""
+        sample = "Tile R1C1 of 2x2 · Overlap 10 mm · Rotated 90° CW"
+        probe_img = QImage(800, 100, QImage.Format.Format_ARGB32)
+        base_font = report_renderer._make_font(7.8, bold=True)
+        base_w = QFontMetricsF(base_font, probe_img).horizontalAdvance(sample)
+        # Force a tighter width (82% of base width) mimicking wider OS system fonts (e.g. Windows).
+        tight_w = base_w * 0.82
+        fitted_pt = report_renderer._fit_point_size(
+            sample,
+            7.8,
+            tight_w,
+            bold=True,
+            min_point_size=5.0,
+            device=probe_img,
+        )
+        self.assertLess(fitted_pt, 7.8)
+        self.assertGreaterEqual(fitted_pt, 5.0)
+        fitted_font = report_renderer._make_font(fitted_pt, bold=True)
+        elided = report_renderer._elide_text(sample, fitted_font, tight_w, device=probe_img)
+        self.assertEqual(elided, sample)
+        self.assertIn("Overlap 10 mm", elided)
+        self.assertIn("Rotated 90° CW", elided)
+
     def test_rr04_offcenter_crest_hoop_center_crosshair_unclipped(self) -> None:
         """RR-04b: Off-center crest with hoop_center & hidden hoop keeps origin & ↑ TOP unclipped."""
         p_rect = build_page_layout("letter", "portrait").paintRect(

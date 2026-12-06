@@ -3,18 +3,23 @@
 
 import os
 import sys
+import tempfile
 import unittest
+from contextlib import ExitStack
+from unittest.mock import patch
 
 # Ensure src is in path
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
-from PySide6.QtCore import QPointF, QSizeF
+from PySide6.QtCore import QPointF, QSettings, QSizeF
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 
+import canvas as canvas_mod
+import preferences
+import state as state_mod
 from canvas import Canvas
 from layer import Layer
-from preferences import get_global_preferences
 from state import State
 
 
@@ -25,13 +30,22 @@ class TestCanvasSnapping(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        # Configure preferences for testing
-        self.prefs = get_global_preferences()
-        self.original_grid_size = self.prefs.get_grid_size_mm()
-        self.original_snap_grid = self.prefs.get_snap_to_grid()
-        self.original_snap_hoop = self.prefs.get_snap_to_hoop()
-        self.original_snap_layers = self.prefs.get_snap_to_layers()
-        self.original_hoop_size = self.prefs.get_hoop_size()
+        self._exit_stack = ExitStack()
+        self.addCleanup(self._exit_stack.close)
+
+        tmpdir = self._exit_stack.enter_context(tempfile.TemporaryDirectory())
+        ini_path = os.path.join(tmpdir, "pixem_snapping_test.ini")
+        with patch.object(
+            preferences,
+            "QSettings",
+            side_effect=lambda *args, **kwargs: QSettings(ini_path, QSettings.Format.IniFormat),
+        ):
+            self.prefs = preferences.Preferences()
+
+        for mod in (preferences, canvas_mod, state_mod):
+            self._exit_stack.enter_context(
+                patch.object(mod, "get_global_preferences", return_value=self.prefs, autospec=True)
+            )
 
         self.prefs.set_hoop_size((4.0, 4.0))
         self.prefs.set_grid_size_mm(10.0)
@@ -52,11 +66,7 @@ class TestCanvasSnapping(unittest.TestCase):
         self.state.add_layer(self.layer1)
 
     def tearDown(self):
-        self.prefs.set_grid_size_mm(self.original_grid_size)
-        self.prefs.set_snap_to_grid(self.original_snap_grid)
-        self.prefs.set_snap_to_hoop(self.original_snap_hoop)
-        self.prefs.set_snap_to_layers(self.original_snap_layers)
-        self.prefs.set_hoop_size(self.original_hoop_size)
+        self._exit_stack.close()
 
     def test_snap_point_to_grid(self):
         self.prefs.set_snap_to_grid(True)
@@ -134,6 +144,10 @@ class TestCanvasSnapping(unittest.TestCase):
         self.prefs.set_snap_to_grid(False)
         self.prefs.set_snap_to_hoop(False)
         self.prefs.set_snap_to_layers(False)
+
+        self.assertFalse(self.prefs.get_snap_to_grid())
+        self.assertFalse(self.prefs.get_snap_to_hoop())
+        self.assertFalse(self.prefs.get_snap_to_layers())
 
         pt = QPointF(9.5, 9.5)
         self.canvas._snap_guide_x = None

@@ -613,10 +613,14 @@ class TestEmbroideryExporter(unittest.TestCase):
             self.assertGreater(pat.threadlist[0].get_red(), pat.threadlist[0].get_blue())
             self.assertGreater(pat.threadlist[1].get_blue(), pat.threadlist[1].get_red())
 
-            os.chmod(pes_path, 0o640)
-            self.assertEqual(os.stat(pes_path).st_mode & 0o777, 0o640)
-            self.exporter.export(leading_jump_plan, pes_path)
-            self.assertEqual(os.stat(pes_path).st_mode & 0o777, 0o640)
+            if os.name != "nt":
+                os.chmod(pes_path, 0o640)
+                self.assertEqual(os.stat(pes_path).st_mode & 0o777, 0o640)
+                self.exporter.export(leading_jump_plan, pes_path)
+                self.assertEqual(os.stat(pes_path).st_mode & 0o777, 0o640)
+            else:
+                self.exporter.export(leading_jump_plan, pes_path)
+                self.assertTrue(pes_path.exists())
 
         t_a = self.matcher.match("#FE0000", preserve_color=True)
         t_b = self.matcher.match("#FF0101", preserve_color=True)
