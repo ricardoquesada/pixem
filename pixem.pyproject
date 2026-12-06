@@ -9,6 +9,7 @@
         "src/embroidery/fills.py",
         "src/embroidery/model.py",
         "src/embroidery/planner.py",
+        "src/embroidery/report.py",
         "src/embroidery/running.py",
         "src/embroidery/threads.py",
         "src/embroidery/transform.py",
@@ -27,6 +28,8 @@
         "src/pixel_editor_dialog.py",
         "src/preference_dialog.py",
         "src/preferences.py",
+        "src/report_dialog.py",
+        "src/report_renderer.py",
         "src/res/rc_resources.py",
         "src/res/resources.qrc",
         "src/res/translations/en/pixem_en.ts",
@@ -36,6 +39,7 @@
         "src/state_properties.py",
         "src/stitch_cache.py",
         "src/stitch_player_widget.py",
+        "src/stitch_rendering.py",
         "src/undo_commands.py"
     ]
 }
