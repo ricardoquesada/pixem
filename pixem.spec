@@ -1,8 +1,30 @@
 # -*- mode: python ; coding: utf-8 -*-
+import ast
 import os
 import sys
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+
+
+def _read_default_version() -> str:
+    """Reads DEFAULT_VERSION from src/about_dialog.py without importing Qt."""
+    try:
+        with open("src/about_dialog.py", encoding="utf-8") as handle:
+            tree = ast.parse(handle.read())
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id == "DEFAULT_VERSION":
+                        if isinstance(node.value, ast.Constant) and isinstance(
+                            node.value.value, str
+                        ):
+                            return node.value.value
+    except OSError:
+        pass
+    return "0.3.0"
+
+
+_app_version = _read_default_version()
 
 pystitch_hiddenimports = collect_submodules("pystitch")
 pystitch_datas = collect_data_files("pystitch")
@@ -94,5 +116,10 @@ else:
             exe,
             name='pixem.app',
             icon='src/res/Pixem.icns',
-            bundle_identifier=None,
+            bundle_identifier='moe.retro.pixem',
+            version=_app_version,
+            info_plist={
+                'CFBundleShortVersionString': _app_version,
+                'NSHighResolutionCapable': True,
+            },
         )
