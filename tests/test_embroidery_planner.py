@@ -166,19 +166,26 @@ class TestStitchPlanner(unittest.TestCase):
         """EP-01: Contiguous Band 1 (<= 0.35 mm) Rects and Paths merge without jumps or trims."""
         for method in ("auto_fill", "cross_stitch", "contour_fill"):
             with self.subTest(fill_method=method):
-                # Path along bottom edge connects BL->BR exits seamlessly (<= 0.35 mm) across fills.
-                path_y = 0 if method == "contour_fill" else 1
-                part = Partition(
-                    name="p1",
-                    color="#FF0000",
-                    route=[
+                if method == "cross_stitch":
+                    # Backtrack Path travels along same-color pixels (2,0) -> (1,0) into Rect(0,1).
+                    route = [
+                        Rect(0, 0),
+                        Rect(1, 0),
+                        Rect(2, 0),
+                        Path([Point(3, 1), Point(1, 1)]),
+                        Rect(0, 1),
+                    ]
+                else:
+                    # Path along bottom edge connects BL->BR exits seamlessly (<= 0.35 mm) across fills.
+                    path_y = 0 if method == "contour_fill" else 1
+                    route = [
                         Rect(0, 0),
                         Rect(1, 0),
                         Rect(2, 0),
                         Path([Point(3, path_y), Point(4, path_y)]),
                         Rect(4, 0),
-                    ],
-                )
+                    ]
+                part = Partition(name="p1", color="#FF0000", route=route)
                 layer = _make_image_layer(
                     pixel_size_mm=(2.0, 2.0),
                     embroidery_params=EmbroideryParameters(fill_method=method),
@@ -895,6 +902,82 @@ class TestStitchPlanner(unittest.TestCase):
                 self.assertEqual(stats.total_trims, 0, msg=f"{fill_method} produced trims")
                 self.assertEqual(stats.total_jumps, 0, msg=f"{fill_method} produced jumps")
                 self.assertGreater(stats.total_stitches, 4)
+
+    def test_cross_stitch_path_bridges_zigzag_same_color_and_jump_foreign(self) -> None:
+        """Option 1a: cross_stitch zig-zags same-color Paths via centers and jumps foreign gaps."""
+        # 1. Same-color backtrack Path visits pixel centers with zero straight >0.35 mm edge lines.
+        same_color_layer = _make_image_layer(
+            pixel_size_mm=(2.0, 2.0),
+            embroidery_params=EmbroideryParameters(fill_method="cross_stitch"),
+            partitions={
+                "p": Partition(
+                    name="p",
+                    color="#ff0000",
+                    route=[
+                        Rect(0, 0),
+                        Rect(1, 0),
+                        Rect(2, 0),
+                        Path([Point(3, 1), Point(1, 1)]),
+                        Rect(0, 1),
+                    ],
+                )
+            },
+        )
+        same_plan = self.planner.plan_project([same_color_layer], (4.0, 4.0))
+        same_stats = same_plan.compute_stats()
+        self.assertEqual(same_stats.total_jumps, 0)
+        self.assertEqual(same_stats.total_trims, 0)
+        self.assertEqual(len(same_plan.blocks[0].runs), 1)
+        pts = [(s.x_mm, s.y_mm) for s in same_plan.blocks[0].runs[0].stitches]
+        self.assertTrue(any(math.hypot(x - 3.0, y - 1.0) < 1e-6 for x, y in pts))
+        self.assertTrue(any(math.hypot(x - 5.0, y - 1.0) < 1e-6 for x, y in pts))
+        for a, b in itertools.pairwise(pts):
+            dx = abs(b[0] - a[0])
+            dy = abs(b[1] - a[1])
+            if math.hypot(dx, dy) > 0.35:
+                self.assertGreater(dx, 0.1, msg=f"Unexpected vertical segment {a} -> {b}")
+                self.assertGreater(dy, 0.1, msg=f"Unexpected horizontal segment {a} -> {b}")
+
+        # 2. Foreign/empty gap Path in cross_stitch drops bridge and honors Band 2/3 threshold.
+        foreign_route = [Rect(0, 0), Path([Point(1, 1), Point(4, 1)]), Rect(4, 0)]
+        for thresh, exp_trims, exp_jumps in ((3.0, 1, 0), (10.0, 0, 1)):
+            with self.subTest(thresh=thresh):
+                f_layer = _make_image_layer(
+                    pixel_size_mm=(2.0, 2.0),
+                    embroidery_params=EmbroideryParameters(
+                        fill_method="cross_stitch",
+                        min_jump_stitch_length_mm=thresh,
+                    ),
+                    partitions={"p": Partition(name="p", color="#ff0000", route=foreign_route)},
+                )
+                f_plan = self.planner.plan_project([f_layer], (4.0, 4.0))
+                f_stats = f_plan.compute_stats()
+                self.assertEqual(f_stats.total_trims, exp_trims)
+                self.assertEqual(f_stats.total_jumps, exp_jumps)
+                needle_pts = [
+                    s
+                    for s in _all_stitches_in_block(f_plan.blocks[0])
+                    if s.command == StitchCommand.STITCH
+                ]
+                self.assertFalse(
+                    any(2.0 < s.x_mm < 8.0 for s in needle_pts),
+                    msg="cross_stitch should not sew stitches across foreign gap",
+                )
+
+        # 3. Other fill methods still sew that bridge Path directly as a running stitch.
+        for method in ("auto_fill", "contour_fill"):
+            with self.subTest(fill_method=method):
+                other_layer = _make_image_layer(
+                    pixel_size_mm=(2.0, 2.0),
+                    embroidery_params=EmbroideryParameters(
+                        fill_method=method,
+                        min_jump_stitch_length_mm=3.0,
+                    ),
+                    partitions={"p": Partition(name="p", color="#ff0000", route=foreign_route)},
+                )
+                o_stats = self.planner.plan_project([other_layer], (4.0, 4.0)).compute_stats()
+                self.assertEqual(o_stats.total_trims, 0)
+                self.assertEqual(o_stats.total_jumps, 0)
 
 
 if __name__ == "__main__":

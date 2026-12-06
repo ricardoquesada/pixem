@@ -25,7 +25,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol, TypeGuard
 
-from .fills import generate_rect_stitches
+from .fills import cross_stitch_margin_mm, generate_rect_stitches
 from .model import (
     PES_MAX_COLOR_CHANGES,
     PES_MAX_COLOR_STOPS,
@@ -41,7 +41,7 @@ from .model import (
     ThreadSpec,
     collect_stitch_plan_warnings,
 )
-from .running import generate_lock_stitches, subdivide_running_path
+from .running import generate_lock_stitches, subdivide_running_path, subdivide_segment
 from .threads import ThreadMatcher, normalize_hex_color
 from .transform import LayerTransform
 
@@ -204,16 +204,151 @@ def _extract_path_points_mm(
     return points
 
 
+def _adjacent_grid_cells(
+    v0: tuple[int, int], v1: tuple[int, int]
+) -> tuple[tuple[int, int], tuple[int, int]]:
+    """Returns the two pixel cells bordering unit grid edge ``v0 -> v1``."""
+    x0, y0 = v0
+    x1, y1 = v1
+    if y0 == y1:
+        ex = min(x0, x1)
+        return ((ex, y0 - 1), (ex, y0))
+    ey = min(y0, y1)
+    return ((x0 - 1, ey), (x0, ey))
+
+
+def _extract_cross_stitch_unit_edges(
+    oriented_mm: Sequence[tuple[float, float]],
+    pixel_size_mm: tuple[float, float],
+) -> list[tuple[tuple[int, int], tuple[int, int]]] | None:
+    """Decomposes an axis-aligned pixel-grid path in mm into unit grid edges."""
+    pw, ph = pixel_size_mm
+    if pw <= 0.0 or ph <= 0.0 or len(oriented_mm) < 2:
+        return None
+
+    grid_pts: list[tuple[int, int]] = []
+    for x_mm, y_mm in oriented_mm:
+        gx = x_mm / pw
+        gy = y_mm / ph
+        rx, ry = round(gx), round(gy)
+        if abs(gx - rx) > 1e-4 or abs(gy - ry) > 1e-4:
+            return None
+        grid_pts.append((rx, ry))
+
+    edges: list[tuple[tuple[int, int], tuple[int, int]]] = []
+    for (ax, ay), (bx, by) in zip(grid_pts, grid_pts[1:]):
+        if (ax, ay) == (bx, by):
+            continue
+        if not ((ax == bx) ^ (ay == by)):
+            return None
+        dx = 0 if ax == bx else (1 if bx > ax else -1)
+        dy = 0 if ay == by else (1 if by > ay else -1)
+        cx, cy = ax, ay
+        while (cx, cy) != (bx, by):
+            nx, ny = cx + dx, cy + dy
+            edges.append(((cx, cy), (nx, ny)))
+            cx, cy = nx, ny
+    return edges or None
+
+
+def _is_same_color_cross_stitch_path(
+    shape: _PathShape,
+    pixel_size_mm: tuple[float, float],
+    partition_rects: frozenset[tuple[int, int]],
+) -> bool:
+    """Returns True if a ``Path`` stays along same-color pixels for cross-stitch."""
+    raw_pts = _extract_path_points_mm(shape, pixel_size_mm)
+    if not raw_pts:
+        return False
+    if len(raw_pts) == 1:
+        return True
+    edges = _extract_cross_stitch_unit_edges(raw_pts, pixel_size_mm)
+    if not edges:
+        return False
+    return all(
+        any(cell in partition_rects for cell in _adjacent_grid_cells(v0, v1))
+        for v0, v1 in edges
+    )
+
+
+def _pixel_inset_corner_mm(
+    cell: tuple[int, int],
+    vertex: tuple[int, int],
+    pixel_size_mm: tuple[float, float],
+    margin: float,
+) -> tuple[float, float]:
+    """Returns the inset corner of ``cell`` corresponding to grid ``vertex``."""
+    px, py = cell
+    vx, vy = vertex
+    pw, ph = pixel_size_mm
+    x_mm = px * pw + margin if vx == px else (px + 1) * pw - margin
+    y_mm = py * ph + margin if vy == py else (py + 1) * ph - margin
+    return (x_mm, y_mm)
+
+
+def _route_cross_stitch_path_points_mm(
+    oriented_mm: Sequence[tuple[float, float]],
+    pixel_size_mm: tuple[float, float],
+    partition_rects: frozenset[tuple[int, int]],
+    max_step_mm: float,
+    prev_end_pt: tuple[float, float] | None,
+) -> list[tuple[float, float]] | None:
+    """Routes a same-color cross-stitch ``Path`` diagonally through pixel centers.
+
+    Each unit grid edge along a same-color pixel detours from the pixel's inset
+    entry corner through the pixel center to the exit corner, hiding travel
+    inside existing X diagonals. Returns None if any segment leaves the
+    partition's pixels so the caller can jump or trim cleanly instead.
+    """
+    edges = _extract_cross_stitch_unit_edges(oriented_mm, pixel_size_mm)
+    if not edges:
+        return None
+
+    pw, ph = pixel_size_mm
+    margin = cross_stitch_margin_mm(pw, ph)
+    pts: list[tuple[float, float]] = []
+    anchor = prev_end_pt
+
+    for v0, v1 in edges:
+        same_color = [c for c in _adjacent_grid_cells(v0, v1) if c in partition_rects]
+        if not same_color:
+            return None
+        if len(same_color) == 1 or anchor is None:
+            cell = same_color[0]
+        else:
+            cell = min(
+                same_color,
+                key=lambda c: _dist_mm(anchor, _pixel_inset_corner_mm(c, v0, pixel_size_mm, margin)),
+            )
+
+        start_corner = _pixel_inset_corner_mm(cell, v0, pixel_size_mm, margin)
+        end_corner = _pixel_inset_corner_mm(cell, v1, pixel_size_mm, margin)
+        center = ((cell[0] + 0.5) * pw, (cell[1] + 0.5) * ph)
+
+        if not pts or _dist_mm(pts[-1], start_corner) > _EXACT_POINT_EPS_MM:
+            pts.append(start_corner)
+        pts.extend(subdivide_segment(pts[-1], center, max_step_mm, allow_stagger=False)[1:])
+        pts.extend(subdivide_segment(center, end_corner, max_step_mm, allow_stagger=False)[1:])
+        anchor = pts[-1]
+
+    return pts
+
+
 def _next_effective_shape(
     route: Sequence[object],
     start_idx: int,
     pixel_size_mm: tuple[float, float],
+    cross_stitch_rects: frozenset[tuple[int, int]] | None = None,
 ) -> object | None:
     """Returns the next non-empty shape in ``route`` at or after ``start_idx``, or None."""
     for cand in route[start_idx:]:
         if _is_rect_shape(cand):
             return cand
         if _is_path_shape(cand) and _extract_path_points_mm(cand, pixel_size_mm):
+            if cross_stitch_rects is not None and not _is_same_color_cross_stitch_path(
+                cand, pixel_size_mm, cross_stitch_rects
+            ):
+                continue
             return cand
     return None
 
@@ -554,6 +689,7 @@ class StitchPlanner:
         partition_uuid: str,
         color_hex: str,
         prev_end_pt: tuple[float, float] | None,
+        partition_rects: frozenset[tuple[int, int]] | None = None,
     ) -> tuple[LocalStitchRun | None, tuple[float, float] | None]:
         """Digitizes one connecting ``Path`` into a local running-stitch run."""
         raw_pts = _extract_path_points_mm(shape, pixel_size_mm)
@@ -565,6 +701,27 @@ class StitchPlanner:
             if prev_end_pt is None or next_shape is None:
                 return None, prev_end_pt
             dedup_pts = raw_pts
+        elif params.fill_method == "cross_stitch":
+            oriented = _orient_path_points(raw_pts, prev_end_pt, next_shape, pixel_size_mm)
+            max_len = (
+                max(0.2, float(params.max_stitch_length_mm))
+                if params.max_stitch_length_mm > 0.0
+                else 1000.0
+            )
+            zigzag_pts = _route_cross_stitch_path_points_mm(
+                oriented,
+                pixel_size_mm,
+                partition_rects or frozenset(),
+                max_len,
+                prev_end_pt,
+            )
+            if not zigzag_pts:
+                return None, prev_end_pt
+            dedup_pts = _dedup_points_mm(
+                zigzag_pts,
+                min_step_mm=self._micro_move_min_mm,
+                preserve_nonzero=True,
+            )
         else:
             oriented = _orient_path_points(raw_pts, prev_end_pt, next_shape, pixel_size_mm)
             step_mm = (
@@ -619,11 +776,18 @@ class StitchPlanner:
         runs: list[LocalStitchRun] = []
         warnings: list[str] = []
         prev_end_pt: tuple[float, float] | None = None
+        cross_stitch_rects = (
+            frozenset((int(s.x), int(s.y)) for s in route if _is_rect_shape(s))
+            if params.fill_method == "cross_stitch"
+            else None
+        )
 
         for idx, shape in enumerate(route):
             if idx & 63 == 0 and cancel_event is not None and cancel_event.is_set():
                 break
-            next_shape = _next_effective_shape(route, idx + 1, pixel_size_mm)
+            next_shape = _next_effective_shape(
+                route, idx + 1, pixel_size_mm, cross_stitch_rects=cross_stitch_rects
+            )
 
             if _is_rect_shape(shape):
                 rect_runs, prev_end_pt = self._digitize_rect_shape(
@@ -647,6 +811,7 @@ class StitchPlanner:
                     partition_uuid,
                     color_hex,
                     prev_end_pt,
+                    partition_rects=cross_stitch_rects,
                 )
                 if path_run is not None:
                     runs.append(path_run)

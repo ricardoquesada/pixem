@@ -579,6 +579,11 @@ def _select_cross_top_diagonal(
     return (tl, br) if _dist(exit_hint, br) < _dist(exit_hint, tl) else (br, tl)
 
 
+def cross_stitch_margin_mm(width_mm: float, height_mm: float) -> float:
+    """Returns the corner inset margin in millimeters for one cross-stitch pixel."""
+    return min(0.12, 0.08 * min(width_mm, height_mm))
+
+
 def _generate_cross_stitch(
     raw_rect: tuple[float, float, float, float],
     params: FillParams,
@@ -601,7 +606,7 @@ def _generate_cross_stitch(
     max_stitch_len = _effective_max_stitch_len(params)
     passes = 2 if int(params.cross_stitch_passes) >= 2 else 1
 
-    margin = min(0.12, 0.08 * min(width, height))
+    margin = cross_stitch_margin_mm(width, height)
     inset_box = (x0 + margin, y0 + margin, x1 - margin, y1 - margin)
     tl = (inset_box[0], inset_box[1])
     tr = (inset_box[2], inset_box[1])
