@@ -6,17 +6,18 @@
 
 ## Features
 
-- **Pixel-Art Conversion**: Seamlessly convert pixel-art designs into embroidery paths.
-- **Interactive Canvas Transformations**: Scale, rotate, and mirror layers directly on the canvas using interactive handles or quick keyboard shortcuts.
+- **Pixel-Art Digitizing**: Convert pixel-art layers and text into machine-embroidery stitches with five fill modes (`auto_fill`, `legacy_fill`, `contour_fill`, `circular_fill`, `cross_stitch`), pull compensation, underlay, and custom stitch routing.
+- **Interactive Canvas & Stitch Views**: Scale, rotate, and mirror layers on the canvas with snapping, and switch between Pixel View, Realistic Thread View, Technical Stitch View, and the interactive Stitch Player simulator.
 - **Layer Management**: Organize your design into multiple layers for better control.
 - **Undo/Redo Support**: Full command-based undo/redo system for all actions.
-- **Export Options**: Export your designs to SVG and PNG formats (with more to come).
-- **Machine Embroidery Focused**: Features like "Fit to Hoop" ensure your designs are ready for production.
+- **Direct Machine Embroidery & Image Export**: Export directly to `.pes`, `.dst`, `.exp`, `.jef`, `.vp3`, `.pec`, `.xxx`, `.u01`, and `.csv` with optional Brother PEC thread matching, as well as PNG and legacy Ink/Stitch SVG.
+- **Embroidery Report & 1:1 Scale Printing**: Preview, print, and export 300 DPI PDF operator sheets with Job Overview, ordered Color Sequence, and multi-page `1:1` placement templates with origin crosshairs, crop marks, and calibration rulers.
+- **Machine Embroidery Focused**: Features like "Fit to Hoop" and live stitch telemetry ensure your designs are ready for production.
 - **Cross-Platform**: Built with Python and PySide6, designed to run on macOS, Windows, and Linux.
 
 ## Requirements
 
-- Python 3.10 or newer
+- Python 3.12 or newer
 - PySide6
 
 ## Getting Started
@@ -37,7 +38,7 @@
 
 3. Install dependencies:
    ```shell
-   pip install -r requirements.txt
+   pip install -r requirements-dev.txt
    ```
 
 ### Running the Application

@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-DEFAULT_VERSION = "0.2.0"
+DEFAULT_VERSION = "0.3.0"
 
 
 def get_git_version() -> str | None:
@@ -67,15 +67,19 @@ class AboutDialog(QDialog):
         icon_label.setPixmap(QPixmap(":/logo512.png"))
         icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        description_label = QLabel(self.tr(f"""
+        description_label = QLabel(
+            self.tr(
+                """
                 <p><b>Pixem</b></p>
                 <p>A pixel-art to machine-embroidery application</p>
-                <p>Version {VERSION}</p>
+                <p>Version {}</p>
                 <p>Copyright (c) 2024-2026 Ricardo Quesada</p>
                 <a href="https://github.com/ricardoquesada/pixem">
                     https://github.com/ricardoquesada/pixem
                 </a>
-                """))
+                """
+            ).format(VERSION)
+        )
         description_label.setWordWrap(True)
         description_label.setTextFormat(Qt.TextFormat.RichText)
         description_label.setOpenExternalLinks(True)
