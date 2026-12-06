@@ -3,6 +3,7 @@
 """Interactive partition route and fill editor dialog."""
 
 import logging
+from collections import Counter
 from collections.abc import Callable
 from enum import IntEnum, auto
 from typing import TypeVar, override
@@ -62,6 +63,49 @@ ICON_SIZE = 22
 logger = logging.getLogger(__name__)
 
 _ActionKeyT = TypeVar("_ActionKeyT")
+_ShapeKey = Rect | tuple[Point, ...]
+
+
+def _shape_key(shape: Shape) -> _ShapeKey:
+    """Returns a hashable key for a `Rect` or `Path` shape.
+
+    `Rect` is a frozen dataclass and directly hashable, whereas `Path` is
+    mutable and unhashable (`__hash__ = None`). Keying `Path` by an immutable
+    tuple of its `Point` vertices enables O(1) membership lookups while
+    preserving `Shape.__eq__` semantics.
+    """
+    if isinstance(shape, Rect):
+        return shape
+    if isinstance(shape, Path):
+        return tuple(shape.path)
+    raise TypeError(f"Unknown shape: {shape}")
+
+
+def _merge_selected_first(selected: list[Shape], original: list[Shape]) -> list[Shape]:
+    """Returns `selected` followed by all shapes in `original` not already included."""
+    seen_keys: set[_ShapeKey] = {_shape_key(shape) for shape in selected}
+    merged = list(selected)
+    for shape in original:
+        key = _shape_key(shape)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            merged.append(shape)
+    return merged
+
+
+def _remove_shapes_preserving_order(source: list[Shape], to_remove: list[Shape]) -> list[Shape]:
+    """Returns `source` with one occurrence removed for each entry in `to_remove`."""
+    if not to_remove:
+        return list(source)
+    remove_counts = Counter(_shape_key(shape) for shape in to_remove)
+    remaining: list[Shape] = []
+    for shape in source:
+        key = _shape_key(shape)
+        if remove_counts[key] > 0:
+            remove_counts[key] -= 1
+            continue
+        remaining.append(shape)
+    return remaining
 
 
 def _format_shape_label(index: int, shape: Shape) -> str:
@@ -105,16 +149,16 @@ class UpdateShapesCommand(QUndoCommand):
     @override
     def undo(self) -> None:
         self._dialog._image_widget.set_original_shapes(self._old_original)
-        self._dialog._image_widget.set_selected_shapes(self._old_selected)
         self._dialog._image_widget._rebuild_cache()
+        self._dialog._image_widget.set_selected_shapes(self._old_selected)
         self._dialog.update_shapes(self._old_selected, self._old_original)
         self._dialog._image_widget.update()
 
     @override
     def redo(self) -> None:
         self._dialog._image_widget.set_original_shapes(self._new_original)
-        self._dialog._image_widget.set_selected_shapes(self._new_selected)
         self._dialog._image_widget._rebuild_cache()
+        self._dialog._image_widget.set_selected_shapes(self._new_selected)
         self._dialog.update_shapes(self._new_selected, self._new_original)
         self._dialog._image_widget.update()
 
@@ -169,9 +213,11 @@ class ImageWidget(QWidget):
         super().__init__()
         self._partition_dialog = partition_dialog
         self._image = image
+        self._pixmap = QPixmap.fromImage(self._image)
         self._path_finder = PathFinder(image)
         self._original_shapes = shapes
         self._selected_shapes: list[Shape] = []
+        self._selected_keys: set[_ShapeKey] = set()
         self._undo_old_original: list[Shape] = []
         self._undo_old_selected: list[Shape] = []
 
@@ -183,7 +229,8 @@ class ImageWidget(QWidget):
         self.setMinimumSize(self._image.size())
 
         self._cached_rects_dict: dict[tuple[int, int], QRect] = {}
-        self._cached_paths_dict: dict[tuple[int, int], QPainterPath] = {}
+        self._cached_paths_dict: dict[tuple[Point, ...], QPainterPath] = {}
+        self._original_keys: set[_ShapeKey] = set()
         self._cached_all_rects: list[QRect] = []
         self._cached_all_paths: list[QPainterPath] = []
         self._rebuild_cache()
@@ -210,20 +257,32 @@ class ImageWidget(QWidget):
         self._update_widget_size()
 
     def _rebuild_cache(self) -> None:
+        old_rects = self._cached_rects_dict
+        old_paths = self._cached_paths_dict
         self._cached_rects_dict = {}
         self._cached_paths_dict = {}
+        self._original_keys = set()
+
         for shape in self._original_shapes:
             if isinstance(shape, Rect):
-                self._cached_rects_dict[(shape.x, shape.y)] = QRect(shape.x, shape.y, 1, 1)
+                coord = (shape.x, shape.y)
+                self._cached_rects_dict[coord] = old_rects.get(coord) or QRect(
+                    shape.x, shape.y, 1, 1
+                )
+                self._original_keys.add(shape)
             elif isinstance(shape, Path):
                 point_list = shape.path
                 if len(point_list) < 2:
                     continue
-                path = QPainterPath()
-                path.moveTo(point_list[0].x, point_list[0].y)
-                for point in point_list[1:]:
-                    path.lineTo(point.x, point.y)
-                self._cached_paths_dict[(point_list[0].x, point_list[0].y)] = path
+                path_key = tuple(point_list)
+                cached_path = old_paths.get(path_key)
+                if cached_path is None:
+                    cached_path = QPainterPath()
+                    cached_path.moveTo(point_list[0].x, point_list[0].y)
+                    for point in point_list[1:]:
+                        cached_path.lineTo(point.x, point.y)
+                self._cached_paths_dict[path_key] = cached_path
+                self._original_keys.add(path_key)
 
         self._cached_all_rects = list(self._cached_rects_dict.values())
         self._cached_all_paths = list(self._cached_paths_dict.values())
@@ -324,15 +383,13 @@ class ImageWidget(QWidget):
         if key in (Qt.Key.Key_Up, Qt.Key.Key_Left):
             new_selected = new_selected[:-1]
         elif key in (Qt.Key.Key_Down, Qt.Key.Key_Right):
+            selected_keys = {_shape_key(shape) for shape in new_selected}
             for shape in self._original_shapes:
-                if shape not in new_selected:
+                if _shape_key(shape) not in selected_keys:
                     new_selected.append(shape)
                     break
 
-        new_original = list(new_selected)
-        for shape in self._original_shapes:
-            if shape not in new_original:
-                new_original.append(shape)
+        new_original = _merge_selected_first(new_selected, self._original_shapes)
 
         if new_original != old_original or new_selected != old_selected:
             command = UpdateShapesCommand(
@@ -347,18 +404,33 @@ class ImageWidget(QWidget):
             self._partition_dialog.mark_dirty()
 
     def _update_shape(self, shape: Shape) -> None:
-        if shape not in self._original_shapes:
+        key = _shape_key(shape)
+        if isinstance(shape, Rect):
+            in_partition = (shape.x, shape.y) in self._cached_rects_dict
+        else:
+            in_partition = key in self._original_keys
+        if not in_partition:
             logger.debug("Coordinate outside of color: %s", shape)
             return
 
         if self._coord_mode == self.CoordMode.ADD:
-            if shape not in self._selected_shapes:
-                self._selected_shapes.append(shape)
+            if key in self._selected_keys:
+                return
+            self._selected_shapes.append(shape)
+            self._selected_keys.add(key)
+            if isinstance(shape, Rect):
+                self._cached_selected_rects.append(self._cached_rects_dict[(shape.x, shape.y)])
+                self.update()
+                return
         elif self._coord_mode == self.CoordMode.REMOVE:
-            if shape in self._selected_shapes:
-                self._selected_shapes.remove(shape)
+            if key not in self._selected_keys:
+                return
+            self._selected_shapes.remove(shape)
+            if not any(_shape_key(existing) == key for existing in self._selected_shapes):
+                self._selected_keys.discard(key)
         else:
             logger.warning("Invalid coord mode: %s", self._coord_mode)
+            return
 
         self._update_selected_shapes_cache()
 
@@ -367,15 +439,21 @@ class ImageWidget(QWidget):
         self._cached_selected_paths = []
         for shape in self._selected_shapes:
             if isinstance(shape, Rect):
-                self._cached_selected_rects.append(self._cached_rects_dict[(shape.x, shape.y)])
+                rect = self._cached_rects_dict.get((shape.x, shape.y))
+                if rect is None:
+                    rect = QRect(shape.x, shape.y, 1, 1)
+                self._cached_selected_rects.append(rect)
             elif isinstance(shape, Path):
                 point_list = shape.path
                 if len(point_list) < 2:
                     continue
-                path = QPainterPath()
-                path.moveTo(point_list[0].x, point_list[0].y)
-                for point in point_list[1:]:
-                    path.lineTo(point.x, point.y)
+                path_key = tuple(point_list)
+                path = self._cached_paths_dict.get(path_key)
+                if path is None:
+                    path = QPainterPath()
+                    path.moveTo(point_list[0].x, point_list[0].y)
+                    for point in point_list[1:]:
+                        path.lineTo(point.x, point.y)
                 self._cached_selected_paths.append(path)
             else:
                 raise TypeError(f"Unknown shape: {shape}")
@@ -384,6 +462,7 @@ class ImageWidget(QWidget):
     def set_selected_shapes(self, shapes: list[Shape]) -> None:
         """Sets the currently selected shapes and refreshes cached highlights."""
         self._selected_shapes = shapes
+        self._selected_keys = {_shape_key(shape) for shape in shapes}
         self._update_selected_shapes_cache()
 
     def set_original_shapes(self, shapes: list[Shape]) -> None:
@@ -400,7 +479,6 @@ class ImageWidget(QWidget):
         old_original = list(self._original_shapes)
         old_selected = list(self._selected_shapes)
 
-        new_original = list(self._original_shapes)
         shapes_to_remove: list[Shape] = []
         for shape in self._selected_shapes:
             if isinstance(shape, Rect) and not delete_point_enabled:
@@ -408,9 +486,7 @@ class ImageWidget(QWidget):
                 continue
             shapes_to_remove.append(shape)
 
-        for shape in shapes_to_remove:
-            if shape in new_original:
-                new_original.remove(shape)
+        new_original = _remove_shapes_preserving_order(old_original, shapes_to_remove)
 
         if new_original != old_original:
             command = UpdateShapesCommand(
@@ -523,9 +599,8 @@ class ImageWidget(QWidget):
     @override
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
-        pixmap = QPixmap.fromImage(self._image)
         painter.scale(self._zoom_factor, self._zoom_factor)
-        painter.drawPixmap(0, 0, pixmap)
+        painter.drawPixmap(0, 0, self._pixmap)
 
         if self._show_grid:
             self._draw_grid(painter)
@@ -536,7 +611,14 @@ class ImageWidget(QWidget):
     def _next_insert_index(self, shapes_list: list[Shape]) -> int:
         if not self._selected_shapes:
             return len(shapes_list)
-        indices = [shapes_list.index(s) for s in self._selected_shapes if s in shapes_list]
+        first_index_by_key: dict[_ShapeKey, int] = {}
+        for i, shape in enumerate(shapes_list):
+            first_index_by_key.setdefault(_shape_key(shape), i)
+        indices = [
+            first_index_by_key[key]
+            for shape in self._selected_shapes
+            if (key := _shape_key(shape)) in first_index_by_key
+        ]
         return max(indices) + 1 if indices else len(shapes_list)
 
     def _finalize_current_manual_path(self) -> None:
@@ -562,24 +644,16 @@ class ImageWidget(QWidget):
         self.update()
 
     def _handle_fill_click(self, shape: Rect) -> None:
-        if shape in self._selected_shapes:
+        if _shape_key(shape) in self._selected_keys:
             return
-        # Partition Path objects are unhashable, so check membership via list.
-        selected_rects = {s for s in self._selected_shapes if isinstance(s, Rect)}
-        selected_paths = [s for s in self._selected_shapes if isinstance(s, Path)]
 
-        partial_partition: list[Shape] = []
-        for s in self._original_shapes:
-            if isinstance(s, Rect):
-                if s not in selected_rects:
-                    partial_partition.append(s)
-            elif s not in selected_paths:
-                partial_partition.append(s)
+        partial_partition = [
+            s for s in self._original_shapes if _shape_key(s) not in self._selected_keys
+        ]
 
         part = Partition(partial_partition)
         part.walk_route(self._walk_mode, (shape.x, shape.y))
-        self._selected_shapes = self._selected_shapes + part.route
-        self._update_selected_shapes_cache()
+        self.set_selected_shapes(self._selected_shapes + part.route)
         self._partition_dialog.mark_dirty()
 
     def _handle_manual_path_click(self, event: QMouseEvent, x: float, y: float) -> None:
@@ -679,7 +753,7 @@ class ImageWidget(QWidget):
         y = pos.y() / self._zoom_factor
         shape = Rect(int(x), int(y))
 
-        if shape not in self._original_shapes and self._edit_mode not in (
+        if (shape.x, shape.y) not in self._cached_rects_dict and self._edit_mode not in (
             ImageWidget.EditMode.ADD_MANUAL_PATH,
             ImageWidget.EditMode.ADD_AUTO_PATH,
         ):
@@ -738,10 +812,7 @@ class ImageWidget(QWidget):
 
         event.accept()
 
-        full_shapes = self._selected_shapes[:]
-        for shape in self._original_shapes:
-            if shape not in full_shapes:
-                full_shapes.append(shape)
+        full_shapes = _merge_selected_first(self._selected_shapes, self._original_shapes)
 
         if (self._undo_old_original != full_shapes) or (
             self._undo_old_selected != self._selected_shapes
@@ -751,6 +822,7 @@ class ImageWidget(QWidget):
             # Restore lists temporarily so UpdateShapesCommand.redo() applies the new state.
             self._original_shapes = list(self._undo_old_original)
             self._selected_shapes = list(self._undo_old_selected)
+            self._selected_keys = {_shape_key(shape) for shape in self._undo_old_selected}
 
             command = UpdateShapesCommand(
                 self._partition_dialog,
@@ -804,8 +876,10 @@ class PartitionDialog(QDialog):
         self._scroll_area.setBackgroundRole(QPalette.ColorRole.Dark)
 
         self._list_widget = QListWidget()
+        self._list_widget.setUniformItemSizes(True)
         self._list_widget.installEventFilter(self)
         self._list_widget.viewport().installEventFilter(self)
+        self._list_shapes: list[Shape] = []
         self._populate_list_widget(shapes)
         self._connect_list_widget()
 
@@ -993,10 +1067,15 @@ class PartitionDialog(QDialog):
 
     def _populate_list_widget(self, shapes: list[Shape]) -> None:
         # Precondition: list widget signals must be disconnected.
-        for i, shape in enumerate(shapes):
-            item = QListWidgetItem(_format_shape_label(i, shape))
-            self._list_widget.addItem(item)
-            item.setData(Qt.UserRole, shape)
+        self._list_widget.setUpdatesEnabled(False)
+        try:
+            for i, shape in enumerate(shapes):
+                item = QListWidgetItem(_format_shape_label(i, shape))
+                item.setData(Qt.UserRole, shape)
+                self._list_widget.addItem(item)
+            self._list_shapes = list(shapes)
+        finally:
+            self._list_widget.setUpdatesEnabled(True)
 
     def _set_edit_mode(self, mode: ImageWidget.EditMode) -> None:
         if mode == self._edit_mode:
@@ -1074,10 +1153,11 @@ class PartitionDialog(QDialog):
 
         if old_selected:
             target_shapes = old_selected
-            try:
-                insert_index = min(old_original.index(s) for s in old_selected if s in old_original)
-            except ValueError:
-                insert_index = 0
+            selected_keys = {_shape_key(shape) for shape in old_selected}
+            insert_index = next(
+                (i for i, shape in enumerate(old_original) if _shape_key(shape) in selected_keys),
+                0,
+            )
         else:
             target_shapes = old_original
             insert_index = 0
@@ -1090,13 +1170,9 @@ class PartitionDialog(QDialog):
         color = self._image_widget._partition_color
         new_sub_route = self._image_widget._path_finder.optimize_route(color, rects)
 
-        new_original = list(old_original)
         if old_selected:
-            for shape in old_selected:
-                if shape in new_original:
-                    new_original.remove(shape)
-            for i, shape in enumerate(new_sub_route):
-                new_original.insert(insert_index + i, shape)
+            new_original = _remove_shapes_preserving_order(old_original, old_selected)
+            new_original[insert_index:insert_index] = new_sub_route
             new_selected = list(new_sub_route)
         else:
             new_original = new_sub_route
@@ -1124,6 +1200,8 @@ class PartitionDialog(QDialog):
         old_selected = list(self._image_widget._selected_shapes)
 
         if old_original != new_shapes:
+            # Force update_shapes to refresh row index labels after Qt drag-and-drop.
+            self._list_shapes = []
             command = UpdateShapesCommand(
                 self,
                 self.tr("Reorder Shapes"),
@@ -1137,8 +1215,12 @@ class PartitionDialog(QDialog):
 
     @Slot()
     def _on_item_selection_changed(self) -> None:
-        selected_items = self._list_widget.selectedItems()
-        selected_shapes = [item.data(Qt.UserRole) for item in selected_items]
+        selected_shapes: list[Shape] = []
+        for selection_range in self._list_widget.selectionModel().selection():
+            for row in range(selection_range.top(), selection_range.bottom() + 1):
+                item = self._list_widget.item(row)
+                if item is not None:
+                    selected_shapes.append(item.data(Qt.UserRole))
         self._image_widget.set_selected_shapes(selected_shapes)
 
     def mark_dirty(self) -> None:
@@ -1160,6 +1242,38 @@ class PartitionDialog(QDialog):
 
         super().reject()
 
+    def _apply_list_selection(self, selected_shapes: list[Shape], full_shapes: list[Shape]) -> None:
+        """Applies `selected_shapes` to the list widget via contiguous row ranges."""
+        selection_model = self._list_widget.selectionModel()
+        if not selected_shapes:
+            selection_model.clearSelection()
+            return
+
+        model = self._list_widget.model()
+        selected_keys = {_shape_key(shape) for shape in selected_shapes}
+        selection = QItemSelection()
+        range_start = -1
+        latest_selected_row = -1
+
+        for i, shape in enumerate(full_shapes):
+            if _shape_key(shape) in selected_keys:
+                if range_start == -1:
+                    range_start = i
+                latest_selected_row = i
+            elif range_start != -1:
+                selection.select(model.index(range_start, 0), model.index(i - 1, 0))
+                range_start = -1
+
+        if range_start != -1:
+            selection.select(model.index(range_start, 0), model.index(len(full_shapes) - 1, 0))
+
+        selection_model.select(selection, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+        if latest_selected_row >= 0:
+            selection_model.setCurrentIndex(
+                model.index(latest_selected_row, 0),
+                QItemSelectionModel.SelectionFlag.Current,
+            )
+
     def update_shapes(self, selected_shapes: list[Shape], full_shapes: list[Shape]) -> None:
         """Synchronizes the shape list widget with updated selection and route order.
 
@@ -1168,30 +1282,39 @@ class PartitionDialog(QDialog):
             full_shapes: Complete ordered list of shapes in the partition.
         """
         self._disconnect_list_widget()
+        self._list_widget.setUpdatesEnabled(False)
+        try:
+            model = self._list_widget.model()
+            prev_count = self._list_widget.count()
+            new_count = len(full_shapes)
+            can_diff = len(self._list_shapes) == prev_count
 
-        while self._list_widget.count() > len(full_shapes):
-            self._list_widget.takeItem(self._list_widget.count() - 1)
+            if prev_count > new_count:
+                model.removeRows(new_count, prev_count - new_count)
+                existing_count = new_count
+            else:
+                existing_count = prev_count
 
-        latest_selected_item = None
-        for i, shape in enumerate(full_shapes):
-            item = self._list_widget.item(i)
-            if item is None:
-                item = QListWidgetItem()
-                self._list_widget.addItem(item)
+            for i, shape in enumerate(full_shapes):
+                if i < existing_count:
+                    if can_diff and (
+                        self._list_shapes[i] is shape
+                        or (isinstance(shape, Rect) and self._list_shapes[i] == shape)
+                    ):
+                        continue
+                    item = self._list_widget.item(i)
+                    item.setText(_format_shape_label(i, shape))
+                    item.setData(Qt.UserRole, shape)
+                else:
+                    item = QListWidgetItem(_format_shape_label(i, shape))
+                    item.setData(Qt.UserRole, shape)
+                    self._list_widget.addItem(item)
 
-            item.setText(_format_shape_label(i, shape))
-            item.setData(Qt.UserRole, shape)
-            selected = shape in selected_shapes
-            item.setSelected(selected)
-            if selected:
-                latest_selected_item = item
-        if latest_selected_item is not None:
-            index = self._list_widget.indexFromItem(latest_selected_item)
-            self._list_widget.selectionModel().setCurrentIndex(
-                index, QItemSelectionModel.SelectCurrent
-            )
-
-        self._connect_list_widget()
+            self._list_shapes = list(full_shapes)
+            self._apply_list_selection(selected_shapes, full_shapes)
+        finally:
+            self._list_widget.setUpdatesEnabled(True)
+            self._connect_list_widget()
 
     def get_route(self) -> list[Shape]:
         """Returns the current ordered shape route from the list widget."""
