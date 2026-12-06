@@ -36,6 +36,7 @@ from .model import (
     ThreadSpec,
     TooManyColorChangesError,
 )
+from .running import generate_lock_stitches
 from .threads import ThreadMatcher
 
 # Capture the process umask once on module import rather than mutating process-wide umask per export.
@@ -44,6 +45,9 @@ os.umask(_STARTUP_UMASK)
 _DEFAULT_EXPORT_FILE_MODE = 0o666 & ~_STARTUP_UMASK
 
 UNITS_PER_MM: float = 10.0
+PEC_MAX_TRIMLESS_JUMP_MM: float = 12.7
+_PEC_LOCK_LENGTH_MM: float = 0.6
+_PEC_LOCK_RECT_SIZE_MM: tuple[float, float] = (1.5, 1.5)
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 
 SUPPORTED_MACHINE_FORMATS: tuple[tuple[str, str, str], ...] = (
@@ -278,6 +282,77 @@ def _mm_to_units(
     )
 
 
+def _emit_pec_lock_points(
+    pystitch: _PystitchModule,
+    pattern: _PystitchPattern,
+    points_mm: Sequence[tuple[float, float]],
+    origin_mm: tuple[float, float],
+    last_needle_xy: tuple[int, int] | None,
+    last_needle_mm: tuple[float, float] | None,
+    prev_needle_mm: tuple[float, float] | None,
+) -> tuple[tuple[int, int] | None, tuple[float, float] | None, tuple[float, float] | None]:
+    """Emit deduplicated lock needle drops for PEC/PES long trimless jumps."""
+    for x_mm, y_mm in points_mm:
+        lx, ly = _mm_to_units(x_mm, y_mm, origin_mm)
+        if last_needle_xy is not None and (lx, ly) == last_needle_xy:
+            continue
+        pattern.add_stitch_absolute(pystitch.NEEDLE_AT, lx, ly)
+        last_needle_xy = (lx, ly)
+        prev_needle_mm = last_needle_mm
+        last_needle_mm = (x_mm, y_mm)
+    return last_needle_xy, last_needle_mm, prev_needle_mm
+
+
+def _build_pec_tie_off_points(
+    anchor_mm: tuple[float, float],
+    prev_mm: tuple[float, float] | None,
+) -> list[tuple[float, float]]:
+    """Build trailing tie-off points after an anchor stitch before a long PEC jump."""
+    ax, ay = anchor_mm
+    if prev_mm is not None and math.hypot(ax - prev_mm[0], ay - prev_mm[1]) > 1e-6:
+        forward_dir = (2.0 * ax - prev_mm[0], 2.0 * ay - prev_mm[1])
+    else:
+        forward_dir = (ax + 1.0, ay)
+    lock_pts = generate_lock_stitches(
+        anchor_mm,
+        forward_dir,
+        _PEC_LOCK_RECT_SIZE_MM,
+        length_mm=_PEC_LOCK_LENGTH_MM,
+        is_tie_in=False,
+    )
+    return list(lock_pts[1:]) if lock_pts else []
+
+
+def _build_pec_tie_in_points(
+    remaining_stitches: Sequence[Stitch],
+) -> list[tuple[float, float]]:
+    """Build leading tie-in points ahead of the next needle stitch after a long PEC jump."""
+    anchor_mm: tuple[float, float] | None = None
+    direction_mm: tuple[float, float] | None = None
+    for stitch in remaining_stitches:
+        if stitch.command != StitchCommand.STITCH:
+            continue
+        pt = (stitch.x_mm, stitch.y_mm)
+        if anchor_mm is None:
+            anchor_mm = pt
+            continue
+        if math.hypot(pt[0] - anchor_mm[0], pt[1] - anchor_mm[1]) > 1e-6:
+            direction_mm = pt
+            break
+    if anchor_mm is None:
+        return []
+    if direction_mm is None:
+        direction_mm = (anchor_mm[0] + 1.0, anchor_mm[1])
+    lock_pts = generate_lock_stitches(
+        anchor_mm,
+        direction_mm,
+        _PEC_LOCK_RECT_SIZE_MM,
+        length_mm=_PEC_LOCK_LENGTH_MM,
+        is_tie_in=True,
+    )
+    return list(lock_pts[:-1]) if lock_pts else []
+
+
 def _sanitize_design_name(design_name: str, ext: str) -> str:
     """Sanitizes design name metadata against header overflow and CSV injection."""
     normalized = unicodedata.normalize("NFKD", design_name)
@@ -384,6 +459,7 @@ class EmbroideryExporter:
             export_blocks=export_blocks,
             design_name=safe_name,
             origin_mm=origin_mm,
+            is_pec_format=ext in {"pes", "pec"},
         )
         settings = _build_writer_settings(ext)
         self._write_pattern(
@@ -498,6 +574,7 @@ class EmbroideryExporter:
         export_blocks: Sequence[ColorBlock],
         design_name: str,
         origin_mm: tuple[float, float],
+        is_pec_format: bool = False,
     ) -> _PystitchPattern:
         pattern = pystitch.EmbPattern()
         if design_name:
@@ -510,6 +587,7 @@ class EmbroideryExporter:
                 block=block,
                 block_idx=block_idx,
                 origin_mm=origin_mm,
+                is_pec_format=is_pec_format,
             )
 
         pattern.add_command(pystitch.TRIM)
@@ -523,6 +601,7 @@ class EmbroideryExporter:
         block: ColorBlock,
         block_idx: int,
         origin_mm: tuple[float, float],
+        is_pec_format: bool = False,
     ) -> None:
         non_empty_runs = [run for run in block.runs if run.stitches]
         if not non_empty_runs:
@@ -541,6 +620,8 @@ class EmbroideryExporter:
         # Track consecutive NEEDLE_AT coordinates after quantization; cleared across
         # JUMP/TRIM/COLOR_CHANGE so the landing needle drop after a move is preserved.
         last_needle_xy: tuple[int, int] | None = None
+        last_needle_mm: tuple[float, float] | None = None
+        prev_needle_mm: tuple[float, float] | None = None
 
         for run_idx, run in enumerate(non_empty_runs):
             if run_idx > 0 and run.trim_before:
@@ -550,6 +631,8 @@ class EmbroideryExporter:
                 if run_first.command != StitchCommand.JUMP:
                     pattern.add_stitch_absolute(pystitch.JUMP, run_first_xy[0], run_first_xy[1])
                 last_needle_xy = None
+                last_needle_mm = None
+                prev_needle_mm = None
 
             for stitch_idx, stitch in enumerate(run.stitches):
                 ix, iy = _mm_to_units(stitch.x_mm, stitch.y_mm, origin_mm)
@@ -559,13 +642,59 @@ class EmbroideryExporter:
                         run_idx == 0 and stitch_idx == 0 and (ix, iy) == first_xy
                     )
                     if not is_duplicate_block_jump:
+                        if (
+                            is_pec_format
+                            and last_needle_xy is not None
+                            and last_needle_mm is not None
+                        ):
+                            jump_dist_mm = (
+                                math.hypot(ix - last_needle_xy[0], iy - last_needle_xy[1])
+                                / UNITS_PER_MM
+                            )
+                            # pystitch.PecWriter encodes every non-initial JUMP with TRIM_CODE
+                            # (0x20). Sew short Band-2 jumps as direct stitches so Brother
+                            # machines do not trim, and add lock stitches around long jumps.
+                            if jump_dist_mm <= PEC_MAX_TRIMLESS_JUMP_MM:
+                                continue
+                            last_needle_xy, last_needle_mm, prev_needle_mm = _emit_pec_lock_points(
+                                pystitch,
+                                pattern,
+                                _build_pec_tie_off_points(last_needle_mm, prev_needle_mm),
+                                origin_mm,
+                                last_needle_xy,
+                                last_needle_mm,
+                                prev_needle_mm,
+                            )
+                            pattern.add_stitch_absolute(pystitch.JUMP, ix, iy)
+                            last_needle_xy = None
+                            last_needle_mm = None
+                            prev_needle_mm = None
+                            tie_in_pts = _build_pec_tie_in_points(run.stitches[stitch_idx + 1 :])
+                            if tie_in_pts:
+                                last_needle_xy, last_needle_mm, prev_needle_mm = (
+                                    _emit_pec_lock_points(
+                                        pystitch,
+                                        pattern,
+                                        tie_in_pts,
+                                        origin_mm,
+                                        last_needle_xy,
+                                        last_needle_mm,
+                                        prev_needle_mm,
+                                    )
+                                )
+                            continue
+
                         pattern.add_stitch_absolute(pystitch.JUMP, ix, iy)
                         last_needle_xy = None
+                        last_needle_mm = None
+                        prev_needle_mm = None
                     continue
 
                 if stitch.command == StitchCommand.TRIM:
                     pattern.add_command(pystitch.TRIM)
                     last_needle_xy = None
+                    last_needle_mm = None
+                    prev_needle_mm = None
                     continue
 
                 if last_needle_xy is not None and (ix, iy) == last_needle_xy:
@@ -573,6 +702,8 @@ class EmbroideryExporter:
 
                 pattern.add_stitch_absolute(pystitch.NEEDLE_AT, ix, iy)
                 last_needle_xy = (ix, iy)
+                prev_needle_mm = last_needle_mm
+                last_needle_mm = (stitch.x_mm, stitch.y_mm)
 
     def _write_pattern(
         self,

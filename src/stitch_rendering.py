@@ -23,6 +23,10 @@ HIGH_ZOOM_DOT_SCALE_THRESHOLD = 10.0
 WCAG_TECHNICAL_MIN_RATIO = 2.2
 REL_LUM_THRESHOLD = 0.179128784747792
 _REL_LUM_THRESHOLD = REL_LUM_THRESHOLD
+TRIM_JUMP_COLOR = QColor(136, 136, 136, 210)
+TRIMLESS_JUMP_COLOR = QColor(230, 126, 34, 225)
+TRIM_JUMP_DASH_PATTERN: tuple[float, float] = (4.0, 3.0)
+TRIMLESS_JUMP_DASH_PATTERN: tuple[float, float] = (2.5, 2.0)
 
 
 class ViewMode(IntEnum):
@@ -113,7 +117,14 @@ def block_endpoints(
 class PrimitiveBucket:
     """Mutable collector of vector primitives for one opacity pass."""
 
-    __slots__ = ("dot_points", "intra_jumps", "segments", "start_points", "trim_points")
+    __slots__ = (
+        "dot_points",
+        "intra_jumps",
+        "intra_trim_jumps",
+        "segments",
+        "start_points",
+        "trim_points",
+    )
 
     def __init__(self) -> None:
         """Initializes an empty vector primitive collector."""
@@ -122,6 +133,7 @@ class PrimitiveBucket:
         self.start_points: list[tuple[float, float]] = []
         self.trim_points: list[tuple[float, float]] = []
         self.intra_jumps: list[tuple[tuple[float, float], tuple[float, float]]] = []
+        self.intra_trim_jumps: list[tuple[tuple[float, float], tuple[float, float]]] = []
 
 
 def extract_block_buckets(
@@ -159,7 +171,10 @@ def extract_block_buckets(
                     (trim_anchor_bucket or target).trim_points.append(trim_anchor_pt)
                     pending_trim_marker = False
                 if last_pt is not None and pt != last_pt:
-                    target.intra_jumps.append((last_pt, pt))
+                    if pending_trim_jump:
+                        target.intra_trim_jumps.append((last_pt, pt))
+                    else:
+                        target.intra_jumps.append((last_pt, pt))
                 last_pt = pt
                 last_bucket = target
                 prev_solid_pt = None
@@ -177,7 +192,7 @@ def extract_block_buckets(
                 pending_trim_marker = False
 
             if pending_trim_jump and last_pt is not None:
-                target.intra_jumps.append((last_pt, pt))
+                target.intra_trim_jumps.append((last_pt, pt))
                 pending_trim_jump = False
 
             if (run_idx == 0 and prev_solid_pt is None) or (
@@ -402,22 +417,28 @@ def draw_dashed_jumps(
     jump_segments: list[tuple[tuple[float, float], tuple[float, float]]],
     scale: float,
     min_stroke_mm: float = 0.0,
+    *,
+    trimless: bool = False,
 ) -> None:
-    """Draw dashed gray travel/jump indicators between disconnected stitch sequences.
+    """Draw dashed travel/jump indicators between disconnected stitch sequences.
 
     Args:
         painter: Active world-coordinate painter.
         jump_segments: List of ``((x1_mm, y1_mm), (x2_mm, y2_mm))`` travel moves.
         scale: Effective device pixels per millimeter.
         min_stroke_mm: Physical pen width floor in millimeters for high-DPI output.
+        trimless: When True, render Band-2 trimless jumps in amber with short
+            dashes; otherwise render trimmed Band-3 / color-change jumps in gray.
     """
     if not jump_segments:
         return
     safe_scale = max(scale, 1e-6)
     # Qt dash patterns scale in multiples of pen_w_mm, so enforcing min_stroke_mm fixes dash gaps too.
     pen_w_mm = max(min_stroke_mm, 1.2 / safe_scale)
-    pen = QPen(QColor(136, 136, 136, 210), pen_w_mm, Qt.PenStyle.CustomDashLine)
-    pen.setDashPattern([4.0, 3.0])
+    color = TRIMLESS_JUMP_COLOR if trimless else TRIM_JUMP_COLOR
+    dash_pattern = list(TRIMLESS_JUMP_DASH_PATTERN if trimless else TRIM_JUMP_DASH_PATTERN)
+    pen = QPen(color, pen_w_mm, Qt.PenStyle.CustomDashLine)
+    pen.setDashPattern(dash_pattern)
     painter.setPen(pen)
     painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.drawLines([QLineF(x1, y1, x2, y2) for (x1, y1), (x2, y2) in jump_segments])
@@ -500,9 +521,11 @@ def draw_color_blocks(
     if not show_jumps:
         return
 
-    jump_segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    trim_jumps: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    trimless_jumps: list[tuple[tuple[float, float], tuple[float, float]]] = []
     for _block, primary in buckets:
-        jump_segments.extend(primary.intra_jumps)
+        trimless_jumps.extend(primary.intra_jumps)
+        trim_jumps.extend(primary.intra_trim_jumps)
 
     prev_blk: ColorBlock | None = None
     prev_end: tuple[float, float] | None = None
@@ -529,18 +552,37 @@ def draw_color_blocks(
                 or dist > 0.35
             )
             if has_jump and curr_start != prev_end:
-                jump_segments.append((prev_end, curr_start))
+                is_trimless = (
+                    prev_blk.color_hex.lower() == curr_blk.color_hex.lower()
+                    and first_run is not None
+                    and not first_run.trim_before
+                    and first_run.stitches[0].command == StitchCommand.JUMP
+                )
+                if is_trimless:
+                    trimless_jumps.append((prev_end, curr_start))
+                else:
+                    trim_jumps.append((prev_end, curr_start))
         prev_blk = curr_blk
         prev_end = curr_end
 
-    if jump_segments:
+    if trim_jumps or trimless_jumps:
         painter.save()
-        draw_dashed_jumps(
-            painter,
-            jump_segments,
-            scale_px_per_mm,
-            min_stroke_mm=min_stroke_mm,
-        )
+        if trim_jumps:
+            draw_dashed_jumps(
+                painter,
+                trim_jumps,
+                scale_px_per_mm,
+                min_stroke_mm=min_stroke_mm,
+                trimless=False,
+            )
+        if trimless_jumps:
+            draw_dashed_jumps(
+                painter,
+                trimless_jumps,
+                scale_px_per_mm,
+                min_stroke_mm=min_stroke_mm,
+                trimless=True,
+            )
         painter.restore()
 
 

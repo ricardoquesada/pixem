@@ -37,56 +37,24 @@ from state_properties import StatePropertyFlags
 from stitch_cache import StitchPlanCache, Tier2CacheKey, Tier2Entry
 
 # Re-export extracted stitch shader symbols and private aliases for Canvas callers and tests.
-from stitch_rendering import (
-    HIGH_ZOOM_DOT_SCALE_THRESHOLD as HIGH_ZOOM_DOT_SCALE_THRESHOLD,
+from stitch_rendering import HIGH_ZOOM_DOT_SCALE_THRESHOLD as HIGH_ZOOM_DOT_SCALE_THRESHOLD
+from stitch_rendering import THREAD_WIDTH_MM as THREAD_WIDTH_MM
+from stitch_rendering import THREE_PASS_MIN_WIDTH_PX as THREE_PASS_MIN_WIDTH_PX
+from stitch_rendering import WCAG_TECHNICAL_MIN_RATIO as WCAG_TECHNICAL_MIN_RATIO
+from stitch_rendering import PrimitiveBucket as _PrimitiveBucket
+from stitch_rendering import ViewMode, contrasting_thread_color, relative_luminance
+from stitch_rendering import block_endpoints as _block_endpoints
+from stitch_rendering import (  # noqa: F401
+    build_realistic_thread_lines as _build_realistic_thread_lines,
 )
-from stitch_rendering import (
-    THREAD_WIDTH_MM as THREAD_WIDTH_MM,
-)
-from stitch_rendering import (
-    THREE_PASS_MIN_WIDTH_PX as THREE_PASS_MIN_WIDTH_PX,
-)
-from stitch_rendering import (
-    WCAG_TECHNICAL_MIN_RATIO as WCAG_TECHNICAL_MIN_RATIO,
-)
-from stitch_rendering import (
-    PrimitiveBucket as _PrimitiveBucket,
-)
-from stitch_rendering import (
-    ViewMode,
-    contrasting_thread_color,
-    relative_luminance,
-)
-from stitch_rendering import (
-    block_endpoints as _block_endpoints,
-)
-from stitch_rendering import (
-    build_realistic_thread_lines as _build_realistic_thread_lines,  # noqa: F401
-)
-from stitch_rendering import (
-    draw_dashed_jumps as _draw_dashed_jumps,
-)
-from stitch_rendering import (
-    draw_primitive_bucket as _draw_primitive_bucket,
-)
-from stitch_rendering import (
-    draw_realistic_segments as _draw_realistic_segments,  # noqa: F401
-)
-from stitch_rendering import (
-    draw_realistic_single_pass as _draw_realistic_single_pass,  # noqa: F401
-)
-from stitch_rendering import (
-    draw_technical_segments as _draw_technical_segments,  # noqa: F401
-)
-from stitch_rendering import (
-    extract_block_buckets as _extract_block_buckets,
-)
-from stitch_rendering import (
-    mix_color as _mix_color,  # noqa: F401
-)
-from stitch_rendering import (
-    wcag_contrast_ratio as wcag_contrast_ratio,
-)
+from stitch_rendering import draw_dashed_jumps as _draw_dashed_jumps
+from stitch_rendering import draw_primitive_bucket as _draw_primitive_bucket
+from stitch_rendering import draw_realistic_segments as _draw_realistic_segments  # noqa: F401
+from stitch_rendering import draw_realistic_single_pass as _draw_realistic_single_pass  # noqa: F401
+from stitch_rendering import draw_technical_segments as _draw_technical_segments  # noqa: F401
+from stitch_rendering import extract_block_buckets as _extract_block_buckets
+from stitch_rendering import mix_color as _mix_color  # noqa: F401
+from stitch_rendering import wcag_contrast_ratio as wcag_contrast_ratio
 
 logger = logging.getLogger(__name__)
 
@@ -918,7 +886,9 @@ class Canvas(QWidget):
         selected_partition_uuid: str | None,
     ) -> tuple[QImage, QImage | None] | None:
         has_any_jumps = any(
-            pri.intra_jumps or (selected_partition_uuid is not None and dim.intra_jumps)
+            pri.intra_jumps
+            or pri.intra_trim_jumps
+            or (selected_partition_uuid is not None and (dim.intra_jumps or dim.intra_trim_jumps))
             for _b, pri, dim in block_buckets
         )
 
@@ -958,7 +928,8 @@ class Canvas(QWidget):
                 stitch_painter, primary, QColor(block.color_hex), bg_color, view_mode, scale
             )
             if jump_painter is not None:
-                _draw_dashed_jumps(jump_painter, primary.intra_jumps, scale)
+                _draw_dashed_jumps(jump_painter, primary.intra_trim_jumps, scale, trimless=False)
+                _draw_dashed_jumps(jump_painter, primary.intra_jumps, scale, trimless=True)
 
         stitch_painter.end()
         if jump_painter is not None:
@@ -1035,12 +1006,15 @@ class Canvas(QWidget):
                 draw_dimmed_stitches,
             )
 
-        has_dimmed_jumps = any(dimmed.intra_jumps for _blk, _pri, dimmed in block_buckets)
+        has_dimmed_jumps = any(
+            dimmed.intra_jumps or dimmed.intra_trim_jumps for _blk, _pri, dimmed in block_buckets
+        )
         if has_dimmed_jumps and jump_painter is not None:
 
             def draw_dimmed_jumps(p: QPainter) -> None:
                 for _block, _pri, dimmed in block_buckets:
-                    _draw_dashed_jumps(p, dimmed.intra_jumps, scale)
+                    _draw_dashed_jumps(p, dimmed.intra_trim_jumps, scale, trimless=False)
+                    _draw_dashed_jumps(p, dimmed.intra_jumps, scale, trimless=True)
 
             self._paint_dimmed_pass(
                 jump_painter,
@@ -1072,7 +1046,12 @@ class Canvas(QWidget):
 
         if selected_partition_uuid is not None:
             has_dimmed = any(
-                d.segments or d.dot_points or d.start_points or d.trim_points or d.intra_jumps
+                d.segments
+                or d.dot_points
+                or d.start_points
+                or d.trim_points
+                or d.intra_jumps
+                or d.intra_trim_jumps
                 for _b, _p, d in sliced_buckets
             )
             if has_dimmed:
@@ -1099,7 +1078,8 @@ class Canvas(QWidget):
                             p, dimmed, QColor(block.color_hex), bg_color, view_mode, scale
                         )
                         if show_jumps:
-                            _draw_dashed_jumps(p, dimmed.intra_jumps, scale)
+                            _draw_dashed_jumps(p, dimmed.intra_trim_jumps, scale, trimless=False)
+                            _draw_dashed_jumps(p, dimmed.intra_jumps, scale, trimless=True)
 
                 self._paint_dimmed_pass(
                     target_painter,
@@ -1117,7 +1097,8 @@ class Canvas(QWidget):
                 target_painter, primary, QColor(block.color_hex), bg_color, view_mode, scale
             )
             if show_jumps:
-                _draw_dashed_jumps(target_painter, primary.intra_jumps, scale)
+                _draw_dashed_jumps(target_painter, primary.intra_trim_jumps, scale, trimless=False)
+                _draw_dashed_jumps(target_painter, primary.intra_jumps, scale, trimless=True)
 
     def _paint_partial_layer_blocks(
         self,
@@ -1440,7 +1421,8 @@ class Canvas(QWidget):
         scale: float,
     ) -> None:
         """Render dashed jump lines between consecutive ColorBlocks with live drag deltas."""
-        jump_segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
+        trim_jump_segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
+        trimless_jump_segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
         for idx in range(1, len(plan.blocks)):
             if (idx - 1) not in drawn_block_indices or idx not in drawn_block_indices:
                 continue
@@ -1475,11 +1457,24 @@ class Canvas(QWidget):
                 or live_dist > 0.35
             )
             if has_jump:
-                jump_segments.append(((p1.x(), p1.y()), (p2.x(), p2.y())))
+                is_trimless = (
+                    prev_blk.color_hex.lower() == curr_blk.color_hex.lower()
+                    and not first_run.trim_before
+                    and first_run.stitches[0].command == StitchCommand.JUMP
+                    and live_dist <= min(prev_blk.jump_threshold_mm, curr_blk.jump_threshold_mm)
+                )
+                seg = ((p1.x(), p1.y()), (p2.x(), p2.y()))
+                if is_trimless:
+                    trimless_jump_segments.append(seg)
+                else:
+                    trim_jump_segments.append(seg)
 
-        if jump_segments:
+        if trim_jump_segments or trimless_jump_segments:
             painter.save()
-            _draw_dashed_jumps(painter, jump_segments, scale)
+            if trim_jump_segments:
+                _draw_dashed_jumps(painter, trim_jump_segments, scale, trimless=False)
+            if trimless_jump_segments:
+                _draw_dashed_jumps(painter, trimless_jump_segments, scale, trimless=True)
             painter.restore()
 
     #

@@ -39,9 +39,10 @@ from embroidery.model import (
 )
 from embroidery.threads import hex_to_rgb
 from embroidery_export_dialog import PES_MAX_COLOR_STOPS, EmbroideryExportOptionsDialog
-from layer import ImageLayer, Layer, LayerProperties, TextLayer
+from layer import EmbroideryParameters, ImageLayer, Layer, LayerProperties, TextLayer
 from main_window import MainWindow
 from mcp_server import McpBridge, McpServerThread
+from partition import Partition
 from res import rc_resources  # noqa: F401
 from shape import Path as ShapePath
 from shape import Point, Rect
@@ -1040,6 +1041,46 @@ class TestStitchPlayerAndMcp(unittest.TestCase):
         unplayed_px = slider_img.pixelColor(200, mid_y)
         self.assertNotEqual(played_px, unplayed_px)
         self.assertGreater(played_px.red(), unplayed_px.red() + 40)
+
+    def test_pm07_min_jump_spinbox_auto_label_and_pixel_mode_jump_telemetry(self) -> None:
+        """Spinbox shows Auto (3.0 mm) at 0.0 and updates Trims/Jumps live in Pixel View."""
+        img = QImage(6, 2, QImage.Format.Format_ARGB32)
+        img.fill(QColor(0, 0, 0, 0))
+        img.setPixelColor(0, 0, QColor("#FF0000"))
+        img.setPixelColor(3, 0, QColor("#FF0000"))
+
+        state = State()
+        state.hoop_size = (5.0, 7.0)
+        layer = Layer(img)
+        layer.properties = LayerProperties(pixel_size=(2.0, 2.0), position=(10.0, 10.0))
+        layer.embroidery_params = EmbroideryParameters(
+            fill_method="cross_stitch",
+            min_jump_stitch_length_mm=0.0,
+        )
+        layer.partitions = {
+            "p1": Partition(name="p1", color="#FF0000", route=[Rect(0, 0), Rect(3, 0)])
+        }
+        state.add_layer(layer)
+
+        win = self._new_window()
+        doc = win._create_document(state)
+        self.assertEqual(doc.view_mode, ViewMode.PIXEL)
+
+        spin = win._min_jump_stitch_length_spinbox
+        self.assertEqual(spin.value(), 0.0)
+        self.assertEqual(spin.specialValueText(), "Auto (3.0 mm)")
+        self.assertEqual(spin.text(), "Auto (3.0 mm)")
+
+        # ~4.24mm gap exceeds default 3.0mm -> Band-3 trim (1 trim, 0 jumps, 16 stitches)
+        self.assertIn("Trims: 1", win._stitch_telemetry_label.text())
+        self.assertIn("Jumps: 0", win._stitch_telemetry_label.text())
+        self.assertEqual(doc.stitch_player.total_stitches, 16)
+
+        # Raising threshold via spinbox in Pixel View immediately updates telemetry & player
+        spin.setValue(10.0)
+        self.assertIn("Trims: 0", win._stitch_telemetry_label.text())
+        self.assertIn("Jumps: 1", win._stitch_telemetry_label.text())
+        self.assertEqual(doc.stitch_player.total_stitches, 12)
 
 
 if __name__ == "__main__":

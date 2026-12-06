@@ -33,7 +33,7 @@ from .model import (
     format_hoop_exceeded_warning,
     format_pes_color_warning,
 )
-from .planner import LocalLayerPlan, StitchPlanner
+from .planner import DEFAULT_MIN_JUMP_MM, LocalLayerPlan, StitchPlanner
 from .report import (
     PAPER_SIZES_MM,
     EmbroideryReportData,
@@ -59,6 +59,7 @@ from .transform import LayerTransform
 
 __all__ = [
     "BROTHER_PEC_THREADS",
+    "DEFAULT_MIN_JUMP_MM",
     "PAPER_SIZES_MM",
     "PES_MAX_COLOR_CHANGES",
     "PES_MAX_COLOR_STOPS",

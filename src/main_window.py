@@ -77,6 +77,7 @@ from canvas import Canvas, ViewMode
 from deselectable_list_widget import DeselectableListWidget
 from document import Document
 from embroidery import (
+    DEFAULT_MIN_JUMP_MM,
     SUPPORTED_FILL_METHODS,
     SUPPORTED_MACHINE_FORMATS,
     EmbroideryExporter,
@@ -849,6 +850,16 @@ class MainWindow(QMainWindow):
         )
 
         self._min_jump_stitch_length_spinbox = QDoubleSpinBox()
+        self._min_jump_stitch_length_spinbox.setSingleStep(0.5)
+        self._min_jump_stitch_length_spinbox.setSpecialValueText(
+            self.tr("Auto ({:.1f} mm)").format(DEFAULT_MIN_JUMP_MM)
+        )
+        self._min_jump_stitch_length_spinbox.setToolTip(
+            self.tr(
+                "Maximum gap (mm) sewn as a trimless jump. Gaps longer than this "
+                "add lock stitches and a thread trim. Set to 0.0 to use the default ({:.1f} mm)."
+            ).format(DEFAULT_MIN_JUMP_MM)
+        )
         self._embroidery_params_layout.addRow(
             self.tr("Min Jump Stitch Length (mm):"), self._min_jump_stitch_length_spinbox
         )
@@ -1011,6 +1022,7 @@ class MainWindow(QMainWindow):
         summary = (
             f"Stitches: {stats.total_stitches:,} · "
             f"Trims: {stats.total_trims} · "
+            f"Jumps: {stats.total_jumps} · "
             f"Colors: {color_stops} · "
             f"{duration_text} · "
             f"{width_mm:.1f}x{height_mm:.1f}mm"

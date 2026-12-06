@@ -32,6 +32,8 @@ from canvas import (
 )
 from embroidery import ColorBlock, Stitch, StitchCommand, StitchPlanner, StitchRun, ThreadMatcher
 from layer import EmbroideryParameters, Layer, LayerProperties
+from partition import Partition
+from shape import Rect
 from state import State
 from stitch_cache import StitchPlanCache
 
@@ -1677,6 +1679,164 @@ class TestStitchRenderingPrimitives(unittest.TestCase):
         )
         self.assertGreater(pt_non_empty, 0)
         self.assertEqual(pt_ghost.pixelColor(0, 0).alpha(), 0)
+
+    def test_sr05_trimless_vs_trimmed_jump_rendering_and_simulator(self) -> None:
+        """SR-05: Band-2 trimless jumps render amber and Band-3/color jumps render gray in Canvas & Simulator."""
+        matcher = ThreadMatcher()
+        band2_block = ColorBlock(
+            color_hex="#ff0000",
+            thread=matcher.match("#ff0000", preserve_color=True),
+            runs=[
+                StitchRun(
+                    stitches=[
+                        Stitch(2.0, 4.0, StitchCommand.STITCH),
+                        Stitch(4.0, 4.0, StitchCommand.STITCH),
+                    ]
+                ),
+                StitchRun(
+                    stitches=[
+                        Stitch(8.0, 4.0, StitchCommand.JUMP),
+                        Stitch(8.0, 4.0, StitchCommand.STITCH),
+                        Stitch(10.0, 4.0, StitchCommand.STITCH),
+                    ],
+                    trim_before=False,
+                ),
+            ],
+        )
+        band3_block = ColorBlock(
+            color_hex="#ff0000",
+            thread=matcher.match("#ff0000", preserve_color=True),
+            runs=[
+                StitchRun(
+                    stitches=[
+                        Stitch(2.0, 8.0, StitchCommand.STITCH),
+                        Stitch(4.0, 8.0, StitchCommand.STITCH),
+                    ]
+                ),
+                StitchRun(
+                    stitches=[
+                        Stitch(8.0, 8.0, StitchCommand.STITCH),
+                        Stitch(10.0, 8.0, StitchCommand.STITCH),
+                    ],
+                    trim_before=True,
+                ),
+            ],
+        )
+        primary2, _dim2, _c2, _l2 = stitch_rendering.extract_block_buckets(band2_block)
+        self.assertEqual(primary2.intra_jumps, [((4.0, 4.0), (8.0, 4.0))])
+        self.assertEqual(primary2.intra_trim_jumps, [])
+
+        primary3, _dim3, _c3, _l3 = stitch_rendering.extract_block_buckets(band3_block)
+        self.assertEqual(primary3.intra_jumps, [])
+        self.assertEqual(primary3.intra_trim_jumps, [((4.0, 8.0), (8.0, 8.0))])
+
+        # End-to-end Canvas check (Tier-2 full render + Simulator partial stitch_limit)
+        img = QImage(10, 10, QImage.Format.Format_ARGB32)
+        img.fill(0)
+        state = State()
+        state.hoop_size = (4.0, 4.0)
+        layer = Layer(img)
+        layer.properties = LayerProperties(position=(0.0, 0.0), pixel_size=(2.0, 2.0))
+        layer.embroidery_params = EmbroideryParameters(
+            fill_method="cross_stitch",
+            min_jump_stitch_length_mm=8.0,
+        )
+        # p1: Rect(0,0) -> Rect(3,0) has ~4.24mm Band-2 gap (<= 8.0mm)
+        # p2: Rect(3,3) is a different color (#0000ff), so cross-block trimmed jump from p1
+        layer.partitions = {
+            "p1": Partition(name="p1", color="#ff0000", route=[Rect(0, 0), Rect(3, 0)]),
+            "p2": Partition(name="p2", color="#0000ff", route=[Rect(3, 3)]),
+        }
+        state.add_layer(layer)
+
+        bg = QColor("#ffffff")
+        state.properties.canvas_background_color = bg
+        cache = StitchPlanCache(state)
+        plan = cache.ensure_up_to_date(state)
+        stats = plan.compute_stats()
+        self.assertEqual(stats.total_jumps, 1)
+        self.assertEqual(stats.total_trims, 0)
+
+        with patch("canvas.get_global_preferences", return_value=_FakePreferences()):
+            canvas = Canvas(state, stitch_cache=cache)
+            scale = 10.0
+
+            def render_canvas(mode: ViewMode, show_jumps: bool, stitch_limit: int | None) -> QImage:
+                canvas.view_mode = mode
+                canvas.show_jump_stitches = show_jumps
+                canvas.stitch_limit = stitch_limit
+                out = QImage(160, 160, QImage.Format.Format_ARGB32)
+                out.fill(bg)
+                p = QPainter(out)
+                p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                p.scale(scale, scale)
+                canvas._paint_stitch_view_layers(
+                    painter=p,
+                    view_mode=mode,
+                    bg_color=bg,
+                    scale=scale,
+                    selected_layer=None,
+                    sel_offset=None,
+                    sel_pixel_size=None,
+                    sel_rotation=None,
+                    show_selected_partition=False,
+                    show_handles=False,
+                    stitch_limit=canvas.stitch_limit,
+                    show_reticle=False,
+                    allow_async=False,
+                )
+                p.end()
+                return out
+
+            def has_amber_pixel(im: QImage, roi: tuple[int, int, int, int]) -> bool:
+                x0, y0, x1, y1 = roi
+                for yy in range(y0, y1):
+                    for xx in range(x0, x1):
+                        c = im.pixelColor(xx, yy)
+                        if c != bg and c.red() > c.blue() + 40 and c.green() > 50:
+                            return True
+                return False
+
+            def has_gray_pixel(im: QImage, roi: tuple[int, int, int, int]) -> bool:
+                x0, y0, x1, y1 = roi
+                for yy in range(y0, y1):
+                    for xx in range(x0, x1):
+                        c = im.pixelColor(xx, yy)
+                        if (
+                            c != bg
+                            and abs(c.red() - c.green()) <= 3
+                            and abs(c.green() - c.blue()) <= 3
+                        ):
+                            return True
+                return False
+
+            # Band-2 jump lies between Rect(0,0) [0..2, 0..2] and Rect(3,0) [6..8, 0..2] -> x in [25..55], y in [0..20]
+            band2_roi = (25, 0, 55, 22)
+            # Cross-block color jump lies between Rect(3,0) [6..8, 0..2] and Rect(3,3) [6..8, 6..8] -> x in [58..82], y in [25..55]
+            cross_roi = (58, 25, 82, 55)
+
+            b0_count = plan.blocks[0].needle_stitch_count
+            for mode in (ViewMode.REALISTIC_STITCH, ViewMode.TECHNICAL_STITCH):
+                with self.subTest(mode=mode):
+                    # Full Tier-2 render with jumps ON
+                    im_full = render_canvas(mode, show_jumps=True, stitch_limit=None)
+                    self.assertTrue(has_amber_pixel(im_full, band2_roi))
+                    self.assertTrue(has_gray_pixel(im_full, cross_roi))
+
+                    # Simulator partial render just after Band-2 starts, before color 2 starts
+                    im_mid = render_canvas(mode, show_jumps=True, stitch_limit=7)
+                    self.assertTrue(has_amber_pixel(im_mid, band2_roi))
+                    self.assertEqual(_count_non_bg_pixels(im_mid, bg, cross_roi), 0)
+
+                    # Simulator partial render once color 2 has started
+                    im_sim_cross = render_canvas(mode, show_jumps=True, stitch_limit=b0_count + 1)
+                    self.assertTrue(has_amber_pixel(im_sim_cross, band2_roi))
+                    self.assertTrue(has_gray_pixel(im_sim_cross, cross_roi))
+
+                    # Both hidden when show_jump_stitches=False
+                    im_hidden = render_canvas(mode, show_jumps=False, stitch_limit=b0_count + 1)
+                    self.assertEqual(_count_non_bg_pixels(im_hidden, bg, band2_roi), 0)
+                    self.assertEqual(_count_non_bg_pixels(im_hidden, bg, cross_roi), 0)
 
 
 if __name__ == "__main__":

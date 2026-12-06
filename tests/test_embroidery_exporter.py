@@ -662,6 +662,101 @@ class TestEmbroideryExporter(unittest.TestCase):
         self.assertEqual(len(resolved_long), 1)
         self.assertTrue(resolved_long[0].runs[1].trim_before)
 
+    def test_pec_band2_short_and_long_jump_safety_and_outrun(self) -> None:
+        """PES/PEC sews <=12.7mm Band-2 jumps trimless, locks >12.7mm Band-2 jumps, and fixes outrun."""
+        # 1. Short Band-2 jump (~4.24mm <= 12.7mm) with threshold=10.0mm
+        img_short = QImage(6, 2, QImage.Format.Format_ARGB32)
+        img_short.fill(0)
+        layer_short = ImageLayer(img_short)
+        layer_short.properties = LayerProperties(pixel_size=(2.0, 2.0))
+        layer_short.embroidery_params = EmbroideryParameters(
+            fill_method="cross_stitch",
+            min_jump_stitch_length_mm=10.0,
+        )
+        layer_short.partitions = {
+            "p1": Partition(name="p1", color="#FF0000", route=[Rect(0, 0), Rect(3, 0)])
+        }
+        plan_short = self.planner.plan_project([layer_short], hoop_size_inches=(5.0, 7.0))
+        self.assertEqual(plan_short.compute_stats().total_jumps, 1)
+        self.assertEqual(plan_short.compute_stats().total_trims, 0)
+
+        # 2. Same ~4.24mm gap in Band-3 (threshold=2.0mm)
+        layer_band3 = ImageLayer(img_short)
+        layer_band3.properties = LayerProperties(pixel_size=(2.0, 2.0))
+        layer_band3.embroidery_params = EmbroideryParameters(
+            fill_method="cross_stitch",
+            min_jump_stitch_length_mm=2.0,
+        )
+        layer_band3.partitions = {
+            "p1": Partition(name="p1", color="#FF0000", route=[Rect(0, 0), Rect(3, 0)])
+        }
+        plan_band3 = self.planner.plan_project([layer_band3], hoop_size_inches=(5.0, 7.0))
+        self.assertEqual(plan_band3.compute_stats().total_jumps, 0)
+        self.assertEqual(plan_band3.compute_stats().total_trims, 1)
+
+        # 3. Long Band-2 jump (~20.2mm > 12.7mm) with threshold=30.0mm
+        img_long = QImage(12, 2, QImage.Format.Format_ARGB32)
+        img_long.fill(0)
+        layer_long = ImageLayer(img_long)
+        layer_long.properties = LayerProperties(pixel_size=(2.0, 2.0))
+        layer_long.embroidery_params = EmbroideryParameters(
+            fill_method="cross_stitch",
+            min_jump_stitch_length_mm=30.0,
+        )
+        layer_long.partitions = {
+            "p1": Partition(name="p1", color="#FF0000", route=[Rect(0, 0), Rect(11, 0)])
+        }
+        plan_long = self.planner.plan_project([layer_long], hoop_size_inches=(5.0, 7.0))
+        self.assertEqual(plan_long.compute_stats().total_jumps, 1)
+        self.assertEqual(plan_long.compute_stats().total_trims, 0)
+        self.assertEqual(plan_long.compute_stats().total_stitches, 12)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # Short Band-2: PES omits internal TRIM (0 trims, 1 initial JUMP); DST keeps JUMP without TRIM
+            pes_short = Path(tmpdir) / "short_band2.pes"
+            dst_short = Path(tmpdir) / "short_band2.dst"
+            self.exporter.export(plan_short, pes_short)
+            self.exporter.export(plan_short, dst_short)
+            cmds_pes_short = _commands(pystitch.read(str(pes_short)))
+            cmds_dst_short = _commands(pystitch.read(str(dst_short)))
+            self.assertEqual(cmds_pes_short.count(pystitch.TRIM), 0)
+            self.assertEqual(cmds_pes_short.count(pystitch.JUMP), 1)
+            self.assertEqual(cmds_pes_short.count(pystitch.STITCH), 12)
+            self.assertEqual(cmds_dst_short.count(pystitch.JUMP), 2)
+            self.assertEqual(cmds_dst_short.count(pystitch.TRIM), 1)
+
+            # Band-3: PES keeps lock stitches (16) and emits TRIM + JUMP
+            pes_band3 = Path(tmpdir) / "band3.pes"
+            self.exporter.export(plan_band3, pes_band3)
+            cmds_pes_band3 = _commands(pystitch.read(str(pes_band3)))
+            self.assertEqual(cmds_pes_band3.count(pystitch.STITCH), 16)
+            self.assertEqual(cmds_pes_band3.count(pystitch.TRIM), 1)
+            self.assertEqual(cmds_pes_band3.count(pystitch.JUMP), 2)
+
+            # Long Band-2 (>12.7mm): PES adds 4 safety lock stitches (12 -> 16) around TRIM+JUMP;
+            # DST stays trimless with 12 stitches
+            pes_long = Path(tmpdir) / "long_band2.pes"
+            dst_long = Path(tmpdir) / "long_band2.dst"
+            self.exporter.export(plan_long, pes_long)
+            self.exporter.export(plan_long, dst_long)
+            cmds_pes_long = _commands(pystitch.read(str(pes_long)))
+            cmds_dst_long = _commands(pystitch.read(str(dst_long)))
+            self.assertEqual(cmds_pes_long.count(pystitch.STITCH), 16)
+            self.assertEqual(cmds_pes_long.count(pystitch.TRIM), 1)
+            self.assertEqual(cmds_pes_long.count(pystitch.JUMP), 2)
+            self.assertEqual(cmds_dst_long.count(pystitch.STITCH), 12)
+
+            # 4. Real outrun.pixemproj: 16 color stops (15 color changes), 1221 tiny Band-2 jumps ->
+            # PES eliminates all 1221 Band-2 trims (leaving only 15 color changes + 9 splits for
+            # >204.7 mm color-change jumps = 24 TRIMs, down from 1245).
+            outrun_state = State.load_from_filename(os.path.join(_EXAMPLES_DIR, "outrun.pixemproj"))
+            outrun_plan = self.planner.plan_project(outrun_state.layers, outrun_state.hoop_size)
+            outrun_pes = Path(tmpdir) / "outrun.pes"
+            self.exporter.export(outrun_plan, outrun_pes, design_name="outrun")
+            cmds_outrun = _commands(pystitch.read(str(outrun_pes)))
+            self.assertEqual(cmds_outrun.count(pystitch.TRIM), 24)
+            self.assertEqual(cmds_outrun.count(pystitch.JUMP), 25)
+
 
 if __name__ == "__main__":
     unittest.main()
