@@ -3,8 +3,6 @@
 
 """Image-to-partition parser that groups pixels by color and routes stitches."""
 
-"""Image-to-partition parser that groups pixels by color and routes stitches."""
-
 import logging
 import uuid
 from collections.abc import Mapping

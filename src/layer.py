@@ -13,7 +13,7 @@ from enum import IntEnum, auto
 from types import MappingProxyType
 from typing import Any, Self, overload, override
 
-from PySide6.QtCore import QPointF, QRectF, QSizeF
+from PySide6.QtCore import QPointF, QRectF, QSizeF, Qt
 from PySide6.QtGui import QColor, QImage, QTransform
 
 import image_utils
@@ -480,7 +480,12 @@ class Layer:
         Returns:
             Tuple ``(flipped_image, flipped_partitions)``.
         """
-        flipped_image = self._image.mirrored(horizontal, vertical)
+        orient = Qt.Orientation(0)
+        if horizontal:
+            orient |= Qt.Orientation.Horizontal
+        if vertical:
+            orient |= Qt.Orientation.Vertical
+        flipped_image = self._image.flipped(orient)
         width = self._image.width()
         height = self._image.height()
 
