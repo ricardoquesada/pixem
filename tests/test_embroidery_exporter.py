@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QApplication
 
 import preferences
 import res.rc_resources  # noqa: F401
+import state as state_mod
 from embroidery import (
     SUPPORTED_MACHINE_FORMATS,
     ColorBlock,
@@ -107,13 +108,14 @@ class TestEmbroideryExporter(unittest.TestCase):
         tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(tmpdir.cleanup)
         ini_path = os.path.join(tmpdir.name, "pixem_exporter_prefs.ini")
-        with patch(
-            "preferences.QSettings",
+        with patch.object(
+            preferences,
+            "QSettings",
             side_effect=lambda *args, **kwargs: QSettings(ini_path, QSettings.Format.IniFormat),
         ):
             prefs = preferences.Preferences()
-        for target in ("preferences.get_global_preferences", "state.get_global_preferences"):
-            p = patch(target, return_value=prefs)
+        for module in (preferences, state_mod):
+            p = patch.object(module, "get_global_preferences", return_value=prefs, autospec=True)
             p.start()
             self.addCleanup(p.stop)
 
@@ -404,7 +406,7 @@ class TestEmbroideryExporter(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             # (a) Empty stitch plan -> EmptyStitchPlanError and zero output file created
             empty_out = os.path.join(tmpdir, "empty.pes")
-            with self.assertRaises(EmptyStitchPlanError):
+            with self.assertRaisesRegex(EmptyStitchPlanError, "zero stitch"):
                 self.exporter.export(empty_plan, empty_out)
             self.assertFalse(os.path.exists(empty_out))
 
@@ -438,7 +440,7 @@ class TestEmbroideryExporter(unittest.TestCase):
             self.assertEqual(many_plan.compute_stats().color_changes, 256)
             for ext in ("pes", "pec"):
                 bad_path = os.path.join(tmpdir, f"many.{ext}")
-                with self.assertRaises(TooManyColorChangesError) as ctx:
+                with self.assertRaisesRegex(TooManyColorChangesError, "color changes") as ctx:
                     self.exporter.export(many_plan, bad_path)
                 self.assertIsInstance(ctx.exception, EmbroideryExportError)
                 self.assertFalse(os.path.exists(bad_path))
@@ -449,11 +451,14 @@ class TestEmbroideryExporter(unittest.TestCase):
                 blocks=[many_blocks[0]],
             )
             for bad_name in ("bad.svg", "bad.xyz", "no_extension", "bad\x00.pes"):
-                with self.assertRaises(EmbroideryExportError):
+                with self.assertRaisesRegex(
+                    EmbroideryExportError,
+                    r"Unsupported embroidery format|non-empty valid file path",
+                ):
                     self.exporter.export(valid_plan, os.path.join(tmpdir, bad_name))
             self.assertFalse(os.path.exists(os.path.join(tmpdir, "bad.svg")))
 
-            with self.assertRaises(EmbroideryExportError):
+            with self.assertRaisesRegex(EmbroideryExportError, "Invalid origin_mode"):
                 self.exporter.export(
                     valid_plan,
                     os.path.join(tmpdir, "ok.pes"),
@@ -462,7 +467,7 @@ class TestEmbroideryExporter(unittest.TestCase):
 
             # (d) Non-existent / unwritable directory
             missing_dir_out = os.path.join(tmpdir, "does_not_exist", "nested", "out.pes")
-            with self.assertRaises(EmbroideryExportError):
+            with self.assertRaisesRegex(EmbroideryExportError, "Parent directory does not exist"):
                 self.exporter.export(valid_plan, missing_dir_out)
 
     def test_ex07_pes_v6_preserves_custom_rgb_and_post_snap_coalescing(self) -> None:
@@ -556,7 +561,7 @@ class TestEmbroideryExporter(unittest.TestCase):
             except (OSError, NotImplementedError):
                 symlink_path = None
             if symlink_path is not None:
-                with self.assertRaises(EmbroideryExportError):
+                with self.assertRaisesRegex(EmbroideryExportError, "symbolic link"):
                     self.exporter.export(plan, symlink_path)
                 self.assertEqual(target_path.read_bytes(), b"keep-me")
 
@@ -565,8 +570,8 @@ class TestEmbroideryExporter(unittest.TestCase):
                 raise ValueError("simulated write failure")
 
             with (
-                patch("pystitch.write", side_effect=_failing_write),
-                self.assertRaises(EmbroideryExportError),
+                patch.object(pystitch, "write", side_effect=_failing_write, autospec=True),
+                self.assertRaisesRegex(EmbroideryExportError, "Failed to export embroidery file"),
             ):
                 self.exporter.export(plan, target_path)
             self.assertEqual(target_path.read_bytes(), b"keep-me")

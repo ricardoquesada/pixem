@@ -16,9 +16,11 @@ from unittest.mock import patch
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
 from PySide6.QtCore import QEvent, QObject, QPointF, Qt, QThreadPool, Signal
-from PySide6.QtGui import QColor, QImage, QKeyEvent, QMouseEvent
+from PySide6.QtGui import QColor, QImage, QKeyEvent, QMouseEvent, QPainter
 from PySide6.QtWidgets import QApplication, QScrollArea
 
+import canvas as canvas_mod
+import state as state_mod
 from canvas import (
     Canvas,
     ViewMode,
@@ -192,11 +194,11 @@ class TestStitchPreview(unittest.TestCase):
 
     def setUp(self) -> None:
         self._fake_prefs = _FakePreferences()
-        self._patch_state_prefs = patch(
-            "state.get_global_preferences", return_value=self._fake_prefs
+        self._patch_state_prefs = patch.object(
+            state_mod, "get_global_preferences", return_value=self._fake_prefs, autospec=True
         )
-        self._patch_canvas_prefs = patch(
-            "canvas.get_global_preferences", return_value=self._fake_prefs
+        self._patch_canvas_prefs = patch.object(
+            canvas_mod, "get_global_preferences", return_value=self._fake_prefs, autospec=True
         )
         self._patch_state_prefs.start()
         self._patch_canvas_prefs.start()
@@ -474,13 +476,14 @@ class TestStitchPreview(unittest.TestCase):
         self.assertGreater(count_half, 0)
         self.assertLess(count_half, count_full)
         # Reticle renders around exact half-th STITCH coordinate
-        needle_coords = [
-            (s.x_mm, s.y_mm)
-            for blk in plan.blocks
-            for run in blk.runs
-            for s in run.stitches
-            if s.command == StitchCommand.STITCH
-        ]
+        needle_coords: list[tuple[float, float]] = []
+        for blk in plan.blocks:
+            for run in blk.runs:
+                needle_coords.extend(
+                    (stitch.x_mm, stitch.y_mm)
+                    for stitch in run.stitches
+                    if stitch.command == StitchCommand.STITCH
+                )
         rx_mm, ry_mm = needle_coords[half - 1]
         scale = state.zoom_factor * 5.0
         rx_px = round(rx_mm * scale)
@@ -687,7 +690,7 @@ class TestStitchPreview(unittest.TestCase):
             comm_stats = _non_bg_bbox_and_centroid(img_scaling_committed, bg, l1_roi)
             self.assertIsNotNone(prev_stats)
             self.assertIsNotNone(comm_stats)
-            for p_val, c_val in zip(prev_stats, comm_stats):
+            for p_val, c_val in zip(prev_stats, comm_stats, strict=True):
                 self.assertLessEqual(abs(p_val - c_val), 3.5)
 
             # 4) Edit L1.embroidery_params -> re-digitizes ONLY L1, NEVER L2!
@@ -853,8 +856,6 @@ class TestStitchPreview(unittest.TestCase):
 
     def test_realistic_shader_diagonal_normal_and_tinted_shadow_highlight(self) -> None:
         """Realistic Pass 3 shifts along perp normal on 45 deg and Pass 1/3 mix thread tint."""
-        from PySide6.QtGui import QPainter
-
         scale = 50.0  # w_mm = 0.38 -> w_px = 19.0 px; clears 0.5 px AA between body and highlight
         thread = QColor("#2050c0")
         expected_shadow = QColor(16, 40, 96)  # 50% mixed toward #000000
@@ -1366,7 +1367,7 @@ class TestStitchPreview(unittest.TestCase):
 
         # Exceeding MAX_TIER2_TILE_DIM skips Tier-2 tile allocation and falls back to live painting.
         canvas.stitch_cache.invalidate_tier2()
-        with patch("canvas.MAX_TIER2_TILE_DIM", 16):
+        with patch.object(canvas_mod, "MAX_TIER2_TILE_DIM", 16):
             fallback_img = canvas.render_stitch_preview_qimage(
                 ViewMode.REALISTIC_STITCH, show_hoop=False
             )

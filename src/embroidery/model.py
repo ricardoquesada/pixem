@@ -9,9 +9,10 @@ and export.
 """
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum, auto
-from typing import Any
+from typing import Protocol, Self
 
 _HOOP_BOUNDARY_EPSILON_MM = 1e-6
 
@@ -21,6 +22,20 @@ _HOOP_BOUNDARY_EPSILON_MM = 1e-6
 PES_MAX_COLOR_STOPS: int = 127
 PES_MAX_COLOR_CHANGES: int = 255
 PES_MAX_ENCODER_COLOR_STOPS: int = PES_MAX_COLOR_CHANGES + 1
+
+
+class FillParamsLike(Protocol):
+    """Structural interface satisfied by ``FillParams`` and ``EmbroideryParameters``."""
+
+    pull_compensation_mm: float
+    max_stitch_length_mm: float
+    fill_method: str
+    odd_pixel_angle_degrees: int
+    even_pixel_angle_degrees: int
+    min_jump_stitch_length_mm: float
+    fill_underlay: bool
+    row_spacing_mm: float
+    cross_stitch_passes: int
 
 
 class StitchCommand(IntEnum):
@@ -33,7 +48,13 @@ class StitchCommand(IntEnum):
 
 @dataclass(frozen=True, slots=True)
 class Stitch:
-    """Single needle coordinate in millimeters (hoop-world or layer-local, Y-down)."""
+    """Single needle coordinate in millimeters (hoop-world or layer-local, Y-down).
+
+    Attributes:
+        x_mm: Horizontal stitch coordinate in millimeters.
+        y_mm: Vertical stitch coordinate in millimeters.
+        command: Machine action executed at this coordinate.
+    """
 
     x_mm: float
     y_mm: float
@@ -42,7 +63,16 @@ class Stitch:
 
 @dataclass(frozen=True, slots=True)
 class ThreadSpec:
-    """Thread metadata linking Pixem partition hex colors to chart entries."""
+    """Thread metadata linking Pixem partition hex colors to chart entries.
+
+    Attributes:
+        hex_color: Normalized ``#rrggbb`` hex color string.
+        rgb: 8-bit ``(red, green, blue)`` color channels.
+        name: Human-readable thread color name.
+        catalog_number: Optional manufacturer thread catalog code, or None.
+        brand: Optional thread manufacturer name, or None.
+        chart: Optional thread chart identifier (e.g., ``"PEC"``), or None.
+    """
 
     hex_color: str
     rgb: tuple[int, int, int]
@@ -54,7 +84,14 @@ class ThreadSpec:
 
 @dataclass(frozen=True, slots=True)
 class PixelRect:
-    """Pure-Python axis-aligned pixel rectangle in layer-local millimeters."""
+    """Pure-Python axis-aligned pixel rectangle in layer-local millimeters.
+
+    Attributes:
+        x: Integer pixel-grid column index.
+        y: Integer pixel-grid row index.
+        width_mm: Physical pixel width in millimeters.
+        height_mm: Physical pixel height in millimeters.
+    """
 
     x: int
     y: int
@@ -63,32 +100,51 @@ class PixelRect:
 
     @property
     def x0(self) -> float:
+        """Left X edge in layer-local millimeters."""
         return self.x * self.width_mm
 
     @property
     def y0(self) -> float:
+        """Top Y edge in layer-local millimeters."""
         return self.y * self.height_mm
 
     @property
     def x1(self) -> float:
+        """Right X edge in layer-local millimeters."""
         return (self.x + 1) * self.width_mm
 
     @property
     def y1(self) -> float:
+        """Bottom Y edge in layer-local millimeters."""
         return (self.y + 1) * self.height_mm
 
     @property
     def bounds(self) -> tuple[float, float, float, float]:
+        """Axis-aligned bounds ``(x0, y0, x1, y1)`` in millimeters."""
         return (self.x0, self.y0, self.x1, self.y1)
 
     @property
     def center(self) -> tuple[float, float]:
+        """Center point ``(cx, cy)`` in layer-local millimeters."""
         return ((self.x + 0.5) * self.width_mm, (self.y + 0.5) * self.height_mm)
 
 
 @dataclass(frozen=True, slots=True)
 class FillParams:
-    """Pure-Python embroidery digitization parameters (duck-types EmbroideryParameters)."""
+    """Pure-Python embroidery digitization parameters (duck-types EmbroideryParameters).
+
+    Attributes:
+        pull_compensation_mm: Half-width expansion per pixel edge in mm.
+        max_stitch_length_mm: Maximum stitch step length in mm.
+        fill_method: Fill algorithm identifier.
+        odd_pixel_angle_degrees: Scanline angle for odd checkerboard pixels.
+        even_pixel_angle_degrees: Scanline angle for even checkerboard pixels.
+        min_jump_stitch_length_mm: Jump length threshold below which trims are
+            skipped, or ``0.0`` to use the planner default.
+        fill_underlay: Whether perpendicular underlay runs under scanline fills.
+        row_spacing_mm: Row or ring spacing in mm.
+        cross_stitch_passes: Diagonal pass count in ``cross_stitch`` mode.
+    """
 
     pull_compensation_mm: float = 0.0
     max_stitch_length_mm: float = 1000.0
@@ -101,8 +157,8 @@ class FillParams:
     cross_stitch_passes: int = 1
 
     @classmethod
-    def from_obj(cls, params: Any) -> "FillParams":
-        """Normalize a ``FillParams`` or duck-typed ``EmbroideryParameters`` object.
+    def from_obj(cls, params: FillParamsLike | object | None) -> Self:
+        """Normalizes a ``FillParams`` or duck-typed ``EmbroideryParameters`` object.
 
         Duck-typing decouples the pure-Python ``embroidery`` package from Qt-heavy
         ``layer.py`` objects and worker-thread snapshot structures.
@@ -130,7 +186,14 @@ class FillParams:
 
 @dataclass(slots=True)
 class StitchRun:
-    """Contiguous thread path within one partition sewn without a thread cut."""
+    """Contiguous thread path within one partition sewn without a thread cut.
+
+    Attributes:
+        stitches: Ordered stitches in this run.
+        trim_before: Whether the machine executes a trim before starting this run.
+        is_underlay: Whether this run is structural underlay stitches.
+        partition_uuid: Owning partition UUID, or None if unassigned.
+    """
 
     stitches: list[Stitch]
     trim_before: bool = False
@@ -140,7 +203,15 @@ class StitchRun:
 
 @dataclass(slots=True)
 class LocalStitchRun:
-    """Layer-local stitch path cached in Tier 1 prior to LayerTransform projection."""
+    """Layer-local stitch path cached in Tier 1 prior to LayerTransform projection.
+
+    Attributes:
+        stitches: Ordered layer-local stitches in millimeters.
+        is_underlay: Whether this run is structural underlay stitches.
+        partition_uuid: Owning partition UUID, or None if unassigned.
+        color_hex: Partition hex color string, or None if unset.
+        rect_size_mm: Pixel cell size ``(width_mm, height_mm)``, or None.
+    """
 
     stitches: list[Stitch]
     is_underlay: bool = False
@@ -151,7 +222,16 @@ class LocalStitchRun:
 
 @dataclass(slots=True)
 class ColorBlock:
-    """Consecutive StitchRuns within one layer sharing a physical thread color."""
+    """Consecutive StitchRuns within one layer sharing a physical thread color.
+
+    Attributes:
+        color_hex: Hex color string for this thread block.
+        thread: Resolved ``ThreadSpec`` metadata.
+        runs: Ordered ``StitchRun`` items in this color stop.
+        layer_uuid: Owning layer UUID, or None if merged across layers.
+        partition_uuids: Ordered tuple of contributing partition UUIDs.
+        jump_threshold_mm: Band 2 / Band 3 trim threshold in millimeters.
+    """
 
     color_hex: str
     thread: ThreadSpec
@@ -162,13 +242,13 @@ class ColorBlock:
 
     @property
     def needle_stitch_count(self) -> int:
-        """Count needle penetrations (StitchCommand.STITCH) in this block."""
-        return sum(
-            1
-            for run in self.runs
-            for stitch in run.stitches
-            if stitch.command == StitchCommand.STITCH
-        )
+        """Total needle penetrations (``StitchCommand.STITCH``) in this block."""
+        count = 0
+        for run in self.runs:
+            for stitch in run.stitches:
+                if stitch.command == StitchCommand.STITCH:
+                    count += 1
+        return count
 
 
 class EmbroideryExportError(RuntimeError):
@@ -176,16 +256,28 @@ class EmbroideryExportError(RuntimeError):
 
 
 class EmptyStitchPlanError(EmbroideryExportError):
-    """Raised before invoking pystitch when a plan contains zero stitches."""
+    """Stitch plan contains zero needle stitches."""
 
 
 class TooManyColorChangesError(EmbroideryExportError):
-    """Raised when coalesced color stops exceed target machine format capacity."""
+    """Coalesced color stops exceed the target machine format capacity."""
 
 
 @dataclass(frozen=True, slots=True)
 class StitchStats:
-    """Summary metrics surfaced in MainWindow status bar and StitchPlayerWidget."""
+    """Summary metrics surfaced in MainWindow status bar and StitchPlayerWidget.
+
+    Attributes:
+        total_stitches: Total needle penetrations.
+        total_trims: Total thread trim commands.
+        total_jumps: Total jump movements.
+        color_changes: Number of thread color transitions.
+        total_thread_length_mm: Total sewn thread path length in millimeters.
+        estimated_duration_sec: Estimated machine run time in seconds.
+        bounds_mm: Design bounding box ``(min_x, min_y, max_x, max_y)`` in mm,
+            or None when ``total_stitches == 0``.
+        exceeds_hoop: Whether design bounds fall outside ``[0, hoop_w] x [0, hoop_h]``.
+    """
 
     total_stitches: int
     total_trims: int
@@ -197,21 +289,36 @@ class StitchStats:
     exceeds_hoop: bool
 
 
+type _StatsCacheKey = tuple[
+    tuple[float, float],
+    int,
+    int,
+    tuple[tuple[int, int, str], ...],
+]
+
+
 @dataclass(slots=True)
 class StitchPlan:
-    """Complete multi-layer, multi-color digitized plan ready for preview or export."""
+    """Complete multi-layer, multi-color digitized plan ready for preview or export.
+
+    Attributes:
+        hoop_size_mm: Hoop dimensions ``(width_mm, height_mm)``.
+        blocks: Ordered per-layer ``ColorBlock`` sequence.
+        warnings: Non-fatal planning and capacity warnings.
+        default_spm: Baseline machine stitching speed in stitches per minute.
+    """
 
     hoop_size_mm: tuple[float, float]
     blocks: list[ColorBlock] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     default_spm: int = 400
     _cached_stats: StitchStats | None = field(default=None, init=False, repr=False, compare=False)
-    _cached_stats_key: tuple[Any, ...] | None = field(
+    _cached_stats_key: _StatsCacheKey | None = field(
         default=None, init=False, repr=False, compare=False
     )
 
     def coalesced_export_blocks(self) -> list[ColorBlock]:
-        """Concatenate adjacent equal-color blocks without mutating ``self.blocks``.
+        """Concatenates adjacent equal-color blocks without mutating ``self.blocks``.
 
         Per-layer ``ColorBlock`` boundaries stay intact on ``self.blocks`` so
         ``Canvas`` can apply live drag deltas and Tier-2 caching per layer.
@@ -252,30 +359,22 @@ class StitchPlan:
             )
         return coalesced
 
-    def compute_stats(self) -> StitchStats:
-        """Compute aggregate stitch, trim, jump, thread-length, and bounds metrics.
-
-        Operates on ``coalesced_export_blocks()`` so status telemetry matches
-        actual machine output 1:1.
-
-        Returns:
-            Immutable ``StitchStats`` summary for the plan.
-        """
-        cache_key = (
+    def _stats_cache_key(self) -> _StatsCacheKey:
+        return (
             self.hoop_size_mm,
             self.default_spm,
             len(self.blocks),
-            tuple((id(b), len(b.runs), b.color_hex) for b in self.blocks),
+            tuple((id(block), len(block.runs), block.color_hex) for block in self.blocks),
         )
-        if self._cached_stats is not None and self._cached_stats_key == cache_key:
-            return self._cached_stats
 
-        coalesced = self.coalesced_export_blocks()
+    def _accumulate_block_stats(
+        self, coalesced: Sequence[ColorBlock]
+    ) -> tuple[int, int, int, float, tuple[float, float, float, float] | None]:
+        """Accumulates stitch/trim/jump counts, thread length, and bounds."""
         total_stitches = 0
         total_trims = 0
         total_jumps = 0
         total_thread_length_mm = 0.0
-
         min_x = math.inf
         min_y = math.inf
         max_x = -math.inf
@@ -314,8 +413,29 @@ class StitchPlan:
                         total_trims += 1
                     prev_pos = None
 
+        bounds_mm = (min_x, min_y, max_x, max_y) if total_stitches > 0 else None
+        return total_stitches, total_trims, total_jumps, total_thread_length_mm, bounds_mm
+
+    def compute_stats(self) -> StitchStats:
+        """Computes aggregate stitch, trim, jump, thread-length, and bounds metrics.
+
+        Operates on ``coalesced_export_blocks()`` so status telemetry matches
+        actual machine output 1:1.
+
+        Returns:
+            Immutable ``StitchStats`` summary for the plan.
+        """
+        cache_key = self._stats_cache_key()
+        if self._cached_stats is not None and self._cached_stats_key == cache_key:
+            return self._cached_stats
+
+        coalesced = self.coalesced_export_blocks()
+        total_stitches, total_trims, total_jumps, total_thread_length_mm, bounds_mm = (
+            self._accumulate_block_stats(coalesced)
+        )
+
         color_changes = max(0, len(coalesced) - 1)
-        if total_stitches == 0:
+        if total_stitches == 0 or bounds_mm is None:
             stats = StitchStats(
                 total_stitches=0,
                 total_trims=total_trims,
@@ -326,27 +446,23 @@ class StitchPlan:
                 bounds_mm=None,
                 exceeds_hoop=False,
             )
-            self._cached_stats_key = cache_key
-            self._cached_stats = stats
-            return stats
+        else:
+            spm = max(1, self.default_spm)
+            # Estimate machine time: needle run at default_spm + 2s/trim + 10s/color change.
+            estimated_duration_sec = (
+                (total_stitches / spm) * 60.0 + total_trims * 2.0 + color_changes * 10.0
+            )
+            stats = StitchStats(
+                total_stitches=total_stitches,
+                total_trims=total_trims,
+                total_jumps=total_jumps,
+                color_changes=color_changes,
+                total_thread_length_mm=total_thread_length_mm,
+                estimated_duration_sec=estimated_duration_sec,
+                bounds_mm=bounds_mm,
+                exceeds_hoop=_exceeds_hoop_bounds(bounds_mm, self.hoop_size_mm),
+            )
 
-        spm = max(1, self.default_spm)
-        # Estimate machine time: needle run at default_spm + 2s/trim + 10s/color change.
-        estimated_duration_sec = (
-            (total_stitches / spm) * 60.0 + total_trims * 2.0 + color_changes * 10.0
-        )
-        bounds_mm = (min_x, min_y, max_x, max_y)
-        exceeds_hoop = _exceeds_hoop_bounds(bounds_mm, self.hoop_size_mm)
-        stats = StitchStats(
-            total_stitches=total_stitches,
-            total_trims=total_trims,
-            total_jumps=total_jumps,
-            color_changes=color_changes,
-            total_thread_length_mm=total_thread_length_mm,
-            estimated_duration_sec=estimated_duration_sec,
-            bounds_mm=bounds_mm,
-            exceeds_hoop=exceeds_hoop,
-        )
         self._cached_stats_key = cache_key
         self._cached_stats = stats
         return stats

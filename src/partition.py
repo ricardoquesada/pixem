@@ -1,198 +1,232 @@
 # Pixem
 # Copyright 2025 - Ricardo Quesada
 
+"""Same-color embroidery partition model and grid walk routing helpers."""
+
 import logging
 import random
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import IntEnum, auto
-from typing import Self
+from typing import Any, Self
 
 from shape import Path, Point, Rect, Shape
 
 logger = logging.getLogger(__name__)
 
 
+def _rotate_offsets(offsets: list["Partition.Node"], direction: str) -> list["Partition.Node"]:
+    """Rotates 4-neighbor offsets so ``direction`` sits at index 2."""
+    while offsets[2].dir != direction:
+        offsets = offsets[1:] + offsets[:1]
+    return offsets
+
+
 class Partition:
+    """Ordered sequence of pixel rects and connecting paths sharing one color."""
+
     class WalkMode(IntEnum):
+        """Traversal strategy used when re-ordering a partition's pixels."""
+
         SPIRAL_CW = auto()
         SPIRAL_CCW = auto()
         RANDOM = auto()
 
     @dataclass
     class Node:
+        """Grid cell coordinate paired with the direction used to enter it.
+
+        Attributes:
+            coord: ``(x, y)`` pixel-grid coordinate.
+            dir: Cardinal entry direction (``"N"``, ``"E"``, ``"S"``, ``"W"``).
+        """
+
         coord: tuple[int, int]
         dir: str
 
-    def __init__(self, route: list[Shape], name: str | None = None, color: str | None = None):
-        # FIXME Remove me: Sanity check
-        for shape in route:
-            assert isinstance(shape, Shape)
-        self._route = route
-        self._name = name
-        # color format "#FFFFFF"
-        self._color = color
+    def __init__(
+        self,
+        route: Sequence[Shape],
+        name: str | None = None,
+        color: str | None = None,
+    ):
+        """Initializes the instance.
 
-    @staticmethod
-    def _rotate_offsets(offsets: list[Node], dir: str) -> list[Node]:
-        # offset should be in a way that the opposite direction is the first element.
-        # in other words, that the passed direction is the third element
-        while offsets[2].dir != dir:
-            offsets = offsets[1:] + offsets[:1]
-        return offsets
+        Args:
+            route: Ordered shapes (``Rect`` pixels and ``Path`` bridges) in the
+                partition.
+            name: Optional human-readable partition label, or None if unnamed.
+            color: Optional hex color string (e.g., ``"#FFFFFF"``), or None.
+        """
+        for shape in route:
+            if not isinstance(shape, Shape):
+                raise TypeError(f"Expected Shape instance, got {type(shape).__name__}")
+        self._route: list[Shape] = list(route)
+        self._name: str | None = name
+        self._color: str | None = color
 
     @classmethod
-    def from_dict(cls, d: dict) -> Self:
-        shapes = d.get("route") or d.get("path")
-        route = []
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        """Deserializes a partition from a project dictionary.
+
+        Args:
+            data: Serialized partition mapping loaded from TOML/JSON.
+
+        Returns:
+            A populated ``Partition`` instance.
+
+        Raises:
+            ValueError: If a shape dict carries an unknown ``type`` value.
+            TypeError: If a route entry has an unsupported shape representation.
+        """
+        shapes = data.get("route") or data.get("path") or ()
+        route: list[Shape] = []
         for shape in shapes:
-            if isinstance(shape, dict):
-                typ = shape["type"]
-                if typ == "rect":
+            if isinstance(shape, Mapping):
+                shape_type = shape["type"]
+                if shape_type == "rect":
                     route.append(Rect(shape["x"], shape["y"]))
-                elif typ == "path":
-                    # shape["path"] is a list of lists/tuples from TOML/JSON
-                    points = [Point(x=p[0], y=p[1]) for p in shape["path"]]
+                elif shape_type == "path":
+                    # shape["path"] is a list of lists/tuples from TOML/JSON.
+                    points = [Point(x=point[0], y=point[1]) for point in shape["path"]]
                     route.append(Path(points))
                 else:
-                    raise ValueError(f"Unknown shape type: {shape['type']}")
-            elif isinstance(shape, list):
-                # Backward compatible
-                # Sanity check
-                assert isinstance(shape[0], int) and isinstance(shape[1], int)
+                    raise ValueError(f"Unknown shape type: {shape_type}")
+            elif isinstance(shape, (list, tuple)):
+                # Backward-compatible coordinate pair representation.
+                if not (isinstance(shape[0], int) and isinstance(shape[1], int)):
+                    raise TypeError(f"Expected integer coordinate pair, got {shape}")
                 route.append(Rect(shape[0], shape[1]))
             else:
                 raise TypeError(f"Unknown shape type: {shape}")
-        part = Partition(route)
 
-        if "name" in d:
-            part._name = d["name"]
-
-        if "size" in d and d["size"] != len(route):
-            logger.warning(f"Unexpected size in Partition. Wanted {len(route)}, got {d['size']}")
-
-        if "color" in d:
-            part._color = d["color"]
-
+        part = cls(
+            route,
+            name=data.get("name"),
+            color=data.get("color"),
+        )
+        if "size" in data and data["size"] != len(route):
+            logger.warning(
+                "Unexpected size in Partition. Wanted %d, got %s",
+                len(route),
+                data["size"],
+            )
         return part
 
-    def to_dict(self) -> dict:
-        """Returns a dictionary that represents the Partition"""
-        route = []
+    def to_dict(self) -> dict[str, Any]:
+        """Serializes this partition to a JSON/TOML-compatible dictionary.
+
+        Returns:
+            Dictionary containing ``route``, ``size``, ``name``, and ``color``.
+
+        Raises:
+            TypeError: If ``self._route`` contains an unsupported shape type.
+        """
+        route: list[dict[str, Any]] = []
         for shape in self._route:
             if isinstance(shape, Rect):
-                e = {"type": "rect", "x": shape.x, "y": shape.y}
+                entry: dict[str, Any] = {"type": "rect", "x": shape.x, "y": shape.y}
             elif isinstance(shape, Path):
-                # Convert list[Point] to list[tuple[int, int]] for serialization
-                path_as_tuples = [(p.x, p.y) for p in shape.path]
-                e = {"type": "path", "path": path_as_tuples}
+                path_as_tuples = [(point.x, point.y) for point in shape.path]
+                entry = {"type": "path", "path": path_as_tuples}
             else:
                 raise TypeError(f"Unknown shape type: {shape}")
-            route.append(e)
-        d = {
+            route.append(entry)
+        return {
             "route": route,
             "size": len(self._route),
             "name": self._name,
             "color": self._color,
         }
-        return d
 
     def walk_route(self, mode: WalkMode, start_point: tuple[int, int]) -> None:
-        # Create a set of coordinates for O(1) lookup
-        # This resolves the issue where we were mixing Shapes and tuples
-        route_coords = set()
-        for shape in self._route:
-            if isinstance(shape, Rect):
-                route_coords.add((shape.x, shape.y))
-            # Path shapes are ignored for the "fill" algorithm as it works on pixels (Rects)
+        """Reorders partition ``Rect`` pixels via DFS starting at ``start_point``.
 
-        visited = set()
-        node = Partition.Node(start_point, "N")
+        Args:
+            mode: Neighbor expansion order (spiral CW/CCW or random).
+            start_point: Starting ``(x, y)`` pixel-grid coordinate.
+        """
+        route_coords = {(shape.x, shape.y) for shape in self._route if isinstance(shape, Rect)}
 
-        stack = [node]
-        new_route_coords = []
+        visited: set[tuple[int, int]] = set()
+        stack: list[Partition.Node] = [Partition.Node(start_point, "N")]
+        new_route_coords: list[tuple[int, int]] = []
 
         while stack:
             node = stack.pop()
             coord = node.coord
-            if coord not in visited:
-                visited.add(coord)
-                new_route_coords.append(coord)
-                neighbors = self._find_neighbors(mode, node, route_coords)
-                for neighbor in neighbors:
-                    new_coord = neighbor.coord
-                    if new_coord not in visited:
-                        stack.append(neighbor)
+            if coord in visited:
+                continue
+            visited.add(coord)
+            new_route_coords.append(coord)
+            stack.extend(
+                neighbor
+                for neighbor in self._find_neighbors(mode, node, route_coords)
+                if neighbor.coord not in visited
+            )
 
-        # add possible missing nodes. Could happen since diagonals are not visited in this algorithm
-        # We only add back Rects (pixels)
+        # Append any unreachable islands because diagonals are not traversed.
         for shape in self._route:
             if isinstance(shape, Rect):
                 coord = (shape.x, shape.y)
                 if coord not in visited:
                     new_route_coords.append(coord)
-            # Preserve Path objects? - The original code was overwriting self._route with new Rects.
-            # If we want to preserve Paths, we should append them separately.
-            # But based on "route = [Rect(shape.x, shape.y) for shape in new_route]",
-            # the original intent was to convert everything to Rects?
-            # Or effectively "rasterize" what was visited.
-            # Assuming we only care about Rects for now as this is "Fill".
 
-        # Reconstruct route as Rects
-        route = [Rect(x, y) for x, y in new_route_coords]
-
-        # Original code assertion
-        for shape in route:
-            assert isinstance(shape, Shape)
-        self._route = route
+        self._route = [Rect(x, y) for x, y in new_route_coords]
 
     def _find_neighbors(
         self, mode: WalkMode, node: Node, route_coords: set[tuple[int, int]]
     ) -> list[Node]:
         offsets = [
-            Partition.Node((0, 1), "S"),  # down
-            Partition.Node((-1, 0), "W"),  # left
-            Partition.Node((0, -1), "N"),  # up
-            Partition.Node((1, 0), "E"),  # right
+            Partition.Node((0, 1), "S"),
+            Partition.Node((-1, 0), "W"),
+            Partition.Node((0, -1), "N"),
+            Partition.Node((1, 0), "E"),
         ]
-        if mode == Partition.WalkMode.SPIRAL_CW or mode == Partition.WalkMode.SPIRAL_CCW:
-            offsets = Partition._rotate_offsets(offsets, node.dir)
+        if mode in (Partition.WalkMode.SPIRAL_CW, Partition.WalkMode.SPIRAL_CCW):
+            offsets = _rotate_offsets(offsets, node.dir)
         elif mode == Partition.WalkMode.RANDOM:
             random.shuffle(offsets)
 
-        neighbors = []
+        neighbors: list[Partition.Node] = []
         for offset in offsets:
             neighbor = (node.coord[0] + offset.coord[0], node.coord[1] + offset.coord[1])
-            if neighbor in route_coords:
-                new_node = Partition.Node(neighbor, offset.dir)
-                if mode == Partition.WalkMode.SPIRAL_CW:
-                    neighbors.insert(0, new_node)
-                else:
-                    neighbors.append(new_node)
+            if neighbor not in route_coords:
+                continue
+            new_node = Partition.Node(neighbor, offset.dir)
+            if mode == Partition.WalkMode.SPIRAL_CW:
+                neighbors.insert(0, new_node)
+            else:
+                neighbors.append(new_node)
         return neighbors
 
     @property
     def route(self) -> list[Shape]:
+        """Ordered list of shapes belonging to this partition."""
         return self._route
 
     @route.setter
-    def route(self, value: list[Shape]) -> None:
-        # FIXME Remove me: Sanity check
+    def route(self, value: Sequence[Shape]) -> None:
         for shape in value:
-            assert isinstance(shape, Shape)
-        self._route = value
+            if not isinstance(shape, Shape):
+                raise TypeError(f"Expected Shape instance, got {type(shape).__name__}")
+        self._route = list(value)
 
     @property
-    def name(self) -> str:
+    def name(self) -> str | None:
+        """Partition display name, or None if unnamed."""
         return self._name
 
     @name.setter
-    def name(self, value: str):
+    def name(self, value: str | None) -> None:
         self._name = value
 
     @property
-    def color(self) -> str:
+    def color(self) -> str | None:
+        """Hex color string for this partition, or None if unset."""
         return self._color
 
     @property
     def pixel_count(self) -> int:
+        """Total number of shape entries in the partition route."""
         return len(self._route)

@@ -1,17 +1,32 @@
 # Pixem
 # Copyright 2025 - Ricardo Quesada
 
+"""About dialog displaying application metadata and resolved build version."""
+
 import subprocess
 import sys
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLabel, QVBoxLayout
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QDialogButtonBox,
+    QLabel,
+    QVBoxLayout,
+    QWidget,
+)
 
-VERSION = "0.2.0"
+DEFAULT_VERSION = "0.2.0"
 
 
-def get_git_version():
+def get_git_version() -> str | None:
+    """Returns the current Git tag and short commit hash, if available.
+
+    Returns:
+        Formatted string ``"<tag> (<hash>)"``, or None when running outside a
+        Git repository or when Git is unavailable.
+    """
     try:
         tag = (
             subprocess.check_output(
@@ -20,62 +35,68 @@ def get_git_version():
             .strip()
             .decode("utf-8")
         )
-        h = (
+        commit_hash = (
             subprocess.check_output(
                 ["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL
             )
             .strip()
             .decode("utf-8")
         )
-        return f"{tag} ({h})"
+        return f"{tag} ({commit_hash})"
     except (subprocess.SubprocessError, OSError, UnicodeDecodeError):
         return None
 
 
-git_version = get_git_version()
-if git_version:
-    VERSION = git_version
+VERSION = get_git_version() or DEFAULT_VERSION
 
 
 class AboutDialog(QDialog):
-    def __init__(self):
-        super().__init__()
+    """Modal dialog showing Pixem's logo, version, copyright, and project link."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        """Initializes the instance.
+
+        Args:
+            parent: Optional parent widget.
+        """
+        super().__init__(parent)
 
         self.setWindowTitle(self.tr("About Pixem"))
 
-        # Create an icon label
         icon_label = QLabel()
-        pixmap = QPixmap(":/logo512.png")
-        icon_label.setPixmap(pixmap)
+        icon_label.setPixmap(QPixmap(":/logo512.png"))
         icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        # Create a label for the description
         description_label = QLabel(self.tr(f"""
-            <p><b>Pixem</b></p>
-            <p>A pixel-art to machine-embroidery application</p>
-            <p>Version {VERSION}</p>
-            <p>Copyright (c) 2024-2026 Ricardo Quesada</p>
-            <a href="https://github.com/ricardoquesada/pixem">https://github.com/ricardoquesada/pixem</a>
-            """))
+                <p><b>Pixem</b></p>
+                <p>A pixel-art to machine-embroidery application</p>
+                <p>Version {VERSION}</p>
+                <p>Copyright (c) 2024-2026 Ricardo Quesada</p>
+                <a href="https://github.com/ricardoquesada/pixem">
+                    https://github.com/ricardoquesada/pixem
+                </a>
+                """))
         description_label.setWordWrap(True)
-        description_label.setTextFormat(Qt.RichText)
+        description_label.setTextFormat(Qt.TextFormat.RichText)
         description_label.setOpenExternalLinks(True)
 
-        # Create an "OK" button
         button_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
         button_box.accepted.connect(self.accept)
 
-        # Create layout and add widgets
         layout = QVBoxLayout()
         layout.addWidget(icon_label)
         layout.addWidget(description_label)
         layout.addWidget(button_box)
-
         self.setLayout(layout)
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Runs the About dialog standalone for quick visual inspection."""
     app = QApplication(sys.argv)
     dialog = AboutDialog()
     dialog.exec()
     sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

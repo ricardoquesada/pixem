@@ -1,13 +1,17 @@
 # Pixem
 # Copyright 2025 - Ricardo Quesada
+"""Interactive partition route and fill editor dialog."""
 
 import logging
+from collections.abc import Callable
 from enum import IntEnum, auto
+from typing import TypeVar, override
 
 from PySide6.QtCore import (
     QEvent,
     QItemSelection,
     QItemSelectionModel,
+    QObject,
     QPointF,
     QRect,
     QSize,
@@ -25,6 +29,7 @@ from PySide6.QtGui import (
     QMouseEvent,
     QPainter,
     QPainterPath,
+    QPaintEvent,
     QPalette,
     QPen,
     QPixmap,
@@ -56,17 +61,40 @@ ICON_SIZE = 22
 
 logger = logging.getLogger(__name__)
 
+_ActionKeyT = TypeVar("_ActionKeyT")
+
+
+def _format_shape_label(index: int, shape: Shape) -> str:
+    """Formats a display label for a partition shape in the list widget."""
+    if isinstance(shape, Rect):
+        return f"{index} - Rect({shape.x}, {shape.y})"
+    if isinstance(shape, Path):
+        return f"{index} - Path({shape.path})"
+    raise TypeError(f"Unknown shape: {shape}")
+
 
 class UpdateShapesCommand(QUndoCommand):
+    """Local undo command capturing shape order and selection updates."""
+
     def __init__(
         self,
-        dialog,
+        dialog: "PartitionDialog",
         description: str,
         old_selected: list[Shape],
         old_original: list[Shape],
         new_selected: list[Shape],
         new_original: list[Shape],
-    ):
+    ) -> None:
+        """Initializes the instance.
+
+        Args:
+            dialog: Parent partition dialog owning the image widget and shape list.
+            description: Undo stack description text.
+            old_selected: Selected shapes before the edit.
+            old_original: Full ordered shape list before the edit.
+            new_selected: Selected shapes after the edit.
+            new_original: Full ordered shape list after the edit.
+        """
         super().__init__(description)
         self._dialog = dialog
         self._old_selected = list(old_selected)
@@ -74,14 +102,16 @@ class UpdateShapesCommand(QUndoCommand):
         self._new_selected = list(new_selected)
         self._new_original = list(new_original)
 
-    def undo(self):
+    @override
+    def undo(self) -> None:
         self._dialog._image_widget.set_original_shapes(self._old_original)
         self._dialog._image_widget.set_selected_shapes(self._old_selected)
         self._dialog._image_widget._rebuild_cache()
         self._dialog.update_shapes(self._old_selected, self._old_original)
         self._dialog._image_widget.update()
 
-    def redo(self):
+    @override
+    def redo(self) -> None:
         self._dialog._image_widget.set_original_shapes(self._new_original)
         self._dialog._image_widget.set_selected_shapes(self._new_selected)
         self._dialog._image_widget._rebuild_cache()
@@ -90,15 +120,23 @@ class UpdateShapesCommand(QUndoCommand):
 
 
 class ImageWidget(QWidget):
+    """Canvas widget for painting, filling, and path-editing partition shapes."""
+
     class PrimitiveMode(IntEnum):
+        """Supported geometric primitive types for partition editing."""
+
         RECT = auto()
         LINE = auto()
 
     class CoordMode(IntEnum):
+        """Brush operation indicating whether coordinates are added or removed."""
+
         ADD = auto()
         REMOVE = auto()
 
     class EditMode(IntEnum):
+        """Active interactive editing mode within the partition editor."""
+
         PAINT = auto()
         FILL = auto()
         ADD_MANUAL_PATH = auto()
@@ -106,42 +144,54 @@ class ImageWidget(QWidget):
         SELECT = auto()
 
     class CornerPosition(IntEnum):
+        """Pixel corner snap anchor used when adding manual path vertices."""
+
         TOP_LEFT = auto()
         TOP_RIGHT = auto()
         BOTTOM_LEFT = auto()
         BOTTOM_RIGHT = auto()
 
     def __init__(
-        self, partition_dialog, image: QImage, shapes: list[Shape], partition_color_str: str
-    ):
+        self,
+        partition_dialog: "PartitionDialog",
+        image: QImage,
+        shapes: list[Shape],
+        partition_color_str: str,
+    ) -> None:
+        """Initializes the instance.
+
+        Args:
+            partition_dialog: Owning partition dialog coordinating undo and list state.
+            image: Backing layer image for color validation and display.
+            shapes: Initial ordered list of `Rect` and `Path` shapes in the partition.
+            partition_color_str: Hex color string (`#RRGGBB`) for this partition, or empty.
+        """
         super().__init__()
         self._partition_dialog = partition_dialog
         self._image = image
         self._path_finder = PathFinder(image)
         self._original_shapes = shapes
-        self._selected_shapes = []
+        self._selected_shapes: list[Shape] = []
+        self._undo_old_original: list[Shape] = []
+        self._undo_old_selected: list[Shape] = []
 
-        # Convert hex string "#RRGGBB" to int 0xRRGGBB
         if partition_color_str:
             self._partition_color = int(partition_color_str.lstrip("#"), 16)
         else:
             self._partition_color = -1
 
-        # Ensure widget is at least image size
         self.setMinimumSize(self._image.size())
 
-        # To prevent creating the rect, we have them pre-created
-        self._cached_rects_dict = {}
-        self._cached_paths_dict = {}
-        self._cached_all_rects = []
-        self._cached_all_paths = []
+        self._cached_rects_dict: dict[tuple[int, int], QRect] = {}
+        self._cached_paths_dict: dict[tuple[int, int], QPainterPath] = {}
+        self._cached_all_rects: list[QRect] = []
+        self._cached_all_paths: list[QPainterPath] = []
         self._rebuild_cache()
 
-        # The two primitives that are supported: shape.Rect, and shape.Path
-        self._cached_selected_rects = []
-        self._cached_selected_paths = []
-        self._current_building_path = []
-        self._auto_path_points = []
+        self._cached_selected_rects: list[QRect] = []
+        self._cached_selected_paths: list[QPainterPath] = []
+        self._current_building_path: list[Point] = []
+        self._auto_path_points: list[tuple[int, int]] = []
 
         self._edit_mode = self.EditMode.PAINT
         self._walk_mode = Partition.WalkMode.SPIRAL_CW
@@ -149,24 +199,17 @@ class ImageWidget(QWidget):
         self._coord_mode: ImageWidget.CoordMode = self.CoordMode.ADD
         self._show_grid = False
 
-        self._background_color = QColor(
-            get_global_preferences().get_partition_background_color_name()
-        )
-        self._foreground_color = QColor(
-            get_global_preferences().get_partition_foreground_color_name()
-        )
+        prefs = get_global_preferences()
+        self._background_color = QColor(prefs.get_partition_background_color_name())
+        self._foreground_color = QColor(prefs.get_partition_foreground_color_name())
 
-        self._zoom_factor = PAINT_SCALE_FACTOR
-
+        self._zoom_factor: float = PAINT_SCALE_FACTOR
         self._pan_last_pos = None
 
-        # To receive keyboard events, the widget needs a focus policy.
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-
-        # Set initial size
         self._update_widget_size()
 
-    def _rebuild_cache(self):
+    def _rebuild_cache(self) -> None:
         self._cached_rects_dict = {}
         self._cached_paths_dict = {}
         for shape in self._original_shapes:
@@ -180,81 +223,62 @@ class ImageWidget(QWidget):
                 path.moveTo(point_list[0].x, point_list[0].y)
                 for point in point_list[1:]:
                     path.lineTo(point.x, point.y)
-                self._cached_paths_dict[point_list[0].x, point_list[0].y] = path
+                self._cached_paths_dict[(point_list[0].x, point_list[0].y)] = path
 
         self._cached_all_rects = list(self._cached_rects_dict.values())
         self._cached_all_paths = list(self._cached_paths_dict.values())
 
-    def _update_widget_size(self):
-        """
-        Resizes the widget to match the current zoom level.
-        This ensures the QScrollArea updates its scrollbars correctly.
-        """
-        # resize() directly sets the widget's size. The QScrollArea (with
-        # setWidgetResizable(False)) uses this size to calculate the scrollable area.
+    def _update_widget_size(self) -> None:
+        # resize() sets widget geometry directly so the parent QScrollArea recomputes scrollbars.
         self.resize(self.sizeHint())
-        # We still call update() to schedule a repaint with the new zoom level.
         self.update()
 
-    def zoom_in(self):
-        """Increases the zoom factor."""
+    def zoom_in(self) -> None:
+        """Increases the zoom factor by 25%, clamped at 2.5x default scale."""
         self._zoom_factor = min(2.5 * PAINT_SCALE_FACTOR, self._zoom_factor * 1.25)
         self._update_widget_size()
 
-    def zoom_out(self):
-        """Decreases the zoom factor."""
+    def zoom_out(self) -> None:
+        """Decreases the zoom factor by 20%, clamped at 0.25x default scale."""
         self._zoom_factor = max(0.25 * PAINT_SCALE_FACTOR, self._zoom_factor / 1.25)
         self._update_widget_size()
 
-    def zoom_reset(self):
+    def zoom_reset(self) -> None:
+        """Resets the zoom factor back to the default `PAINT_SCALE_FACTOR`."""
         self._zoom_factor = PAINT_SCALE_FACTOR
         self._update_widget_size()
 
-    def wheelEvent(self, event: QWheelEvent):
-        """Handles mouse wheel events for zooming (requires Ctrl key)."""
-        # A common UI pattern is to require a modifier key for zooming to
-        # differentiate from scrolling. We'll use the Control key.
+    @override
+    def wheelEvent(self, event: QWheelEvent) -> None:
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             angle = event.angleDelta().y()
             if angle > 0:
                 self.zoom_in()
             elif angle < 0:
                 self.zoom_out()
-            # Accept the event to prevent it from being passed to the parent (QScrollArea)
             event.accept()
         else:
-            # If Ctrl is not pressed, pass the event to the base class. This allows
-            # the parent QScrollArea to handle it for normal scrolling.
             super().wheelEvent(event)
 
-    def keyPressEvent(self, event: QKeyEvent):
-        """Handles keyboard press events."""
+    @override
+    def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
-
-        modifiers = event.modifiers()  # Get the current modifiers
-
-        # Check if Shift is pressed
-        is_shift_pressed = modifiers & Qt.KeyboardModifier.ShiftModifier
-
-        # Use the parent dialog's actions to ensure the UI stays in sync
+        is_shift_pressed = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
         dialog_actions = self._partition_dialog._mode_actions
 
-        if key == Qt.Key.Key_P:
-            dialog_actions[self.EditMode.PAINT].trigger()
+        mode_shortcuts = {
+            Qt.Key.Key_P: self.EditMode.PAINT,
+            Qt.Key.Key_F: self.EditMode.FILL,
+            Qt.Key.Key_S: self.EditMode.SELECT,
+            Qt.Key.Key_A: self.EditMode.ADD_AUTO_PATH,
+            Qt.Key.Key_M: self.EditMode.ADD_MANUAL_PATH,
+        }
+        if key in mode_shortcuts:
+            dialog_actions[mode_shortcuts[key]].trigger()
             event.accept()
-        elif key == Qt.Key.Key_F:
-            dialog_actions[self.EditMode.FILL].trigger()
-            event.accept()
-        elif key == Qt.Key.Key_S:
-            dialog_actions[self.EditMode.SELECT].trigger()
-            event.accept()
-        elif key == Qt.Key.Key_A:
-            dialog_actions[self.EditMode.ADD_AUTO_PATH].trigger()
-            event.accept()
-        elif key == Qt.Key.Key_M:
-            dialog_actions[self.EditMode.ADD_MANUAL_PATH].trigger()
-            event.accept()
-        elif key in [Qt.Key.Key_Plus, Qt.Key.Key_Equal]:
+            return
+
+        if key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
             self.zoom_in()
             event.accept()
         elif key == Qt.Key.Key_Minus:
@@ -268,39 +292,38 @@ class ImageWidget(QWidget):
                 self._current_building_path = []
                 self.update()
             else:
-                # Clear the selection and update the UI
                 self.set_selected_shapes([])
                 self._partition_dialog.update_shapes([], self._original_shapes)
             event.accept()
-        elif key in [Qt.Key.Key_Return, Qt.Key.Key_Enter]:
+        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             if self._edit_mode == self.EditMode.ADD_MANUAL_PATH:
                 self._finalize_current_manual_path()
             event.accept()
         elif (
-            key in [Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right]
+            key in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right)
             and is_shift_pressed
         ):
             self.handle_shift_selection(key)
             event.accept()
-        elif key in [Qt.Key.Key_Delete, Qt.Key.Key_Backspace]:
+        elif key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
             self.delete_selection()
             event.accept()
         else:
-            # If we don't handle the key, pass the event to the base class
             super().keyPressEvent(event)
 
-    def handle_shift_selection(self, key):
-        """
-        Handles shift + arrow keys to select/deselect items.
-        Common logic used by both ImageWidget and PartitionDialog's list widget.
+    def handle_shift_selection(self, key: Qt.Key) -> None:
+        """Updates ordered shape selection when Shift plus an arrow key is pressed.
+
+        Args:
+            key: Qt arrow key pressed alongside Shift.
         """
         old_original = list(self._original_shapes)
         old_selected = list(self._selected_shapes)
 
         new_selected = list(self._selected_shapes)
-        if key in [Qt.Key.Key_Up, Qt.Key.Key_Left]:
+        if key in (Qt.Key.Key_Up, Qt.Key.Key_Left):
             new_selected = new_selected[:-1]
-        elif key in [Qt.Key.Key_Down, Qt.Key.Key_Right]:
+        elif key in (Qt.Key.Key_Down, Qt.Key.Key_Right):
             for shape in self._original_shapes:
                 if shape not in new_selected:
                     new_selected.append(shape)
@@ -323,9 +346,9 @@ class ImageWidget(QWidget):
             self._partition_dialog.undo_stack.push(command)
             self._partition_dialog.mark_dirty()
 
-    def _update_shape(self, shape: Shape):
+    def _update_shape(self, shape: Shape) -> None:
         if shape not in self._original_shapes:
-            logger.debug(f"Coordinate outside of color: {shape}")
+            logger.debug("Coordinate outside of color: %s", shape)
             return
 
         if self._coord_mode == self.CoordMode.ADD:
@@ -335,18 +358,17 @@ class ImageWidget(QWidget):
             if shape in self._selected_shapes:
                 self._selected_shapes.remove(shape)
         else:
-            logger.warning(f"Invalid coord mode: {self._coord_mode}")
+            logger.warning("Invalid coord mode: %s", self._coord_mode)
 
         self._update_selected_shapes_cache()
 
-    def _update_selected_shapes_cache(self):
+    def _update_selected_shapes_cache(self) -> None:
         self._cached_selected_rects = []
         self._cached_selected_paths = []
         for shape in self._selected_shapes:
             if isinstance(shape, Rect):
                 self._cached_selected_rects.append(self._cached_rects_dict[(shape.x, shape.y)])
             elif isinstance(shape, Path):
-                # shape.path is a list[Point]
                 point_list = shape.path
                 if len(point_list) < 2:
                     continue
@@ -359,30 +381,27 @@ class ImageWidget(QWidget):
                 raise TypeError(f"Unknown shape: {shape}")
         self.update()
 
-    def set_selected_shapes(self, shapes: list[Shape]):
+    def set_selected_shapes(self, shapes: list[Shape]) -> None:
+        """Sets the currently selected shapes and refreshes cached highlights."""
         self._selected_shapes = shapes
         self._update_selected_shapes_cache()
 
-    def set_original_shapes(self, shapes: list[Shape]):
-        """
-        Update the internal list of shapes.
-        Typically called when the order changes in the list widget.
-        """
+    def set_original_shapes(self, shapes: list[Shape]) -> None:
+        """Updates the full ordered list of shapes and triggers a repaint."""
         self._original_shapes = shapes
         self.update()
 
-    def delete_selection(self):
+    def delete_selection(self) -> None:
+        """Deletes currently selected shapes allowed by preferences via an undo command."""
         if not self._selected_shapes:
             return
 
         delete_point_enabled = get_global_preferences().get_delete_point_enabled()
-
         old_original = list(self._original_shapes)
         old_selected = list(self._selected_shapes)
 
-        # Remove selected shapes from original shapes
         new_original = list(self._original_shapes)
-        shapes_to_remove = []
+        shapes_to_remove: list[Shape] = []
         for shape in self._selected_shapes:
             if isinstance(shape, Rect) and not delete_point_enabled:
                 logger.info("Point deletion is disabled in preferences.")
@@ -393,21 +412,20 @@ class ImageWidget(QWidget):
             if shape in new_original:
                 new_original.remove(shape)
 
-        new_selected = []
-
         if new_original != old_original:
             command = UpdateShapesCommand(
                 self._partition_dialog,
                 self.tr("Delete Selection"),
                 old_selected,
                 old_original,
-                new_selected,
+                [],
                 new_original,
             )
             self._partition_dialog.undo_stack.push(command)
             self._partition_dialog.mark_dirty()
 
-    def set_edit_mode(self, mode: EditMode):
+    def set_edit_mode(self, mode: EditMode) -> None:
+        """Switches the active editing mode and clears any in-progress path overlays."""
         if self._auto_path_points:
             self._auto_path_points = []
             self.update()
@@ -416,63 +434,43 @@ class ImageWidget(QWidget):
             self.update()
         self._edit_mode = mode
 
-    def set_walk_mode(self, mode: Partition.WalkMode):
+    def set_walk_mode(self, mode: Partition.WalkMode) -> None:
+        """Sets the fill walk algorithm used in `EditMode.FILL`."""
         self._walk_mode = mode
 
-    def set_corner_position(self, position: CornerPosition):
+    def set_corner_position(self, position: CornerPosition) -> None:
+        """Sets the pixel corner offset used when placing manual path vertices."""
         self._corner_position = position
 
-    def set_show_grid(self, show: bool):
+    def set_show_grid(self, show: bool) -> None:
+        """Shows or hides the pixel grid overlay."""
         self._show_grid = show
         self.update()
 
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        pixmap = QPixmap.fromImage(self._image)
-        painter.scale(self._zoom_factor, self._zoom_factor)
-        painter.drawPixmap(0, 0, pixmap)
+    def _draw_grid(self, painter: QPainter) -> None:
+        painter.save()
+        pen = QPen(QColor(100, 100, 100, 80), 1)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
 
-        if self._show_grid:
-            painter.save()
-            # Subtle grid
-            pen = QPen(QColor(128, 128, 128, 128), 1.0 / self._zoom_factor)
-            pen.setCosmetic(
-                True
-            )  # Keeps width constant regardless of scale? No, we want it to scale with zoom but stay thin.
-            # Actually, if we use cosmetic, it's 1 pixel on screen.
-            # If we use 1.0/zoom, it's 1 pixel on screen.
-            # Let's use cosmetic for consistent thin lines.
-            pen = QPen(QColor(100, 100, 100, 80), 1)
-            pen.setCosmetic(True)
-            painter.setPen(pen)
+        w = self._image.width()
+        h = self._image.height()
+        for x in range(w + 1):
+            painter.drawLine(x, 0, x, h)
+        for y in range(h + 1):
+            painter.drawLine(0, y, w, y)
+        painter.restore()
 
-            w = self._image.width()
-            h = self._image.height()
-
-            # Draw vertical lines
-            for x in range(w + 1):
-                painter.drawLine(x, 0, x, h)
-
-            # Draw horizontal lines
-            for y in range(h + 1):
-                painter.drawLine(0, y, w, y)
-            painter.restore()
-
-        # painter.setPen(Qt.NoPen)
+    def _draw_shapes(self, painter: QPainter) -> None:
         painter.setPen(QPen(Qt.GlobalColor.gray, 0.1, Qt.PenStyle.SolidLine))
-
-        # Set the brush (fill)
         brush = painter.brush()
         brush.setStyle(Qt.BrushStyle.SolidPattern)
         brush.setColor(self._background_color)
         painter.setBrush(brush)
-
         painter.drawRects(self._cached_all_rects)
 
         painter.save()
-        # For paths (to avoid jump stitches), we want to draw a visible line.
-        pen = QPen(self._background_color, 2.0 / self._zoom_factor, Qt.PenStyle.DotLine)
-        painter.setPen(pen)
+        painter.setPen(QPen(self._background_color, 2.0 / self._zoom_factor, Qt.PenStyle.DotLine))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         for path in self._cached_all_paths:
             painter.drawPath(path)
@@ -485,79 +483,77 @@ class ImageWidget(QWidget):
         painter.drawRects(self._cached_selected_rects)
         painter.restore()
 
-        # For paths (to avoid jump stitches), we want to draw a visible line.
         painter.save()
-        pen = QPen(self._foreground_color, 4.0 / self._zoom_factor, Qt.PenStyle.DotLine)
-        painter.setPen(pen)
+        painter.setPen(QPen(self._foreground_color, 4.0 / self._zoom_factor, Qt.PenStyle.DotLine))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         for path in self._cached_selected_paths:
             painter.drawPath(path)
         painter.restore()
 
+    def _draw_building_and_auto_paths(self, painter: QPainter) -> None:
         if self._current_building_path:
             painter.save()
-            pen = QPen(self._foreground_color, 2.0 / self._zoom_factor, Qt.PenStyle.DashLine)
-            painter.setPen(pen)
+            painter.setPen(
+                QPen(self._foreground_color, 2.0 / self._zoom_factor, Qt.PenStyle.DashLine)
+            )
             painter.setBrush(Qt.BrushStyle.NoBrush)
 
             path = QPainterPath()
-            if len(self._current_building_path) > 0:
-                p0 = self._current_building_path[0]
-                path.moveTo(p0.x, p0.y)
-                for p in self._current_building_path[1:]:
-                    path.lineTo(p.x, p.y)
-
+            p0 = self._current_building_path[0]
+            path.moveTo(p0.x, p0.y)
+            for point in self._current_building_path[1:]:
+                path.lineTo(point.x, point.y)
             painter.drawPath(path)
 
-            # Draw points
             painter.setBrush(self._foreground_color)
-            w = 4.0 / self._zoom_factor
-            h = 4.0 / self._zoom_factor
-            for p in self._current_building_path:
-                painter.drawEllipse(QPointF(p.x, p.y), w, h)
-
+            radius = 4.0 / self._zoom_factor
+            for point in self._current_building_path:
+                painter.drawEllipse(QPointF(point.x, point.y), radius, radius)
             painter.restore()
 
         if self._auto_path_points:
             painter.save()
-            # Draw a red circle for the start node
             painter.setBrush(Qt.GlobalColor.red)
             painter.setPen(Qt.NoPen)
-            w = 5.0 / self._zoom_factor
-            h = 5.0 / self._zoom_factor
-            for p in self._auto_path_points:
-                # Draw centered
-                painter.drawEllipse(QPointF(p[0] + 0.5, p[1] + 0.5), w, h)
+            radius = 5.0 / self._zoom_factor
+            for point in self._auto_path_points:
+                painter.drawEllipse(QPointF(point[0] + 0.5, point[1] + 0.5), radius, radius)
             painter.restore()
 
+    @override
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        pixmap = QPixmap.fromImage(self._image)
+        painter.scale(self._zoom_factor, self._zoom_factor)
+        painter.drawPixmap(0, 0, pixmap)
+
+        if self._show_grid:
+            self._draw_grid(painter)
+        self._draw_shapes(painter)
+        self._draw_building_and_auto_paths(painter)
         painter.end()
 
-    def _finalize_current_manual_path(self):
+    def _next_insert_index(self, shapes_list: list[Shape]) -> int:
+        if not self._selected_shapes:
+            return len(shapes_list)
+        indices = [shapes_list.index(s) for s in self._selected_shapes if s in shapes_list]
+        return max(indices) + 1 if indices else len(shapes_list)
+
+    def _finalize_current_manual_path(self) -> None:
         if len(self._current_building_path) >= 2:
             new_path = Path(self._current_building_path)
-
             old_original = list(self._original_shapes)
             old_selected = list(self._selected_shapes)
 
             new_original = list(self._original_shapes)
-            insert_index = len(new_original)
-            if self._selected_shapes:
-                # Find the max index of selected shapes
-                indices = [
-                    new_original.index(s) for s in self._selected_shapes if s in new_original
-                ]
-                if indices:
-                    insert_index = max(indices) + 1
-
-            new_original.insert(insert_index, new_path)
-            new_selected = list(self._selected_shapes)
+            new_original.insert(self._next_insert_index(new_original), new_path)
 
             command = UpdateShapesCommand(
                 self._partition_dialog,
                 self.tr("Add Manual Path"),
                 old_selected,
                 old_original,
-                new_selected,
+                list(self._selected_shapes),
                 new_original,
             )
             self._partition_dialog.undo_stack.push(command)
@@ -565,23 +561,115 @@ class ImageWidget(QWidget):
         self._current_building_path = []
         self.update()
 
-    def mousePressEvent(self, event: QMouseEvent):
+    def _handle_fill_click(self, shape: Rect) -> None:
+        if shape in self._selected_shapes:
+            return
+        # Partition Path objects are unhashable, so check membership via list.
+        selected_rects = {s for s in self._selected_shapes if isinstance(s, Rect)}
+        selected_paths = [s for s in self._selected_shapes if isinstance(s, Path)]
+
+        partial_partition: list[Shape] = []
+        for s in self._original_shapes:
+            if isinstance(s, Rect):
+                if s not in selected_rects:
+                    partial_partition.append(s)
+            elif s not in selected_paths:
+                partial_partition.append(s)
+
+        part = Partition(partial_partition)
+        part.walk_route(self._walk_mode, (shape.x, shape.y))
+        self._selected_shapes = self._selected_shapes + part.route
+        self._update_selected_shapes_cache()
+        self._partition_dialog.mark_dirty()
+
+    def _handle_manual_path_click(self, event: QMouseEvent, x: float, y: float) -> None:
+        if event.button() == Qt.MouseButton.RightButton:
+            if self._current_building_path:
+                self._current_building_path.pop()
+                self.update()
+            return
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+
+        if self._corner_position == ImageWidget.CornerPosition.TOP_RIGHT:
+            x += 1
+        elif self._corner_position == ImageWidget.CornerPosition.BOTTOM_LEFT:
+            y += 1
+        elif self._corner_position == ImageWidget.CornerPosition.BOTTOM_RIGHT:
+            x += 1
+            y += 1
+        self._current_building_path.append(Point(int(x), int(y)))
+        self.update()
+
+    def _handle_auto_path_click(self, event: QMouseEvent, x: float, y: float) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        px, py = int(x), int(y)
+        pixel_color = self._path_finder.get_pixel_color(px, py)
+        if pixel_color != self._partition_color:
+            logger.debug(
+                "Ignoring point: color=%#x != partition=%#x",
+                pixel_color,
+                self._partition_color,
+            )
+            return
+
+        self._auto_path_points.append((px, py))
+        self.update()
+
+        if len(self._auto_path_points) < 2:
+            return
+
+        start_node, end_node = self._auto_path_points
+        path_nodes = self._path_finder.find_shortest_pixel_path(
+            self._partition_color, start_node, end_node, use_weights=True
+        )
+        if path_nodes:
+            trimmed = self._path_finder.remove_redundant_points_from_start_and_end_nodes(path_nodes)
+            new_path = Path(self._path_finder.simplify_path_to_points(trimmed))
+
+            old_original = list(self._original_shapes)
+            old_selected = list(self._selected_shapes)
+            new_original = list(self._original_shapes)
+            new_original.insert(self._next_insert_index(new_original), new_path)
+
+            new_selected = list(self._selected_shapes)
+            if new_path not in new_selected:
+                new_selected.append(new_path)
+
+            command = UpdateShapesCommand(
+                self._partition_dialog,
+                self.tr("Add Auto Path"),
+                old_selected,
+                old_original,
+                new_selected,
+                new_original,
+            )
+            self._partition_dialog.undo_stack.push(command)
+            self._partition_dialog.mark_dirty()
+            self._partition_dialog._mode_actions[self.EditMode.PAINT].trigger()
+
+        self._auto_path_points = []
+        self.update()
+
+    @override
+    def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.MiddleButton:
             self._pan_last_pos = event.pos()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
 
-        if self._edit_mode not in [
+        if self._edit_mode not in (
             ImageWidget.EditMode.PAINT,
             ImageWidget.EditMode.FILL,
             ImageWidget.EditMode.ADD_MANUAL_PATH,
             ImageWidget.EditMode.ADD_AUTO_PATH,
-        ]:
+        ):
             event.ignore()
             return
 
-        if self._edit_mode in [ImageWidget.EditMode.PAINT, ImageWidget.EditMode.FILL]:
+        if self._edit_mode in (ImageWidget.EditMode.PAINT, ImageWidget.EditMode.FILL):
             self._undo_old_original = list(self._original_shapes)
             self._undo_old_selected = list(self._selected_shapes)
 
@@ -591,10 +679,10 @@ class ImageWidget(QWidget):
         y = pos.y() / self._zoom_factor
         shape = Rect(int(x), int(y))
 
-        if shape not in self._original_shapes and self._edit_mode not in [
+        if shape not in self._original_shapes and self._edit_mode not in (
             ImageWidget.EditMode.ADD_MANUAL_PATH,
             ImageWidget.EditMode.ADD_AUTO_PATH,
-        ]:
+        ):
             event.ignore()
             return
 
@@ -605,122 +693,14 @@ class ImageWidget(QWidget):
                 )
                 self._update_shape(shape)
             case ImageWidget.EditMode.FILL:
-                if shape in self._selected_shapes:
-                    # Could be a user error, when it clicks a pixel that it is already painted
-                    return
-                # Fix for unhashable Path objects (TypeError) and performance optimization for Rects
-                selected_rects = {s for s in self._selected_shapes if isinstance(s, Rect)}
-                selected_paths = [s for s in self._selected_shapes if isinstance(s, Path)]
-
-                partial_partition = []
-                for s in self._original_shapes:
-                    if isinstance(s, Rect):
-                        if s not in selected_rects:
-                            partial_partition.append(s)
-                    else:
-                        # Path or other unhashable shapes
-                        if s not in selected_paths:
-                            partial_partition.append(s)
-                # Create temporal partition
-                part = Partition(partial_partition)
-                part.walk_route(self._walk_mode, (shape.x, shape.y))
-                ordered_partition = part.route
-                self._selected_shapes = self._selected_shapes + ordered_partition
-                self._update_selected_shapes_cache()
-                self._partition_dialog.mark_dirty()
+                self._handle_fill_click(shape)
             case ImageWidget.EditMode.ADD_MANUAL_PATH:
-                if event.button() == Qt.MouseButton.RightButton:
-                    if self._current_building_path:
-                        self._current_building_path.pop()
-                        self.update()
-                elif event.button() == Qt.LeftButton:
-                    match self._corner_position:
-                        case ImageWidget.CornerPosition.TOP_LEFT:
-                            pass
-                        case ImageWidget.CornerPosition.TOP_RIGHT:
-                            x += 1
-                        case ImageWidget.CornerPosition.BOTTOM_LEFT:
-                            y += 1
-                        case ImageWidget.CornerPosition.BOTTOM_RIGHT:
-                            x += 1
-                            y += 1
-                    self._current_building_path.append(Point(int(x), int(y)))
-                    self.update()
+                self._handle_manual_path_click(event, x, y)
             case ImageWidget.EditMode.ADD_AUTO_PATH:
-                if event.button() == Qt.MouseButton.LeftButton:
-                    # Validate that the point has the same color as the partition
-                    pixel_color = self._path_finder.get_pixel_color(int(x), int(y))
-                    if pixel_color != self._partition_color:
-                        logger.debug(
-                            f"Ignoring point: color={pixel_color:#x} != partition={self._partition_color:#x}"
-                        )
-                        return
+                self._handle_auto_path_click(event, x, y)
 
-                    self._auto_path_points.append((int(x), int(y)))
-
-                    # Force update to show the visual mark for the first point
-                    self.update()
-
-                    if len(self._auto_path_points) == 2:
-                        start_node = self._auto_path_points[0]
-                        end_node = self._auto_path_points[1]
-
-                        # No need to re-validate colors here as we validated them on insertion
-                        path_nodes = self._path_finder.find_shortest_pixel_path(
-                            self._partition_color, start_node, end_node, use_weights=True
-                        )
-
-                        if path_nodes:
-                            path_nodes = (
-                                self._path_finder.remove_redundant_points_from_start_and_end_nodes(
-                                    path_nodes
-                                )
-                            )
-                            simplified_points = self._path_finder.simplify_path_to_points(
-                                path_nodes
-                            )
-                            new_path = Path(simplified_points)
-
-                            old_original = list(self._original_shapes)
-                            old_selected = list(self._selected_shapes)
-
-                            new_original = list(self._original_shapes)
-                            insert_index = len(new_original)
-                            if self._selected_shapes:
-                                indices = [
-                                    new_original.index(s)
-                                    for s in self._selected_shapes
-                                    if s in new_original
-                                ]
-                                if indices:
-                                    insert_index = max(indices) + 1
-
-                            new_original.insert(insert_index, new_path)
-
-                            # Update selection to include the new path
-                            new_selected = list(self._selected_shapes)
-                            if new_path not in new_selected:
-                                new_selected.append(new_path)
-
-                            command = UpdateShapesCommand(
-                                self._partition_dialog,
-                                self.tr("Add Auto Path"),
-                                old_selected,
-                                old_original,
-                                new_selected,
-                                new_original,
-                            )
-                            self._partition_dialog.undo_stack.push(command)
-                            self._partition_dialog.mark_dirty()
-
-                            # Switch back to Paint mode
-                            self._partition_dialog._mode_actions[self.EditMode.PAINT].trigger()
-
-                        # Clear points (removes visual mark) and update
-                        self._auto_path_points = []
-                        self.update()
-
-    def mouseMoveEvent(self, event: QMouseEvent):
+    @override
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if event.buttons() & Qt.MouseButton.MiddleButton and self._pan_last_pos:
             scroll_area = self._partition_dialog._scroll_area
             h_bar = scroll_area.horizontalScrollBar()
@@ -734,9 +714,7 @@ class ImageWidget(QWidget):
             event.accept()
             return
 
-        if self._edit_mode not in [
-            ImageWidget.EditMode.PAINT,
-        ]:
+        if self._edit_mode != ImageWidget.EditMode.PAINT:
             event.ignore()
             return
 
@@ -744,21 +722,17 @@ class ImageWidget(QWidget):
         pos = event.pos()
         x = pos.x() / self._zoom_factor
         y = pos.y() / self._zoom_factor
-        shape = Rect(int(x), int(y))
+        self._update_shape(Rect(int(x), int(y)))
 
-        self._update_shape(shape)
-
-    def mouseReleaseEvent(self, event: QMouseEvent):
+    @override
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.MiddleButton:
             self._pan_last_pos = None
             self.unsetCursor()
             event.accept()
             return
 
-        if self._edit_mode not in [
-            ImageWidget.EditMode.PAINT,
-            ImageWidget.EditMode.FILL,
-        ]:
+        if self._edit_mode not in (ImageWidget.EditMode.PAINT, ImageWidget.EditMode.FILL):
             event.ignore()
             return
 
@@ -772,10 +746,9 @@ class ImageWidget(QWidget):
         if (self._undo_old_original != full_shapes) or (
             self._undo_old_selected != self._selected_shapes
         ):
-            # Capture the new selected shapes before restoring
             new_selected = list(self._selected_shapes)
 
-            # Temporarily restore lists so the command's redo() can apply them
+            # Restore lists temporarily so UpdateShapesCommand.redo() applies the new state.
             self._original_shapes = list(self._undo_old_original)
             self._selected_shapes = list(self._undo_old_selected)
 
@@ -790,7 +763,8 @@ class ImageWidget(QWidget):
             self._partition_dialog.undo_stack.push(command)
             self._partition_dialog.mark_dirty()
 
-    def mouseDoubleClickEvent(self, event: QMouseEvent):
+    @override
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         if self._edit_mode != ImageWidget.EditMode.ADD_MANUAL_PATH:
             event.ignore()
             return
@@ -799,65 +773,112 @@ class ImageWidget(QWidget):
             self._finalize_current_manual_path()
             event.accept()
 
-    def sizeHint(self):
+    @override
+    def sizeHint(self) -> QSize:
         return QSize(
-            self._image.size().width() * self._zoom_factor,
-            self._image.size().height() * self._zoom_factor,
+            int(self._image.size().width() * self._zoom_factor),
+            int(self._image.size().height() * self._zoom_factor),
         )
 
 
 class PartitionDialog(QDialog):
-    def __init__(self, image: QImage, partition: Partition):
-        super().__init__()
+    """Modal dialog for editing, reordering, and optimizing partition stitch routes."""
 
+    def __init__(self, image: QImage, partition: Partition) -> None:
+        """Initializes the instance.
+
+        Args:
+            image: Backing layer bitmap image.
+            partition: Partition whose route and color are edited.
+        """
+        super().__init__()
         self.setWindowTitle(self.tr("Partition Editor"))
         shapes = partition.route
 
-        # Create local undo stack
         self._undo_stack = QUndoStack(self)
-
-        # Create Image Widget
         self._image_widget = ImageWidget(self, image, shapes, partition.color)
 
-        #  Wrap ImageWidget in a QScrollArea to handle zooming
         self._scroll_area = QScrollArea()
         self._scroll_area.setWidget(self._image_widget)
-        # Let the widget's sizeHint dictate the size, don't stretch it.
         self._scroll_area.setWidgetResizable(False)
-        # A dark background for the scroll area looks better.
         self._scroll_area.setBackgroundRole(QPalette.ColorRole.Dark)
 
-        # Create List Widget
         self._list_widget = QListWidget()
         self._list_widget.installEventFilter(self)
         self._list_widget.viewport().installEventFilter(self)
         self._populate_list_widget(shapes)
         self._connect_list_widget()
 
-        self._mode_actions = {}
-        self._fill_mode_actions = {}
-        self._corner_actions = {}
+        self._mode_actions: dict[ImageWidget.EditMode, QAction] = {}
+        self._fill_mode_actions: dict[Partition.WalkMode, QAction] = {}
+        self._corner_actions: dict[ImageWidget.CornerPosition, QAction] = {}
 
-        self._edit_mode = None
+        self._edit_mode: ImageWidget.EditMode | None = None
         self._set_edit_mode(ImageWidget.EditMode.PAINT)
-
         self._is_dirty = False
 
-        # Layouts
-        image_list_layout = QHBoxLayout()
-        image_list_layout.addWidget(self._scroll_area, 1)
-        image_list_layout.addWidget(self._list_widget, 0)
+        toolbar = self._build_toolbar()
+        self._setup_layout(toolbar)
+        self._resize_dialog()
 
+    def _build_toolbar(self) -> QToolBar:
         toolbar = QToolBar()
+        self._add_mode_actions(toolbar)
+        toolbar.addSeparator()
+        self._add_fill_mode_actions(toolbar)
+        toolbar.addSeparator()
+        self._add_corner_actions(toolbar)
+        toolbar.addSeparator()
 
-        # Edit modes
-        action_modes = [
+        zoom_actions = (
+            (self.tr("Zoom In"), "zoom-in", QKeySequence.StandardKey.ZoomIn, self._on_zoom_in),
             (
-                ImageWidget.EditMode.PAINT,
-                self.tr("Paint"),
-                "draw-freehand-symbolic.svg",
-                "P",
+                self.tr("Zoom Out"),
+                "zoom-out",
+                QKeySequence.StandardKey.ZoomOut,
+                self._on_zoom_out,
             ),
+        )
+        for text, icon_name, key_sequence, slot in zoom_actions:
+            action = QAction(QIcon.fromTheme(icon_name), text, self)
+            action.setShortcut(key_sequence)
+            action.triggered.connect(slot)
+            toolbar.addAction(action)
+
+        self._action_show_grid = QAction(
+            create_icon_from_svg(":/icons/svg/actions/show-grid-symbolic.svg", ICON_SIZE),
+            self.tr("Show Grid"),
+            self,
+        )
+        self._action_show_grid.setCheckable(True)
+        self._action_show_grid.toggled.connect(self._on_action_show_grid)
+        toolbar.addAction(self._action_show_grid)
+
+        self._action_optimize = QAction(
+            create_icon_from_svg(":/icons/svg/actions/simplify-symbolic.svg", ICON_SIZE),
+            self.tr("Optimize Route"),
+            self,
+        )
+        self._action_optimize.setShortcut(QKeySequence("O"))
+        self._action_optimize.setToolTip(self.tr("Optimize Stitch Route (O)"))
+        self._action_optimize.triggered.connect(self._on_action_optimize)
+        toolbar.addAction(self._action_optimize)
+        toolbar.addSeparator()
+
+        undo_action = self._undo_stack.createUndoAction(self, self.tr("Undo"))
+        undo_action.setShortcut(QKeySequence.StandardKey.Undo)
+        undo_action.setIcon(QIcon.fromTheme("edit-undo"))
+        toolbar.addAction(undo_action)
+
+        redo_action = self._undo_stack.createRedoAction(self, self.tr("Redo"))
+        redo_action.setShortcut(QKeySequence.StandardKey.Redo)
+        redo_action.setIcon(QIcon.fromTheme("edit-redo"))
+        toolbar.addAction(redo_action)
+        return toolbar
+
+    def _add_mode_actions(self, toolbar: QToolBar) -> None:
+        action_modes = (
+            (ImageWidget.EditMode.PAINT, self.tr("Paint"), "draw-freehand-symbolic.svg", "P"),
             (
                 ImageWidget.EditMode.ADD_AUTO_PATH,
                 self.tr("Add Auto Path"),
@@ -870,66 +891,45 @@ class PartitionDialog(QDialog):
                 "path-mode-polyline-symbolic.svg",
                 "M",
             ),
-            (
-                ImageWidget.EditMode.FILL,
-                self.tr("Fill"),
-                "color-fill-symbolic.svg",
-                "F",
-            ),
-            (
-                ImageWidget.EditMode.SELECT,
-                self.tr("Select"),
-                "dialog-layers-symbolic.svg",
-                "S",
-            ),
-        ]
-        for mode in action_modes:
-            path = f":/icons/svg/actions/{mode[2]}"
-            icon = create_icon_from_svg(path, ICON_SIZE)
-            action = QAction(icon, mode[1], self)
-            action.setShortcut(QKeySequence(mode[3]))
-            action.setToolTip(f"{mode[1]} ({mode[3]})")
-            toolbar.addAction(action)
+            (ImageWidget.EditMode.FILL, self.tr("Fill"), "color-fill-symbolic.svg", "F"),
+            (ImageWidget.EditMode.SELECT, self.tr("Select"), "dialog-layers-symbolic.svg", "S"),
+        )
+        for mode_id, label, icon_file, shortcut in action_modes:
+            icon = create_icon_from_svg(f":/icons/svg/actions/{icon_file}", ICON_SIZE)
+            action = QAction(icon, label, self)
+            action.setShortcut(QKeySequence(shortcut))
+            action.setToolTip(f"{label} ({shortcut})")
             action.setCheckable(True)
+            action.setData(mode_id)
             action.triggered.connect(self._on_action_edit_mode)
-            action.setData(mode[0])
-            self._mode_actions[mode[0]] = action
+            toolbar.addAction(action)
+            self._mode_actions[mode_id] = action
         self._mode_actions[ImageWidget.EditMode.PAINT].setChecked(True)
 
-        toolbar.addSeparator()
-
-        # Fill modes
-        fill_modes = [
-            (
-                Partition.WalkMode.SPIRAL_CW,
-                self.tr("Spiral CW"),
-                "arrow-clockwise-pixem.svg",
-            ),
+    def _add_fill_mode_actions(self, toolbar: QToolBar) -> None:
+        fill_modes = (
+            (Partition.WalkMode.SPIRAL_CW, self.tr("Spiral CW"), "arrow-clockwise-pixem.svg"),
             (
                 Partition.WalkMode.SPIRAL_CCW,
                 self.tr("Spiral CCW"),
                 "arrow-counter-clockwise-pixem.svg",
             ),
             (Partition.WalkMode.RANDOM, self.tr("Random"), "randomize-symbolic.svg"),
-        ]
-
-        for mode in fill_modes:
-            path = f":/icons/svg/actions/{mode[2]}"
-            icon = create_icon_from_svg(path, ICON_SIZE)
-            action = QAction(icon, mode[1], self)
-            toolbar.addAction(action)
+        )
+        for walk_mode, label, icon_file in fill_modes:
+            icon = create_icon_from_svg(f":/icons/svg/actions/{icon_file}", ICON_SIZE)
+            action = QAction(icon, label, self)
             action.setCheckable(True)
-            action.triggered.connect(self._on_action_fill_mode)
-            action.setData(mode[0])
-            # Only enable them when "fill mode" is enabled
+            action.setData(walk_mode)
+            # Only enabled when Fill mode is active.
             action.setEnabled(False)
-            self._fill_mode_actions[mode[0]] = action
+            action.triggered.connect(self._on_action_fill_mode)
+            toolbar.addAction(action)
+            self._fill_mode_actions[walk_mode] = action
         self._fill_mode_actions[Partition.WalkMode.SPIRAL_CW].setChecked(True)
 
-        toolbar.addSeparator()
-
-        # Corner positions
-        corner_positions = [
+    def _add_corner_actions(self, toolbar: QToolBar) -> None:
+        corner_positions = (
             (
                 ImageWidget.CornerPosition.TOP_LEFT,
                 self.tr("Top-Left"),
@@ -950,75 +950,23 @@ class PartitionDialog(QDialog):
                 self.tr("Bottom-Right"),
                 "boundingbox_bottom_right-symbolic.svg",
             ),
-        ]
-        for pos in corner_positions:
-            # FIXME: Use better icons
-            path = f":/icons/svg/actions/{pos[2]}"
-            icon = create_icon_from_svg(path, ICON_SIZE)
-            action = QAction(icon, pos[1], self)
-            toolbar.addAction(action)
+        )
+        for pos_id, label, icon_file in corner_positions:
+            icon = create_icon_from_svg(f":/icons/svg/actions/{icon_file}", ICON_SIZE)
+            action = QAction(icon, label, self)
             action.setCheckable(True)
-            action.triggered.connect(self._on_action_corner_position)
-            action.setData(pos[0])
+            action.setData(pos_id)
             action.setEnabled(False)
-            self._corner_actions[pos[0]] = action
+            action.triggered.connect(self._on_action_corner_position)
+            toolbar.addAction(action)
+            self._corner_actions[pos_id] = action
         self._corner_actions[ImageWidget.CornerPosition.TOP_LEFT].setChecked(True)
 
-        toolbar.addSeparator()
-        zoom_actions = [
-            (
-                self.tr("Zoom In"),
-                "zoom-in",
-                QKeySequence.StandardKey.ZoomIn,
-                self._on_zoom_in,
-            ),
-            (
-                self.tr("Zoom Out"),
-                "zoom-out",
-                QKeySequence.StandardKey.ZoomOut,
-                self._on_zoom_out,
-            ),
-        ]
-        for text, icon_name, key_sequence, slot in zoom_actions:
-            action = QAction(QIcon.fromTheme(icon_name), text, self)
-            action.setShortcut(key_sequence)
-            toolbar.addAction(action)
-            action.triggered.connect(slot)
+    def _setup_layout(self, toolbar: QToolBar) -> None:
+        image_list_layout = QHBoxLayout()
+        image_list_layout.addWidget(self._scroll_area, 1)
+        image_list_layout.addWidget(self._list_widget, 0)
 
-        # Create Buttons
-        self._action_show_grid = QAction(
-            create_icon_from_svg(":/icons/svg/actions/show-grid-symbolic.svg", ICON_SIZE),
-            self.tr("Show Grid"),
-            self,
-        )
-        self._action_show_grid.setCheckable(True)
-        self._action_show_grid.toggled.connect(self._on_action_show_grid)
-        toolbar.addAction(self._action_show_grid)
-
-        # Optimize Route Action
-        self._action_optimize = QAction(
-            create_icon_from_svg(":/icons/svg/actions/simplify-symbolic.svg", ICON_SIZE),
-            self.tr("Optimize Route"),
-            self,
-        )
-        self._action_optimize.setShortcut(QKeySequence("O"))
-        self._action_optimize.setToolTip(self.tr("Optimize Stitch Route (O)"))
-        self._action_optimize.triggered.connect(self._on_action_optimize)
-        toolbar.addAction(self._action_optimize)
-
-        toolbar.addSeparator()
-
-        undo_action = self._undo_stack.createUndoAction(self, self.tr("Undo"))
-        undo_action.setShortcut(QKeySequence.StandardKey.Undo)
-        undo_action.setIcon(QIcon.fromTheme("edit-undo"))
-        toolbar.addAction(undo_action)
-
-        redo_action = self._undo_stack.createRedoAction(self, self.tr("Redo"))
-        redo_action.setShortcut(QKeySequence.StandardKey.Redo)
-        redo_action.setIcon(QIcon.fromTheme("edit-redo"))
-        toolbar.addAction(redo_action)
-
-        # Create Buttons
         button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         button_box.accepted.connect(self.accept)
         button_box.rejected.connect(self.reject)
@@ -1028,138 +976,102 @@ class PartitionDialog(QDialog):
         main_layout.addWidget(toolbar)
         main_layout.addLayout(image_list_layout)
         main_layout.addWidget(button_box)
-
         self.setLayout(main_layout)
-
-        self._resize_dialog()
 
     @property
     def undo_stack(self) -> QUndoStack:
+        """The local undo stack for partition edits."""
         return self._undo_stack
 
-    def _connect_list_widget(self):
+    def _connect_list_widget(self) -> None:
         self._list_widget.model().rowsMoved.connect(self._on_rows_moved)
         self._list_widget.itemSelectionChanged.connect(self._on_item_selection_changed)
 
-    def _disconnect_list_widget(self):
+    def _disconnect_list_widget(self) -> None:
         self._list_widget.model().rowsMoved.disconnect(self._on_rows_moved)
         self._list_widget.itemSelectionChanged.disconnect(self._on_item_selection_changed)
 
-    def _populate_list_widget(self, shapes: list[Shape]):
-        # precondition: list_widget should not have "connected" slots.
+    def _populate_list_widget(self, shapes: list[Shape]) -> None:
+        # Precondition: list widget signals must be disconnected.
         for i, shape in enumerate(shapes):
-            if isinstance(shape, Rect):
-                item = QListWidgetItem(f"{i} - Rect({shape.x}, {shape.y})")
-                self._list_widget.addItem(item)
-                item.setData(Qt.UserRole, shape)
-            elif isinstance(shape, Path):
-                item = QListWidgetItem(f"{i} - Path({shape.path})")
-                self._list_widget.addItem(item)
-                item.setData(Qt.UserRole, shape)
-            else:
-                raise TypeError(f"Unknown shape: {shape}")
+            item = QListWidgetItem(_format_shape_label(i, shape))
+            self._list_widget.addItem(item)
+            item.setData(Qt.UserRole, shape)
 
-    def _set_edit_mode(self, mode: ImageWidget.EditMode):
-        if mode != self._edit_mode:
-            self._edit_mode = mode
-            self._image_widget.set_edit_mode(mode)
+    def _set_edit_mode(self, mode: ImageWidget.EditMode) -> None:
+        if mode == self._edit_mode:
+            return
+        self._edit_mode = mode
+        self._image_widget.set_edit_mode(mode)
 
-            match mode:
-                case ImageWidget.EditMode.PAINT:
-                    self._list_widget.setDragDropMode(QListWidget.NoDragDrop)
-                    self._list_widget.setSelectionMode(QListWidget.ContiguousSelection)
-                case ImageWidget.EditMode.ADD_MANUAL_PATH:
-                    self._list_widget.setDragDropMode(QListWidget.NoDragDrop)
-                    self._list_widget.setSelectionMode(QListWidget.ContiguousSelection)
-                case ImageWidget.EditMode.ADD_AUTO_PATH:
-                    self._list_widget.setDragDropMode(QListWidget.NoDragDrop)
-                    self._list_widget.setSelectionMode(QListWidget.ContiguousSelection)
-                case ImageWidget.EditMode.FILL:
-                    self._list_widget.setDragDropMode(QListWidget.NoDragDrop)
-                    self._list_widget.setSelectionMode(QListWidget.ContiguousSelection)
-                case ImageWidget.EditMode.SELECT:
-                    self._list_widget.setDragDropMode(QListWidget.InternalMove)
-                    self._list_widget.setSelectionMode(QListWidget.ExtendedSelection)
+        if mode == ImageWidget.EditMode.SELECT:
+            self._list_widget.setDragDropMode(QListWidget.InternalMove)
+            self._list_widget.setSelectionMode(QListWidget.ExtendedSelection)
+        else:
+            self._list_widget.setDragDropMode(QListWidget.NoDragDrop)
+            self._list_widget.setSelectionMode(QListWidget.ContiguousSelection)
 
-            enabled = mode == ImageWidget.EditMode.FILL
-            self._enable_fill_mode_actions(enabled)
+        self._enable_fill_mode_actions(mode == ImageWidget.EditMode.FILL)
+        self._enable_corner_actions(mode == ImageWidget.EditMode.ADD_MANUAL_PATH)
 
-            enabled = mode == ImageWidget.EditMode.ADD_MANUAL_PATH
-            self._enable_corner_actions(enabled)
-
-    def _enable_fill_mode_actions(self, enabled: bool):
+    def _enable_fill_mode_actions(self, enabled: bool) -> None:
         for action in self._fill_mode_actions.values():
             action.setEnabled(enabled)
 
-    def _enable_corner_actions(self, enabled: bool):
+    def _enable_corner_actions(self, enabled: bool) -> None:
         for action in self._corner_actions.values():
             action.setEnabled(enabled)
 
-    def _set_walk_mode(self, mode: Partition.WalkMode):
+    def _set_walk_mode(self, mode: Partition.WalkMode) -> None:
         self._image_widget.set_walk_mode(mode)
 
-    def _set_corner_position(self, position: ImageWidget.CornerPosition):
+    def _set_corner_position(self, position: ImageWidget.CornerPosition) -> None:
         self._image_widget.set_corner_position(position)
 
+    def _select_exclusive_action(
+        self,
+        actions: dict[_ActionKeyT, QAction],
+        setter: Callable[[_ActionKeyT], None],
+    ) -> None:
+        sender = self.sender()
+        if not isinstance(sender, QAction) or sender not in actions.values():
+            logger.warning("Unknown action: %s", sender)
+            return
+        for action in actions.values():
+            action.setChecked(False)
+        sender.setChecked(True)
+        setter(sender.data())
+
     @Slot()
-    def _on_zoom_in(self):
+    def _on_zoom_in(self) -> None:
         self._image_widget.zoom_in()
 
     @Slot()
-    def _on_zoom_out(self):
+    def _on_zoom_out(self) -> None:
         self._image_widget.zoom_out()
 
     @Slot()
-    def _on_action_edit_mode(self, value):
-        sender: QAction = self.sender()
-        if sender not in self._mode_actions.values():
-            logger.warning(f"Unknown actions {sender}")
-            return
-        for action in self._mode_actions.values():
-            action.setChecked(False)
-
-        sender.setChecked(True)
-
-        mode: ImageWidget.EditMode = sender.data()
-        self._set_edit_mode(mode)
+    def _on_action_edit_mode(self, value: bool = False) -> None:
+        self._select_exclusive_action(self._mode_actions, self._set_edit_mode)
 
     @Slot()
-    def _on_action_fill_mode(self, value):
-        sender: QAction = self.sender()
-        if sender not in self._fill_mode_actions.values():
-            logger.warning("Unknown actions {sender}")
-            return
-        for action in self._fill_mode_actions.values():
-            action.setChecked(False)
-        sender.setChecked(True)
-
-        mode: Partition.WalkMode = sender.data()
-        self._set_walk_mode(mode)
+    def _on_action_fill_mode(self, value: bool = False) -> None:
+        self._select_exclusive_action(self._fill_mode_actions, self._set_walk_mode)
 
     @Slot()
-    def _on_action_corner_position(self, value):
-        sender: QAction = self.sender()
-        if sender not in self._corner_actions.values():
-            logger.warning("Unknown actions {sender}")
-            return
-        for action in self._corner_actions.values():
-            action.setChecked(False)
-        sender.setChecked(True)
+    def _on_action_corner_position(self, value: bool = False) -> None:
+        self._select_exclusive_action(self._corner_actions, self._set_corner_position)
 
-        position: ImageWidget.CornerPosition = sender.data()
-        self._set_corner_position(position)
-
-    @Slot()
-    def _on_action_show_grid(self, checked):
+    @Slot(bool)
+    def _on_action_show_grid(self, checked: bool) -> None:
         self._image_widget.set_show_grid(checked)
 
     @Slot()
-    def _on_action_optimize(self):
-        """Optimize the stitch route for the selected shapes (or all shapes if selection is empty)."""
+    def _on_action_optimize(self) -> None:
+        """Optimizes the stitch route for selected shapes, or all shapes when none are selected."""
         old_original = list(self._image_widget._original_shapes)
         old_selected = list(self._image_widget._selected_shapes)
 
-        # Determine target shapes for optimization
         if old_selected:
             target_shapes = old_selected
             try:
@@ -1170,28 +1082,21 @@ class PartitionDialog(QDialog):
             target_shapes = old_original
             insert_index = 0
 
-        # Filter only Rect shapes from the target
         rects = [s for s in target_shapes if isinstance(s, Rect)]
         if not rects:
             logger.info("No pixels (Rect shapes) selected for optimization.")
             return
 
-        # Run optimization
         color = self._image_widget._partition_color
         new_sub_route = self._image_widget._path_finder.optimize_route(color, rects)
 
-        # Build new original list
         new_original = list(old_original)
         if old_selected:
-            # Remove all selected shapes from original shapes list
-            for s in old_selected:
-                if s in new_original:
-                    new_original.remove(s)
-            # Insert the new optimized sub-route at the insertion point
+            for shape in old_selected:
+                if shape in new_original:
+                    new_original.remove(shape)
             for i, shape in enumerate(new_sub_route):
                 new_original.insert(insert_index + i, shape)
-
-            # As answer A3 requested: Select all shapes in the new optimized route
             new_selected = list(new_sub_route)
         else:
             new_original = new_sub_route
@@ -1209,12 +1114,11 @@ class PartitionDialog(QDialog):
             self._undo_stack.push(command)
 
     @Slot()
-    def _on_rows_moved(self, parent, start, end, destination):
-        new_shapes = []
-        for row in range(self._list_widget.count()):
-            item = self._list_widget.item(row)
-            shape = item.data(Qt.UserRole)
-            new_shapes.append(shape)
+    def _on_rows_moved(self, parent: object, start: int, end: int, destination: object) -> None:
+        new_shapes = [
+            self._list_widget.item(row).data(Qt.UserRole)
+            for row in range(self._list_widget.count())
+        ]
 
         old_original = list(self._image_widget._original_shapes)
         old_selected = list(self._image_widget._selected_shapes)
@@ -1232,16 +1136,17 @@ class PartitionDialog(QDialog):
             self.mark_dirty()
 
     @Slot()
-    def _on_item_selection_changed(self):
+    def _on_item_selection_changed(self) -> None:
         selected_items = self._list_widget.selectedItems()
         selected_shapes = [item.data(Qt.UserRole) for item in selected_items]
         self._image_widget.set_selected_shapes(selected_shapes)
-        # logger.info(f"Current Index: {self._list_widget.currentIndex()}")
 
-    def mark_dirty(self):
+    def mark_dirty(self) -> None:
+        """Marks the partition editor as having unsaved route modifications."""
         self._is_dirty = True
 
-    def reject(self):
+    @override
+    def reject(self) -> None:
         if not self._undo_stack.isClean():
             ret = QMessageBox.question(
                 self,
@@ -1255,37 +1160,33 @@ class PartitionDialog(QDialog):
 
         super().reject()
 
-    def update_shapes(self, selected_shapes: list[Shape], full_shapes: list[Shape]):
-        """
-        Update the selected shapes in the list widget.
-        Called from ImageWidget or UpdateShapesCommand.
+    def update_shapes(self, selected_shapes: list[Shape], full_shapes: list[Shape]) -> None:
+        """Synchronizes the shape list widget with updated selection and route order.
+
+        Args:
+            selected_shapes: Shapes currently highlighted in the editor.
+            full_shapes: Complete ordered list of shapes in the partition.
         """
         self._disconnect_list_widget()
 
-        # Remove extra items
         while self._list_widget.count() > len(full_shapes):
             self._list_widget.takeItem(self._list_widget.count() - 1)
 
-        lastest_selected_item = None
+        latest_selected_item = None
         for i, shape in enumerate(full_shapes):
             item = self._list_widget.item(i)
             if item is None:
                 item = QListWidgetItem()
                 self._list_widget.addItem(item)
 
-            if isinstance(shape, Rect):
-                item.setText(f"{i} - Rect({shape.x}, {shape.y})")
-            elif isinstance(shape, Path):
-                item.setText(f"{i} - Path({shape.path})")
-            else:
-                raise TypeError(f"Unknown shape: {shape}")
+            item.setText(_format_shape_label(i, shape))
             item.setData(Qt.UserRole, shape)
             selected = shape in selected_shapes
             item.setSelected(selected)
             if selected:
-                lastest_selected_item = item
-        if lastest_selected_item is not None:
-            index = self._list_widget.indexFromItem(lastest_selected_item)
+                latest_selected_item = item
+        if latest_selected_item is not None:
+            index = self._list_widget.indexFromItem(latest_selected_item)
             self._list_widget.selectionModel().setCurrentIndex(
                 index, QItemSelectionModel.SelectCurrent
             )
@@ -1293,26 +1194,23 @@ class PartitionDialog(QDialog):
         self._connect_list_widget()
 
     def get_route(self) -> list[Shape]:
-        """
-        Return the route.
-        Called from MainWindow.
-        """
-        route = [
+        """Returns the current ordered shape route from the list widget."""
+        return [
             self._list_widget.item(i).data(Qt.UserRole) for i in range(self._list_widget.count())
         ]
-        return route
 
-    def eventFilter(self, source, event):
+    @override
+    def eventFilter(self, source: QObject, event: QEvent) -> bool:
         if event.type() == QEvent.Type.KeyPress and source is self._list_widget:
+            assert isinstance(event, QKeyEvent)
             key = event.key()
-            modifiers = event.modifiers()
-            is_shift_pressed = modifiers & Qt.KeyboardModifier.ShiftModifier
+            is_shift_pressed = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
 
-            if key in [Qt.Key.Key_Delete, Qt.Key.Key_Backspace]:
+            if key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
                 self._image_widget.delete_selection()
                 return True
-            elif (
-                key in [Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right]
+            if (
+                key in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Left, Qt.Key.Key_Right)
                 and is_shift_pressed
             ):
                 self._image_widget.handle_shift_selection(key)
@@ -1320,14 +1218,13 @@ class PartitionDialog(QDialog):
         elif event.type() == QEvent.Type.MouseButtonPress and (
             source is self._list_widget or source is self._list_widget.viewport()
         ):
+            assert isinstance(event, QMouseEvent)
             if event.button() == Qt.MouseButton.RightButton:
                 item = self._list_widget.itemAt(event.pos())
                 if item:
                     row = self._list_widget.row(item)
-
                     self._disconnect_list_widget()
 
-                    # Create a range selection from the first item to the clicked item
                     top_index = self._list_widget.model().index(0, 0)
                     bottom_index = self._list_widget.model().index(row, 0)
                     selection = QItemSelection(top_index, bottom_index)
@@ -1338,33 +1235,18 @@ class PartitionDialog(QDialog):
                     self._list_widget.selectionModel().setCurrentIndex(
                         bottom_index, QItemSelectionModel.Current
                     )
-
-                    # Manually trigger update since we disconnected signals
                     self._on_item_selection_changed()
                     self._connect_list_widget()
-
                     return True
         return super().eventFilter(source, event)
 
-    def _resize_dialog(self):
-        """
-        Resize the dialog to fit the image and the list widget.
-        The max size is 90% of the available screen geometry.
-        """
-        # Calculate available geometry (screen size)
+    def _resize_dialog(self) -> None:
         screen_geometry = QGuiApplication.primaryScreen().availableGeometry()
         max_width = int(screen_geometry.width() * 0.9)
         max_height = int(screen_geometry.height() * 0.9)
 
-        # Calculate desired size
-        # Image width + ListWidget width + Margins
-        # FIXME: Hardcoded values for margins
+        # FIXME: Hardcoded values for margins.
         width = self._image_widget.sizeHint().width() + self._list_widget.sizeHint().width() + 60
-        # Image height + Toolbar + Buttons + Margins
         height = self._image_widget.sizeHint().height() + 100
 
-        # Clamp to screen size
-        width = min(width, max_width)
-        height = min(height, max_height)
-
-        self.resize(width, height)
+        self.resize(min(width, max_width), min(height, max_height))

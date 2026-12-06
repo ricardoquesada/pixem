@@ -1,6 +1,8 @@
 # Pixem
 # Copyright 2024 - Ricardo Quesada
 
+"""Image encoding, PETSCII bitmap text rendering, SVG icons, and geometry helpers."""
+
 import base64
 import logging
 import math
@@ -12,20 +14,19 @@ from PySide6.QtSvg import QSvgRenderer
 logger = logging.getLogger(__name__)
 
 
-def qimage_to_base64_string(image: QImage, fmt: str = "PNG") -> str | None:
-    """
-    Encodes a QImage to a Base64 string.
+def qimage_to_base64_string(image: QImage | None, fmt: str = "PNG") -> str | None:
+    """Encodes a ``QImage`` as a Base64 string.
 
     Args:
-        image: The QImage to encode.
-        fmt: The image format to use (e.g., "PNG", "JPEG"). Defaults to "PNG".
+        image: The ``QImage`` to encode, or None.
+        fmt: Image format name (e.g., ``"PNG"``, ``"JPEG"``). Defaults to ``"PNG"``.
 
     Returns:
-        A Base64-encoded string of the image, None if the input image is None,
-        or an empty string if an encoding error occurs.
+        A Base64-encoded image string, None if ``image`` is None, or an empty
+        string if encoding fails.
     """
     if image is None:
-        logger.info("Image is None, returning empty Image")
+        logger.info("Image is None, returning None")
         return None
 
     try:
@@ -33,37 +34,35 @@ def qimage_to_base64_string(image: QImage, fmt: str = "PNG") -> str | None:
         buffer = QBuffer(byte_array)
         buffer.open(QIODevice.OpenModeFlag.WriteOnly)
         image.save(buffer, fmt)
-        encoded_string = base64.b64encode(byte_array.data()).decode("utf-8")
-        return encoded_string
-    except (TypeError, ValueError, RuntimeError, AttributeError, OSError) as e:
-        logger.error(f"Error encoding QImage: {e}")
+        return base64.b64encode(byte_array.data()).decode("utf-8")
+    except (TypeError, ValueError, RuntimeError, AttributeError, OSError) as exc:
+        logger.error("Error encoding QImage: %s", exc)
         return ""
 
 
 def base64_string_to_qimage(base64_string: str) -> QImage:
-    """
-    Decodes a Base64 string to a QImage.
+    """Decodes a Base64 string to a ``QImage``.
 
     Args:
-        base64_string: The Base64 string representing the image.
+        base64_string: Base64-encoded image payload.
 
     Returns:
-        A QImage, or a null QImage if an error occurs.
+        Decoded ``QImage``, or a null ``QImage`` if decoding fails.
     """
     try:
         image_bytes = base64.b64decode(base64_string)
         qimage = QImage()
         qimage.loadFromData(QByteArray(image_bytes))
         return qimage
-    except (ValueError, TypeError, RuntimeError) as e:
-        logger.error(f"Error decoding Base64 string: {e}")
-        return QImage()  # Return a null QImage on error
+    except (ValueError, TypeError, RuntimeError) as exc:
+        logger.error("Error decoding Base64 string: %s", exc)
+        return QImage()
 
 
-# Table taken from Contiki OS
+# Table taken from Contiki OS:
 # https://github.com/contiki-os/contiki/blob/master/core/lib/petsciiconv.c
 # fmt: off
-_ascii2petscii_table = [
+_ASCII_TO_PETSCII_TABLE = (
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x14, 0x09, 0x0D, 0x11, 0x93, 0x0A, 0x0E, 0x0F,
     0x10, 0x0B, 0x12, 0x13, 0x08, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F,
     0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F,
@@ -72,41 +71,35 @@ _ascii2petscii_table = [
     0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0xD9, 0xDA, 0x5B, 0x5C, 0x5D, 0x5E, 0x5F,
     0xC0, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F,
     0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0xDB, 0xDD, 0xDD, 0x5E, 0xDF,
-]
+)
 # fmt: on
 
 
-def _ascii_to_petscii_screencode(ascii_chr: chr) -> int | None:
-    """
-    Converts an ASCII character to its Commodore 64 screen code equivalent.
-
-    This uses a lookup table to convert the ASCII value to PETSCII, and then
-    applies the logic to convert PETSCII to the screen code used for POKEing
-    to screen memory.
+def _ascii_to_petscii_screencode(ascii_chr: str) -> int | None:
+    """Converts a single ASCII character to its Commodore 64 screen code.
 
     Args:
-        ascii_chr: The ASCII character to convert.
+        ascii_chr: Single-character string to convert.
 
     Returns:
-        The corresponding C64 screen code as an integer, or None if the
-        input is invalid.
+        C64 screen code as an integer, or None if ``ascii_chr`` is not a single
+        7-bit ASCII character.
     """
     if len(ascii_chr) != 1:
-        logger.warning(f"Invalid ASCII value: {ascii_chr}")
+        logger.warning("Invalid ASCII value: %s", ascii_chr)
         return None
 
     ascii_val = ord(ascii_chr)
     if ascii_val >= 128:
         return None
 
-    petscii = _ascii2petscii_table[ascii_val]
+    petscii = _ASCII_TO_PETSCII_TABLE[ascii_val]
 
-    # Convert to screen code
-    # http://sta.c64.org/cbm64pettoscr.html
+    # Convert PETSCII to screen code (http://sta.c64.org/cbm64pettoscr.html).
     if petscii <= 31:
         petscii += 128
     elif petscii <= 63:
-        pass  # petscii += 0 (no change)
+        pass
     elif petscii <= 95:
         petscii -= 64
     elif petscii <= 127:
@@ -117,78 +110,63 @@ def _ascii_to_petscii_screencode(ascii_chr: chr) -> int | None:
         petscii -= 64
     elif petscii <= 254:
         petscii -= 128
-    else:  # petscii = 255
+    else:
         petscii = 94
 
     return petscii
 
 
-def text_to_qimage(text: str, font_path: str, color_name: str) -> QImage | None:
-    """
-    Renders a string of text into a QImage using a custom 8x8 bitmapped font.
-
-    The font file is expected to be a raw binary file containing 8 bytes for
-    each character. The text is converted from ASCII to a specific character
-    set (e.g., PETSCII) to find the correct character in the font file.
+def text_to_qimage(text: str | None, font_path: str | None, color_name: str) -> QImage | None:
+    """Renders text into a ``QImage`` using an 8x8 raw bitmap font file.
 
     Args:
-        text: The string to render.
-        font_path: The resource path to the 8x8 bitmapped font file.
-        color_name: The color of the text as a hex string (e.g., "#RRGGBB").
+        text: String to render, or None.
+        font_path: Path or Qt resource path to the 8x8 bitmap font file, or None.
+        color_name: Hex color string (e.g., ``"#RRGGBB"``).
 
     Returns:
-        A QImage containing the rendered text with a transparent background,
-        or None if the input is invalid.
+        Rendered ``QImage`` on a transparent background, or None if ``text`` or
+        ``font_path`` is empty/None or the font file cannot be opened.
     """
-    if text is None or len(text) == 0:
-        return None
-    if font_path is None or len(font_path) == 0:
+    if not text or not font_path:
         return None
 
     color = QColor(color_name)
-
-    width = len(text) * 8
-    height = 8
-    image = QImage(width, height, QImage.Format_ARGB32)
+    image = QImage(len(text) * 8, 8, QImage.Format_ARGB32)
     image.fill(Qt.transparent)
 
     file = QFile(font_path)
     if not file.open(QIODevice.OpenModeFlag.ReadOnly):
-        logger.warning(f"text_to_qimage: Invalid file {font_path}")
+        logger.warning("text_to_qimage: Invalid file %s", font_path)
         return None
 
     data = file.readAll()
-    offset_x = 0
-    for char_idx, c in enumerate(text):
-        o = _ascii_to_petscii_screencode(c)
-        if o is None:
+    for char_idx, char in enumerate(text):
+        screencode = _ascii_to_petscii_screencode(char)
+        if screencode is None:
             continue
-        data_offset = o * 8
+        data_offset = screencode * 8
         for offset_y in range(8):
             row_byte = data[data_offset + offset_y][0]
             for x in range(8):
                 if row_byte & (1 << (7 - x)):
-                    image.setPixel(offset_x + x + char_idx * 8, offset_y, color.rgb())
+                    image.setPixel(x + char_idx * 8, offset_y, color.rgb())
     return image
 
 
 def create_icon_from_svg(svg_path: str, size: int = 32) -> QIcon | None:
-    """
-    Creates a QIcon from an SVG resource file.
-
-    Renders an SVG file to a QPixmap and then creates a QIcon from it. This
-    is useful for creating resolution-independent icons.
+    """Creates a square ``QIcon`` from an SVG file or Qt resource path.
 
     Args:
-        svg_path: The path to the SVG file (can be a Qt resource path).
-        size: The desired width and height of the icon in pixels.
+        svg_path: Path or Qt resource path to the SVG asset.
+        size: Icon width and height in pixels.
 
     Returns:
-        A QIcon object, or None if the SVG file is invalid or cannot be loaded.
+        Rendered ``QIcon``, or None if the SVG cannot be loaded.
     """
     renderer = QSvgRenderer(svg_path)
     if not renderer.isValid():
-        logger.error(f"Error: Invalid SVG resource: {svg_path}")
+        logger.error("Invalid SVG resource: %s", svg_path)
         return None
 
     pixmap = QPixmap(size, size)
@@ -203,16 +181,15 @@ def create_icon_from_svg(svg_path: str, size: int = 32) -> QIcon | None:
 def rotated_rectangle_dimensions(
     width: float, height: float, angle_degrees: float
 ) -> tuple[float, float]:
-    """
-    Calculates the width and height of a rotated rectangle's bounding box.
+    """Calculates the axis-aligned bounding box of a rotated rectangle.
 
     Args:
-        width: Original width of the rectangle.
-        height: Original height of the rectangle.
+        width: Original rectangle width.
+        height: Original rectangle height.
         angle_degrees: Rotation angle in degrees.
 
     Returns:
-        A tuple (new_width, new_height).
+        Tuple ``(new_width, new_height)`` of the rotated bounding box.
     """
     angle_radians = math.radians(angle_degrees)
     cos_theta = math.cos(angle_radians)

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import QApplication
 
 import preferences
 import res.rc_resources  # noqa: F401
+import state as state_mod
 from embroidery import (
     PES_MAX_COLOR_CHANGES,
     PES_MAX_COLOR_STOPS,
@@ -32,6 +33,7 @@ from embroidery import (
     StitchStats,
     collect_stitch_plan_warnings,
 )
+from embroidery.planner import LocalLayerPlan
 from layer import EmbroideryParameters, ImageLayer, LayerProperties, TextLayer
 from partition import Partition
 from shape import Path, Point, Rect
@@ -118,7 +120,10 @@ def _make_image_layer(
 
 
 def _all_stitches_in_block(block) -> list:
-    return [s for run in block.runs for s in run.stitches]
+    stitches = []
+    for run in block.runs:
+        stitches.extend(run.stitches)
+    return stitches
 
 
 class TestStitchPlanner(unittest.TestCase):
@@ -126,13 +131,14 @@ class TestStitchPlanner(unittest.TestCase):
         tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(tmpdir.cleanup)
         ini_path = os.path.join(tmpdir.name, "pixem_planner_prefs.ini")
-        with patch(
-            "preferences.QSettings",
+        with patch.object(
+            preferences,
+            "QSettings",
             side_effect=lambda *args, **kwargs: QSettings(ini_path, QSettings.Format.IniFormat),
         ):
             prefs = preferences.Preferences()
-        for target in ("preferences.get_global_preferences", "state.get_global_preferences"):
-            p = patch(target, return_value=prefs)
+        for module in (preferences, state_mod):
+            p = patch.object(module, "get_global_preferences", return_value=prefs, autospec=True)
             p.start()
             self.addCleanup(p.stop)
 
@@ -825,8 +831,6 @@ class TestStitchPlanner(unittest.TestCase):
 
     def test_ep11_large_run_assembly_scales_linearly(self) -> None:
         """Assembling thousands of contiguous runs completes quickly in linear time."""
-        from embroidery.planner import LocalLayerPlan
-
         runs = [
             LocalStitchRun(
                 stitches=[

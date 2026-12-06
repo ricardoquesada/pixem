@@ -2,6 +2,7 @@
 # Copyright 2026 - Ricardo Quesada
 
 import asyncio
+import json
 import os
 import sys
 import tempfile
@@ -16,10 +17,19 @@ from unittest.mock import patch
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
 from PySide6.QtCore import QCoreApplication, QSettings
+from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 
+import canvas
+import main_window
+import partition_dialog
+import preference_dialog
 import preferences
+import state as state_mod
+from layer import Layer
+from main_window import MainWindow
 from mcp_server import McpBridge, McpServerThread
+from state import State
 
 
 @contextmanager
@@ -27,18 +37,23 @@ def _isolated_preferences():
     """Provide ephemeral Preferences backed by a temporary INI file."""
     with tempfile.TemporaryDirectory() as tmpdir:
         ini_path = os.path.join(tmpdir, "pixem_test_prefs.ini")
-        with patch(
-            "preferences.QSettings",
+        with patch.object(
+            preferences,
+            "QSettings",
             side_effect=lambda *args, **kwargs: QSettings(ini_path, QSettings.Format.IniFormat),
         ):
             prefs = preferences.Preferences()
         with (
-            patch("preferences.get_global_preferences", return_value=prefs),
-            patch("main_window.get_global_preferences", return_value=prefs),
-            patch("state.get_global_preferences", return_value=prefs),
-            patch("canvas.get_global_preferences", return_value=prefs),
-            patch("partition_dialog.get_global_preferences", return_value=prefs),
-            patch("preference_dialog.get_global_preferences", return_value=prefs),
+            patch.object(preferences, "get_global_preferences", return_value=prefs, autospec=True),
+            patch.object(main_window, "get_global_preferences", return_value=prefs, autospec=True),
+            patch.object(state_mod, "get_global_preferences", return_value=prefs, autospec=True),
+            patch.object(canvas, "get_global_preferences", return_value=prefs, autospec=True),
+            patch.object(
+                partition_dialog, "get_global_preferences", return_value=prefs, autospec=True
+            ),
+            patch.object(
+                preference_dialog, "get_global_preferences", return_value=prefs, autospec=True
+            ),
         ):
             yield prefs
 
@@ -72,7 +87,7 @@ class TestMcpServer(unittest.TestCase):
                     self.server_thread.mcp.call_tool(tool_name, arguments=arguments)
                 )
                 result_future.set_result(res)
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:  # noqa: BLE001 - forward loop thread failures to Future
                 result_future.set_exception(e)
             finally:
                 loop.close()
@@ -99,7 +114,7 @@ class TestMcpServer(unittest.TestCase):
         self.bridge.get_project_info_requested.connect(lambda fut: fut.set_result(mock_data))
 
         res = self._run_tool_with_loop("pixem_get_project_info")
-        self.assertTrue(len(res[0]) > 0)
+        self.assertGreater(len(res[0]), 0)
         self.assertIn("test_project.pixem", res[0][0].text)
 
     def test_get_layer_details_tool(self):
@@ -120,7 +135,7 @@ class TestMcpServer(unittest.TestCase):
 
         res = self._run_tool_with_loop("pixem_get_layer_details", {"layer_uuid": "layer-123"})
         self.assertEqual(received_uuid, "layer-123")
-        self.assertTrue(len(res[0]) > 0)
+        self.assertGreater(len(res[0]), 0)
         self.assertIn("layer-123", res[0][0].text)
         self.assertIn("#ff0000", res[0][0].text)
 
@@ -143,7 +158,7 @@ class TestMcpServer(unittest.TestCase):
 
         res = self._run_tool_with_loop("pixem_get_layer_image", {"layer_uuid": "layer-1"})
         self.assertEqual(received_layer_uuid, "layer-1")
-        self.assertTrue(len(res[0]) > 0)
+        self.assertGreater(len(res[0]), 0)
         self.assertIn("image_base64", res[0][0].text)
         self.assertIn("fake_base64_data", res[0][0].text)
 
@@ -169,7 +184,7 @@ class TestMcpServer(unittest.TestCase):
         )
         self.assertEqual(received_layer_uuid, "layer-1")
         self.assertEqual(received_partition_uuid, "part-2")
-        self.assertTrue(len(res[0]) > 0)
+        self.assertGreater(len(res[0]), 0)
         self.assertIn("shapes", res[0][0].text)
         self.assertIn("rect", res[0][0].text)
 
@@ -194,7 +209,7 @@ class TestMcpServer(unittest.TestCase):
         )
         self.assertEqual(received_args["filepath"], "image.png")
         self.assertEqual(received_args["text"], "hello")
-        self.assertTrue(len(res[0]) > 0)
+        self.assertGreater(len(res[0]), 0)
         self.assertIn("new-layer-uuid", res[0][0].text)
 
     def test_delete_layer_tool(self):
@@ -265,7 +280,7 @@ class TestMcpServer(unittest.TestCase):
         self.assertEqual(received_props["position"], (10.5, 20.0))
         self.assertEqual(received_props["rotation"], 90)
         self.assertEqual(received_props["visible"], False)
-        self.assertTrue(len(res[0]) > 0)
+        self.assertGreater(len(res[0]), 0)
         self.assertIn("success", res[0][0].text)
 
     def test_set_partition_route_tool(self):
@@ -429,18 +444,10 @@ class TestMcpServer(unittest.TestCase):
         self.assertEqual(received_args["weights"], True)
         self.assertEqual(received_args["simplify"], False)
 
-        self.assertTrue(len(res[0]) > 0)
+        self.assertGreater(len(res[0]), 0)
         self.assertIn("points", res[0][0].text)
 
     def test_find_auto_path_integration(self):
-        import json
-
-        from PySide6.QtGui import QColor, QImage
-
-        from layer import Layer
-        from main_window import MainWindow
-        from state import State
-
         with _isolated_preferences():
             # 1. Create MainWindow and State
             window = MainWindow()
@@ -478,12 +485,11 @@ class TestMcpServer(unittest.TestCase):
                 )
 
                 # 5. Verify the result
-                self.assertTrue(len(res[0]) > 0)
+                self.assertGreater(len(res[0]), 0)
                 result_dict = json.loads(res[0][0].text)
                 self.assertTrue(result_dict["success"])
                 points = result_dict["points"]
-                # Since it's a 3x3 diagonal path, it should find a path with at least 2 points
-                self.assertTrue(len(points) >= 2)
+                self.assertGreaterEqual(len(points), 2)
 
                 # Verify the first point is one of the start pixel's vertices (0,0), (1,0), (0,1), (1,1)
                 start_pixel_vertices = [

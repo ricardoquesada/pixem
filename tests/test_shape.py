@@ -17,9 +17,9 @@ class TestShape(unittest.TestCase):
 
     def test_point_immutability(self):
         p = Point(10, 20)
-        with self.assertRaises(FrozenInstanceError):
+        with self.assertRaisesRegex(FrozenInstanceError, "cannot assign to field"):
             p.x = 30
-        with self.assertRaises(FrozenInstanceError):
+        with self.assertRaisesRegex(FrozenInstanceError, "cannot assign to field"):
             p.y = 40
 
     def test_point_equality(self):
@@ -38,7 +38,7 @@ class TestShape(unittest.TestCase):
 
     def test_rect_immutability(self):
         r = Rect(5, 5)
-        with self.assertRaises(FrozenInstanceError):
+        with self.assertRaisesRegex(FrozenInstanceError, "cannot assign to field"):
             r.x = 10
 
     def test_rect_equality(self):
@@ -74,7 +74,7 @@ class TestShape(unittest.TestCase):
         self.assertEqual(path.path[0], p2)
 
         # Delete non-existent raises ValueError (list.remove behavior)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "not in list"):
             path.delete_point(p1)
 
     def test_path_equality(self):

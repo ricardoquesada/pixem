@@ -8,6 +8,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 from PySide6.QtGui import QColor, QImage
 
 from image_parser import ImageParser
+from shape import Path, Rect
 
 
 class TestImageParser(unittest.TestCase):
@@ -44,7 +45,7 @@ class TestImageParser(unittest.TestCase):
         # Should have 2 partitions: Red and Blue
         self.assertEqual(len(partitions), 2)
 
-        colors = sorted([p.color for p in partitions.values()])
+        colors = sorted(p.color for p in partitions.values())
         self.assertEqual(colors, ["#0000ff", "#ff0000"])
 
         # Verify sizes
@@ -92,8 +93,6 @@ class TestImageParser(unittest.TestCase):
         self.assertEqual(len(red_partition.route), 3)
 
         shapes = red_partition.route
-        from shape import Path, Rect
-
         self.assertIsInstance(shapes[0], Rect)
         self.assertIsInstance(shapes[1], Path)
         self.assertIsInstance(shapes[2], Rect)

@@ -11,6 +11,8 @@ from PySide6.QtCore import QPointF, QSizeF
 from PySide6.QtGui import QColor, QImage
 
 from layer import Layer
+from partition import Partition
+from shape import Path, Point, Rect
 
 
 class TestLayer(unittest.TestCase):
@@ -117,9 +119,6 @@ class TestLayer(unittest.TestCase):
         self.assertIsNotNone(props.position)
 
     def test_flipped_image_and_partitions(self):
-        from partition import Partition
-        from shape import Path, Point, Rect
-
         # Setup a small image 10x10
         img = QImage(10, 10, QImage.Format_ARGB32)
         layer = Layer(img)

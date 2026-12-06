@@ -8,6 +8,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 from PySide6.QtGui import QColor, QImage
 
 from path_finder import PathFinder
+from shape import Path, Rect
 
 
 class TestPathFinder(unittest.TestCase):
@@ -142,8 +143,6 @@ class TestPathFinder(unittest.TestCase):
         self.assertEqual(refined, [(2, 1), (3, 1)])
 
     def test_optimize_route_single_contiguous(self):
-        from shape import Rect
-
         # A simple contiguous horizontal line of 3 pixels
         rects = [Rect(1, 1), Rect(2, 1), Rect(3, 1)]
         optimized = self.pf.optimize_route(self.color_int, rects)
@@ -156,8 +155,6 @@ class TestPathFinder(unittest.TestCase):
         self.assertEqual(optimized[2].x, 3)
 
     def test_optimize_route_two_islands(self):
-        from shape import Path, Rect
-
         # Two separate blocks of pixels: (1,1) and (3,1) with a gap at (2,1)
         rects = [Rect(1, 1), Rect(3, 1)]
         optimized = self.pf.optimize_route(self.color_int, rects)

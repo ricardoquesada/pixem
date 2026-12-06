@@ -1,11 +1,15 @@
 # Pixem
 # Copyright 2025 - Ricardo Quesada
 
+"""Project-wide state properties and change-notification flags."""
+
 from dataclasses import dataclass
 from enum import IntFlag, auto
 
 
 class StatePropertyFlags(IntFlag):
+    """Bitmask flags identifying which fields on ``StateProperties`` changed."""
+
     HOOP_SIZE = auto()
     ZOOM_FACTOR = auto()
     SELECTED_LAYER_UUID = auto()
@@ -18,6 +22,27 @@ class StatePropertyFlags(IntFlag):
 
 @dataclass
 class StateProperties:
+    """Mutable project-level display and export settings for an open document.
+
+    Attributes:
+        hoop_size: Hoop width and height in inches.
+        zoom_factor: Active canvas zoom multiplier (1.0 equals 100%).
+        selected_layer_uuid: UUID of the currently selected layer, or None if
+            no layer is selected.
+        hoop_visible: Whether the embroidery hoop boundary is rendered.
+        hoop_color: Hex color string for the hoop overlay.
+        canvas_background_color: Hex color string for the workspace background.
+        partition_foreground_color: Hex color string for selected partition UI.
+        partition_background_color: Hex color string for unselected partition UI.
+        export_filename: Last SVG export file path, or None if never exported.
+        embroidery_export_filename: Last machine-embroidery export path, or
+            None if never exported.
+        embroidery_origin_mode: Coordinate origin mode for machine export
+            (``"design_center"`` or ``"hoop_center"``).
+        embroidery_snap_to_pec: Whether machine export quantizes colors to the
+            Brother PEC palette.
+    """
+
     hoop_size: tuple[float, float]
     zoom_factor: float
     selected_layer_uuid: str | None

@@ -554,7 +554,7 @@ class TestEmbroideryFills(unittest.TestCase):
         pystitch_pec = [t for t in pystitch.EmbThreadPec.get_thread_set() if t is not None]
         self.assertEqual(len(BROTHER_PEC_THREADS), 64)
         self.assertEqual(len(pystitch_pec), 64)
-        for spec, pt in zip(BROTHER_PEC_THREADS, pystitch_pec):
+        for spec, pt in zip(BROTHER_PEC_THREADS, pystitch_pec, strict=True):
             self.assertEqual(spec.hex_color, pt.hex_color().lower())
             self.assertEqual(spec.rgb, (pt.get_red(), pt.get_green(), pt.get_blue()))
             self.assertEqual(spec.name, pt.description)
@@ -657,10 +657,10 @@ class TestEmbroideryFills(unittest.TestCase):
         self.assertEqual(normalize_hex_color("FF0080"), "#ff0080")
         self.assertEqual(normalize_hex_color("#801234AB"), "#1234ab")
         for bad in ("", "#12345", "not-hex", "#gggggg"):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "Invalid hex color"):
                 normalize_hex_color(bad)
 
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "at least one ThreadSpec"):
             ThreadMatcher(chart=())
 
         custom_chart = (
@@ -713,8 +713,12 @@ class TestEmbroideryFills(unittest.TestCase):
                 max_stitch_length_mm=1000.0,
             ),
         )
-        xs = [s.x_mm for r in circular_runs for s in r.stitches]
-        ys = [s.y_mm for r in circular_runs for s in r.stitches]
+        xs: list[float] = []
+        ys: list[float] = []
+        for run in circular_runs:
+            for stitch in run.stitches:
+                xs.append(stitch.x_mm)
+                ys.append(stitch.y_mm)
         self.assertGreater(max(xs), 95.0)
         self.assertLess(min(xs), 5.0)
         self.assertGreater(max(ys), 95.0)

@@ -19,9 +19,10 @@ import stat
 import struct
 import tempfile
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Protocol, TypedDict
 
 from .model import (
     PES_MAX_COLOR_CHANGES,
@@ -43,6 +44,7 @@ os.umask(_STARTUP_UMASK)
 _DEFAULT_EXPORT_FILE_MODE = 0o666 & ~_STARTUP_UMASK
 
 UNITS_PER_MM: float = 10.0
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 
 SUPPORTED_MACHINE_FORMATS: tuple[tuple[str, str, str], ...] = (
     ("pes", "Brother PES", "*.pes"),
@@ -60,11 +62,59 @@ SUPPORTED_EXTENSIONS: frozenset[str] = frozenset(ext for ext, _, _ in SUPPORTED_
 VALID_ORIGIN_MODES: frozenset[str] = frozenset(("design_center", "hoop_center"))
 
 
-def _load_pystitch() -> Any:
-    """Import ``pystitch`` lazily to keep package startup decoupled from I/O."""
+class _WriterSettings(TypedDict, total=False):
+    full_jump: bool
+    trims: bool
+    encode: bool
+    version: int
+    max_stitch: float
+    max_jump: float
+    explicit_trim: bool
+
+
+class _PystitchThread(Protocol):
+    description: str
+    catalog_number: str
+    brand: str
+    chart: str
+
+
+class _PystitchPattern(Protocol):
+    def metadata(self, key: str, value: str) -> None: ...
+
+    def add_thread(self, thread: _PystitchThread) -> None: ...
+
+    def add_command(self, command: int) -> None: ...
+
+    def add_stitch_absolute(self, command: int, x: int, y: int) -> None: ...
+
+
+class _PystitchExceptions(Protocol):
+    TooManyColorChangesError: type[Exception]
+
+
+class _PystitchModule(Protocol):
+    TRIM: int
+    END: int
+    COLOR_CHANGE: int
+    JUMP: int
+    NEEDLE_AT: int
+    exceptions: _PystitchExceptions
+
+    def EmbThread(self, hex_color: str) -> _PystitchThread: ...
+
+    def EmbPattern(self) -> _PystitchPattern: ...
+
+    def write(
+        self, pattern: _PystitchPattern, filepath: str, settings: _WriterSettings
+    ) -> None: ...
+
+
+def _load_pystitch() -> _PystitchModule:
+    """Imports ``pystitch`` lazily to keep package startup decoupled from I/O."""
     import pystitch  # pylint: disable=import-outside-toplevel
 
-    return pystitch
+    return pystitch  # type: ignore[return-value]
 
 
 def _validate_output_path(filepath: str | os.PathLike[str]) -> tuple[Path, str]:
@@ -132,10 +182,10 @@ def _mm_to_units(
 
 
 def _sanitize_design_name(design_name: str, ext: str) -> str:
-    """Sanitize design name metadata against header overflow and CSV injection."""
+    """Sanitizes design name metadata against header overflow and CSV injection."""
     normalized = unicodedata.normalize("NFKD", design_name)
     ascii_text = normalized.encode("ascii", "ignore").decode("ascii")
-    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", ascii_text).replace('"', "'")
+    cleaned = _CONTROL_CHARS_RE.sub(" ", ascii_text).replace('"', "'")
     cleaned = " ".join(cleaned.split())
     if ext == "csv" and cleaned.startswith(("=", "+", "-", "@")):
         cleaned = cleaned.lstrip("=+-@").strip()
@@ -145,9 +195,9 @@ def _sanitize_design_name(design_name: str, ext: str) -> str:
     return cleaned[:max_len].strip() or "Pixem Design"
 
 
-def _build_writer_settings(ext: str) -> dict[str, Any]:
-    """Return ``pystitch.write`` encoder flags tailored to ``ext``."""
-    settings: dict[str, Any] = {
+def _build_writer_settings(ext: str) -> _WriterSettings:
+    """Returns ``pystitch.write`` encoder flags tailored to ``ext``."""
+    settings: _WriterSettings = {
         "full_jump": True,
         "trims": True,
         "encode": True,
@@ -157,13 +207,9 @@ def _build_writer_settings(ext: str) -> dict[str, Any]:
         settings["version"] = 6
     if ext == "csv":
         # Keep raw stitch coordinates verbatim in CSV without pystitch length re-splitting.
-        settings.update(
-            {
-                "max_stitch": float("inf"),
-                "max_jump": float("inf"),
-                "explicit_trim": False,
-            }
-        )
+        settings["max_stitch"] = float("inf")
+        settings["max_jump"] = float("inf")
+        settings["explicit_trim"] = False
     return settings
 
 
@@ -176,6 +222,13 @@ class EmbroideryExporter:
     """
 
     def __init__(self, thread_matcher: ThreadMatcher | None = None) -> None:
+        """Initializes the instance.
+
+        Args:
+            thread_matcher: Optional custom ``ThreadMatcher`` used when
+                ``snap_to_pec=True``, or None to use the default Brother PEC
+                matcher.
+        """
         self._thread_matcher = thread_matcher if thread_matcher is not None else ThreadMatcher()
 
     def export(
@@ -329,7 +382,9 @@ class EmbroideryExporter:
             default_spm=plan.default_spm,
         )
 
-    def _to_pystitch_thread(self, pystitch: Any, thread_spec: ThreadSpec) -> Any:
+    def _to_pystitch_thread(
+        self, pystitch: _PystitchModule, thread_spec: ThreadSpec
+    ) -> _PystitchThread:
         thread = pystitch.EmbThread(thread_spec.hex_color)
         thread.description = thread_spec.name
         if thread_spec.catalog_number is not None:
@@ -342,11 +397,11 @@ class EmbroideryExporter:
 
     def _build_pattern(
         self,
-        pystitch: Any,
-        export_blocks: list[ColorBlock],
+        pystitch: _PystitchModule,
+        export_blocks: Sequence[ColorBlock],
         design_name: str,
         origin_mm: tuple[float, float],
-    ) -> Any:
+    ) -> _PystitchPattern:
         pattern = pystitch.EmbPattern()
         if design_name:
             pattern.metadata("name", design_name)
@@ -366,8 +421,8 @@ class EmbroideryExporter:
 
     def _append_block_to_pattern(
         self,
-        pystitch: Any,
-        pattern: Any,
+        pystitch: _PystitchModule,
+        pattern: _PystitchPattern,
         block: ColorBlock,
         block_idx: int,
         origin_mm: tuple[float, float],
@@ -424,10 +479,10 @@ class EmbroideryExporter:
 
     def _write_pattern(
         self,
-        pystitch: Any,
-        pattern: Any,
+        pystitch: _PystitchModule,
+        pattern: _PystitchPattern,
         out_path: Path,
-        settings: dict[str, Any],
+        settings: _WriterSettings,
     ) -> None:
         too_many_exc = pystitch.exceptions.TooManyColorChangesError
         parent_dir = str(out_path.parent) if str(out_path.parent) else "."

@@ -1,13 +1,17 @@
 # Pixem
 # Copyright 2025 - Ricardo Quesada
 
+"""Layer data models, alignment math, serialization, and embroidery parameters."""
+
 import copy
 import logging
 import math
 import uuid
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, fields
 from enum import IntEnum, auto
-from typing import Any, Self, overload
+from types import MappingProxyType
+from typing import Any, Self, overload, override
 
 from PySide6.QtCore import QPointF, QRectF, QSizeF
 from PySide6.QtGui import QColor, QImage, QTransform
@@ -16,7 +20,7 @@ import image_utils
 from embroidery import SUPPORTED_FILL_METHODS
 from image_parser import ImageParser
 from partition import Partition
-from shape import Path, Point, Rect
+from shape import Path, Point, Rect, Shape
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +28,8 @@ INCHES_TO_MM = 25.4
 
 
 class LayerAlign(IntEnum):
+    """Alignment targets relative to the active embroidery hoop."""
+
     HORIZONTAL_LEFT = auto()
     HORIZONTAL_CENTER = auto()
     HORIZONTAL_RIGHT = auto()
@@ -35,7 +41,20 @@ class LayerAlign(IntEnum):
 
 @dataclass
 class EmbroideryParameters:
-    """Per-layer machine embroidery digitization parameters."""
+    """Per-layer machine embroidery digitization parameters.
+
+    Attributes:
+        pull_compensation_mm: Half-width expansion per pixel edge in mm.
+        max_stitch_length_mm: Maximum stitch step before subdividing in mm.
+        fill_method: Pixel fill generator key.
+        odd_pixel_angle_degrees: Scanline angle for odd checkerboard pixels.
+        even_pixel_angle_degrees: Scanline angle for even checkerboard pixels.
+        min_jump_stitch_length_mm: Jump length threshold below which trims are
+            skipped.
+        fill_underlay: Whether perpendicular underlay runs under scanline fills.
+        row_spacing_mm: Row or ring spacing in mm.
+        cross_stitch_passes: Number of passes per diagonal in cross-stitch mode.
+    """
 
     pull_compensation_mm: float = 0.0
     max_stitch_length_mm: float = 1000.0
@@ -50,7 +69,17 @@ class EmbroideryParameters:
 
 @dataclass
 class LayerProperties:
-    """Mutable properties only. Immutables, like UUID, should not be here."""
+    """Mutable geometric and display properties of a ``Layer``.
+
+    Attributes:
+        position: Top-left world position ``(x_mm, y_mm)``.
+        rotation: Clockwise rotation around the layer center in degrees.
+        pixel_size: Width and height of one pixel cell in millimeters.
+        visible: Whether the layer is shown and included in export.
+        opacity: Display opacity from ``0.0`` to ``1.0``.
+        name: Human-readable layer name, or None if unnamed.
+        pixel_aspect_ratio_mode: Aspect ratio preset name (e.g., ``"Square"``).
+    """
 
     position: tuple[float, float] = (0.0, 0.0)
     rotation: int = 0
@@ -61,28 +90,34 @@ class LayerProperties:
     pixel_aspect_ratio_mode: str = "Square"
 
 
-EMBROIDERY_FLOAT_BOUNDS: dict[str, tuple[float, float]] = {
-    "pull_compensation_mm": (0.0, 5.0),
-    "max_stitch_length_mm": (0.2, 2000.0),
-    "min_jump_stitch_length_mm": (0.0, 2000.0),
-    "row_spacing_mm": (0.15, 2.0),
-}
+EMBROIDERY_FLOAT_BOUNDS: Mapping[str, tuple[float, float]] = MappingProxyType(
+    {
+        "pull_compensation_mm": (0.0, 5.0),
+        "max_stitch_length_mm": (0.2, 2000.0),
+        "min_jump_stitch_length_mm": (0.0, 2000.0),
+        "row_spacing_mm": (0.15, 2.0),
+    }
+)
 
-EMBROIDERY_INT_BOUNDS: dict[str, tuple[int, int]] = {
-    "odd_pixel_angle_degrees": (0, 360),
-    "even_pixel_angle_degrees": (0, 360),
-    "cross_stitch_passes": (1, 2),
-}
+EMBROIDERY_INT_BOUNDS: Mapping[str, tuple[int, int]] = MappingProxyType(
+    {
+        "odd_pixel_angle_degrees": (0, 360),
+        "even_pixel_angle_degrees": (0, 360),
+        "cross_stitch_passes": (1, 2),
+    }
+)
 
 
-def _sanitize_embroidery_params_dict(raw: Any) -> dict[str, Any]:
-    """Sanitize loaded ``embroidery_params`` fields against corruption or schema drift."""
-    if not isinstance(raw, dict):
+def _sanitize_embroidery_params_dict(
+    raw: object,
+) -> dict[str, float | int | str | bool]:
+    """Sanitizes loaded ``embroidery_params`` fields against corruption or schema drift."""
+    if not isinstance(raw, Mapping):
         return {}
 
     defaults = EmbroideryParameters()
-    valid_fields = {f.name for f in fields(EmbroideryParameters)}
-    sanitized: dict[str, Any] = {}
+    valid_fields = {field.name for field in fields(EmbroideryParameters)}
+    sanitized: dict[str, float | int | str | bool] = {}
 
     for key, value in raw.items():
         if key not in valid_fields:
@@ -110,60 +145,82 @@ def _sanitize_embroidery_params_dict(raw: Any) -> dict[str, Any]:
             sanitized[key] = default_val
             continue
 
-        if key in EMBROIDERY_FLOAT_BOUNDS:
-            lo, hi = EMBROIDERY_FLOAT_BOUNDS[key]
+        float_bounds = EMBROIDERY_FLOAT_BOUNDS.get(key)
+        if float_bounds is not None:
+            lo, hi = float_bounds
             sanitized[key] = max(lo, min(hi, float(value)))
-        elif key == "cross_stitch_passes":
-            lo_i, hi_i = EMBROIDERY_INT_BOUNDS[key]
-            sanitized[key] = max(lo_i, min(hi_i, round(value)))
-        elif key in ("odd_pixel_angle_degrees", "even_pixel_angle_degrees"):
-            lo_i, hi_i = EMBROIDERY_INT_BOUNDS[key]
-            angle = round(value) % 360 if abs(value) > 360 else round(value)
-            if angle < 0:
-                angle %= 360
-            sanitized[key] = max(lo_i, min(hi_i, angle))
+            continue
+
+        int_bounds = EMBROIDERY_INT_BOUNDS.get(key)
+        if int_bounds is not None:
+            lo_i, hi_i = int_bounds
+            if key == "cross_stitch_passes":
+                sanitized[key] = max(lo_i, min(hi_i, round(value)))
+            else:
+                angle = round(value) % 360 if abs(value) > 360 else round(value)
+                if angle < 0:
+                    angle %= 360
+                sanitized[key] = max(lo_i, min(hi_i, angle))
 
     return sanitized
 
 
 class Layer:
+    """Base pixel-art embroidery layer holding image pixels and color partitions."""
+
     def __init__(self, image: QImage):
+        """Initializes the instance with a raster ``QImage``.
+
+        Args:
+            image: Source pixel image for this layer.
+        """
         self._image: QImage = image
         self._uuid = str(uuid.uuid4())
         self._properties = LayerProperties()
         self._partitions: dict[str, Partition] = {}
-        self._selected_partition_uuid = None
+        self._selected_partition_uuid: str | None = None
         self._embroidery_params = EmbroideryParameters()
 
-    #
-    # Public methods
-    #
     @classmethod
-    def from_dict(cls, d: dict) -> Self:
-        """Creates a Layer from a dict"""
-        image = image_utils.base64_string_to_qimage(d["image"])
-        layer_type = "Layer"
-        if "layer_type" in d:
-            layer_type = d["layer_type"]
-        if layer_type == "ImageLayer":
-            layer = ImageLayer(image)
-        elif layer_type == "TextLayer":
-            layer = TextLayer(image)
-        else:
-            layer = Layer(image)
-        layer.populate_from_dict(d)
-        return layer
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        """Creates a concrete ``Layer`` subclass from a serialized project dict.
 
-    def populate_from_dict(self, d: dict) -> None:
-        if "properties" in d:
-            # Filter to known dataclass fields so older or newer project files load safely.
-            valid_prop_fields = {f.name for f in fields(LayerProperties)}
-            filtered_props = {k: v for k, v in d["properties"].items() if k in valid_prop_fields}
+        Args:
+            data: Serialized layer mapping containing ``image`` and optional
+                ``layer_type``, ``properties``, ``partitions``, and
+                ``embroidery_params``.
+
+        Returns:
+            Populated ``Layer``, ``ImageLayer``, or ``TextLayer`` instance.
+        """
+        image = image_utils.base64_string_to_qimage(data["image"])
+        layer_type = data.get("layer_type", "Layer")
+        match layer_type:
+            case "ImageLayer":
+                layer: Layer = ImageLayer(image)
+            case "TextLayer":
+                layer = TextLayer(image)
+            case _:
+                layer = Layer(image)
+        layer.populate_from_dict(data)
+        return layer  # type: ignore[return-value]
+
+    def populate_from_dict(self, data: Mapping[str, Any]) -> None:
+        """Populates this layer's properties, parameters, and partitions from ``data``.
+
+        Args:
+            data: Serialized layer mapping loaded from a project file.
+        """
+        if "properties" in data:
+            valid_prop_fields = {field.name for field in fields(LayerProperties)}
+            filtered_props = {
+                key: value for key, value in data["properties"].items() if key in valid_prop_fields
+            }
             self._properties = LayerProperties(**filtered_props)
-        if "embroidery_params" in d:
-            filtered_emb = _sanitize_embroidery_params_dict(d["embroidery_params"])
+        if "embroidery_params" in data:
+            filtered_emb = _sanitize_embroidery_params_dict(data["embroidery_params"])
             self._embroidery_params = EmbroideryParameters(**filtered_emb)
-        # Convert list to tuple. Needed for some comparisons.
+        # Normalize list fields from TOML/JSON to tuples for value comparisons.
         self._properties.position = (
             self._properties.position[0],
             self._properties.position[1],
@@ -172,155 +229,190 @@ class Layer:
             self._properties.pixel_size[0],
             self._properties.pixel_size[1],
         )
-        if "partitions" in d:
-            # FIXME: Should be cleaner code.
-            # Clean possible old partitions created from constructor.
+        if "partitions" in data:
             self._partitions = {}
-            for k, v in d["partitions"].items():
-                part = Partition.from_dict(v)
-                for kk, vv in self._partitions.items():
-                    if part.name == vv.name:
-                        del self._partitions[kk]
-                        break
-                self._partitions[k] = part
-        if "selected_partition_uuid" in d:
-            self._selected_partition_uuid = d["selected_partition_uuid"]
-        if "uuid" in d:
-            self._uuid = d["uuid"]
+            for key, part_dict in data["partitions"].items():
+                part = Partition.from_dict(part_dict)
+                duplicate_key = next(
+                    (
+                        existing_key
+                        for existing_key, existing_part in self._partitions.items()
+                        if part.name == existing_part.name
+                    ),
+                    None,
+                )
+                if duplicate_key is not None:
+                    del self._partitions[duplicate_key]
+                self._partitions[key] = part
+        if "selected_partition_uuid" in data:
+            self._selected_partition_uuid = data["selected_partition_uuid"]
+        if "uuid" in data:
+            self._uuid = data["uuid"]
 
-    def to_dict(self) -> dict:
-        """Returns a dictionary that represents the Layer"""
-        d = {
+    def to_dict(self) -> dict[str, Any]:
+        """Serializes this layer to a project-file dictionary.
+
+        Returns:
+            Dictionary containing UUID, properties, embroidery parameters,
+            Base64 PNG image data, partitions, and concrete ``layer_type``.
+        """
+        return {
             "uuid": self._uuid,
             "properties": asdict(self._properties),
             "embroidery_params": asdict(self._embroidery_params),
-            "partitions": {},
+            "partitions": {key: partition.to_dict() for key, partition in self._partitions.items()},
             "image": image_utils.qimage_to_base64_string(self._image),
             "selected_partition_uuid": self._selected_partition_uuid,
             "layer_type": self.__class__.__name__,
         }
-        for k, v in self._partitions.items():
-            part = v.to_dict()
-            d["partitions"][k] = part
-        return d
 
-    def create_partitions(self, background_color: QColor | None = None):
+    def create_partitions(self, background_color: QColor | None = None) -> None:
+        """Analyzes ``self._image`` and populates ``self._partitions``.
+
+        Args:
+            background_color: Optional canvas background color used to order
+                partitions from furthest to closest, or None to sort by
+                lightness.
+        """
         parser = ImageParser(self._image, background_color)
         self._partitions = parser.partitions
 
     @property
     def image(self) -> QImage:
+        """Raster ``QImage`` backing this layer."""
         return self._image
 
     @image.setter
-    def image(self, value: QImage):
+    def image(self, value: QImage) -> None:
         self._image = value
 
     @property
     def properties(self) -> LayerProperties:
+        """Mutable geometric and display properties for this layer."""
         return self._properties
 
     @properties.setter
-    def properties(self, value: LayerProperties):
+    def properties(self, value: LayerProperties) -> None:
         self._properties = value
 
     @property
     def uuid(self) -> str:
+        """Unique identifier string for this layer."""
         return self._uuid
 
     @property
-    def name(self) -> str:
+    def name(self) -> str | None:
+        """Display name of the layer, or None if unnamed."""
         return self._properties.name
 
     @name.setter
-    def name(self, value: str):
+    def name(self, value: str | None) -> None:
         self._properties.name = value
 
     @property
     def visible(self) -> bool:
+        """Whether the layer is visible in the workspace and export."""
         return self._properties.visible
 
     @visible.setter
-    def visible(self, value: bool):
+    def visible(self, value: bool) -> None:
         self._properties.visible = value
 
     @property
     def opacity(self) -> float:
+        """Display opacity in the range ``[0.0, 1.0]``."""
         return self._properties.opacity
 
     @opacity.setter
-    def opacity(self, value: float):
+    def opacity(self, value: float) -> None:
         self._properties.opacity = value
 
     @property
     def pixel_size(self) -> QSizeF:
+        """Physical pixel width and height in millimeters."""
         return QSizeF(self._properties.pixel_size[0], self._properties.pixel_size[1])
 
     @pixel_size.setter
-    def pixel_size(self, value: QSizeF):
+    def pixel_size(self, value: QSizeF) -> None:
         self._properties.pixel_size = (value.width(), value.height())
 
     @property
     def position(self) -> QPointF:
+        """Top-left world position of the layer in millimeters."""
         return QPointF(self._properties.position[0], self._properties.position[1])
 
     @position.setter
-    def position(self, value: QPointF):
+    def position(self, value: QPointF) -> None:
         self._properties.position = (value.x(), value.y())
 
     @property
     def rotation(self) -> int:
+        """Clockwise rotation angle in degrees."""
         return self._properties.rotation
 
     @rotation.setter
-    def rotation(self, value: int):
+    def rotation(self, value: int) -> None:
         self._properties.rotation = value
 
     @property
     def pixel_aspect_ratio_mode(self) -> str:
+        """Active pixel aspect ratio preset name."""
         return self._properties.pixel_aspect_ratio_mode
 
     @pixel_aspect_ratio_mode.setter
-    def pixel_aspect_ratio_mode(self, value: str):
+    def pixel_aspect_ratio_mode(self, value: str) -> None:
         self._properties.pixel_aspect_ratio_mode = value
 
     @property
     def selected_partition(self) -> Partition | None:
+        """Currently selected ``Partition``, or None if unset or not found."""
         if self._selected_partition_uuid is None:
             return None
 
-        if self._selected_partition_uuid not in self._partitions:
-            logger.warning(f"partition {self._selected_partition_uuid} not found")
+        partition = self._partitions.get(self._selected_partition_uuid)
+        if partition is None:
+            logger.warning("Partition %s not found", self._selected_partition_uuid)
             return None
-        return self._partitions[self._selected_partition_uuid]
+        return partition
 
     @property
-    def selected_partition_uuid(self) -> str:
+    def selected_partition_uuid(self) -> str | None:
+        """UUID of the currently selected partition, or None if cleared."""
         return self._selected_partition_uuid
 
     @selected_partition_uuid.setter
-    def selected_partition_uuid(self, value: str):
+    def selected_partition_uuid(self, value: str | None) -> None:
         if value is not None and value not in self.partitions:
             raise ValueError(f"Invalid partition uuid: {value} for layer {self.uuid}")
         self._selected_partition_uuid = value
 
     @property
     def partitions(self) -> dict[str, Partition]:
+        """Mapping of partition UUIDs to ``Partition`` instances."""
         return self._partitions
 
     @partitions.setter
-    def partitions(self, value: dict[str, Partition]):
+    def partitions(self, value: dict[str, Partition]) -> None:
         self._partitions = value
 
     @property
     def embroidery_params(self) -> EmbroideryParameters:
+        """Machine embroidery digitization parameters for this layer."""
         return self._embroidery_params
 
     @embroidery_params.setter
-    def embroidery_params(self, value: EmbroideryParameters):
+    def embroidery_params(self, value: EmbroideryParameters) -> None:
         self._embroidery_params = value
 
     def is_point_inside(self, point: QPointF) -> bool:
+        """Tests whether a world-space point falls inside this rotated layer.
+
+        Args:
+            point: World-space point in millimeters.
+
+        Returns:
+            True if ``point`` lies within the layer's rotated bounding box.
+        """
         rect = QRectF(
             self._properties.position[0],
             self._properties.position[1],
@@ -337,151 +429,162 @@ class Layer:
         if not invertible:
             return False
 
-        transformed_point = inverse_transform.map(point)
-        return rect.contains(transformed_point)
+        return rect.contains(inverse_transform.map(point))
 
     def calculate_pos_for_align(
         self, align_mode: LayerAlign, hoop_size: tuple[float, float]
     ) -> tuple[float, float]:
+        """Computes the top-left position needed to align this layer to the hoop.
+
+        Args:
+            align_mode: Edge or center alignment target.
+            hoop_size: Hoop width and height in inches.
+
+        Returns:
+            Target ``(x_mm, y_mm)`` layer position accounting for rotation.
+        """
         orig_w = self._image.width() * self._properties.pixel_size[0]
         orig_h = self._image.height() * self._properties.pixel_size[1]
         rot_w, rot_h = image_utils.rotated_rectangle_dimensions(
             orig_w, orig_h, self._properties.rotation
         )
 
-        # Compensates anchor point issues.
-        # Rotation is done from center, but position is from top-left
+        # Rotation pivots around the center while position stores top-left.
         diff_w = (orig_w - rot_w) / 2
         diff_h = (orig_h - rot_h) / 2
-
-        # shorter, easier to type
-        new_pos = (0, 0)
         old_pos = self._properties.position
+
         match align_mode:
             case LayerAlign.HORIZONTAL_LEFT:
-                new_pos = (0 - diff_w, old_pos[1])
+                return (0.0 - diff_w, old_pos[1])
             case LayerAlign.HORIZONTAL_CENTER:
-                new_pos = ((hoop_size[0] * INCHES_TO_MM - rot_w) / 2 - diff_w, old_pos[1])
+                return ((hoop_size[0] * INCHES_TO_MM - rot_w) / 2 - diff_w, old_pos[1])
             case LayerAlign.HORIZONTAL_RIGHT:
-                new_pos = ((hoop_size[0] * INCHES_TO_MM - rot_w - diff_w), old_pos[1])
+                return (hoop_size[0] * INCHES_TO_MM - rot_w - diff_w, old_pos[1])
             case LayerAlign.VERTICAL_TOP:
-                new_pos = (old_pos[0], 0.0 - diff_h)
+                return (old_pos[0], 0.0 - diff_h)
             case LayerAlign.VERTICAL_CENTER:
-                new_pos = (old_pos[0], (hoop_size[1] * INCHES_TO_MM - rot_h) / 2 - diff_h)
+                return (old_pos[0], (hoop_size[1] * INCHES_TO_MM - rot_h) / 2 - diff_h)
             case LayerAlign.VERTICAL_BOTTOM:
-                new_pos = (old_pos[0], (hoop_size[1] * INCHES_TO_MM - rot_h - diff_h))
-
-        return new_pos
+                return (old_pos[0], hoop_size[1] * INCHES_TO_MM - rot_h - diff_h)
 
     def flipped_image_and_partitions(
         self, horizontal: bool, vertical: bool
     ) -> tuple[QImage, dict[str, Partition]]:
-        """
-        Returns a flipped version of the layer's image and its partitions.
-        Does not mutate the layer itself.
+        """Creates mirrored copies of the layer's image and partitions without mutation.
+
+        Args:
+            horizontal: Whether to mirror horizontally.
+            vertical: Whether to mirror vertically.
+
+        Returns:
+            Tuple ``(flipped_image, flipped_partitions)``.
         """
         flipped_image = self._image.mirrored(horizontal, vertical)
         width = self._image.width()
         height = self._image.height()
 
-        flipped_partitions = {}
+        flipped_partitions: dict[str, Partition] = {}
         for uuid_str, partition in self._partitions.items():
-            new_route = []
+            new_route: list[Shape] = []
             for shape in partition.route:
                 if isinstance(shape, Rect):
                     new_x = width - 1 - shape.x if horizontal else shape.x
                     new_y = height - 1 - shape.y if vertical else shape.y
                     new_route.append(Rect(new_x, new_y))
                 elif isinstance(shape, Path):
-                    new_points = []
-                    for p in shape.path:
-                        new_px = width - p.x if horizontal else p.x
-                        new_py = height - p.y if vertical else p.y
-                        new_points.append(Point(new_px, new_py))
+                    new_points = [
+                        Point(
+                            width - point.x if horizontal else point.x,
+                            height - point.y if vertical else point.y,
+                        )
+                        for point in shape.path
+                    ]
                     new_route.append(Path(new_points))
 
-            new_partition = Partition(new_route, partition.name, partition.color)
-            flipped_partitions[uuid_str] = new_partition
+            flipped_partitions[uuid_str] = Partition(new_route, partition.name, partition.color)
 
         return flipped_image, flipped_partitions
 
+    def _copy_common_fields_to(self, target: "Layer") -> None:
+        """Copies shared properties, embroidery params, and partitions to ``target``."""
+        target._properties = copy.deepcopy(self._properties)
+        target._embroidery_params = copy.deepcopy(self._embroidery_params)
+        target._partitions = {
+            key: copy.deepcopy(partition) for key, partition in self._partitions.items()
+        }
+
     def clone(self) -> "Layer":
-        # Create a new instance using the constructor
+        """Returns a deep copy of this layer with a fresh UUID."""
         new_layer = Layer(self._image.copy())
-
-        # Copy common Layer attributes
-        new_layer._properties = copy.deepcopy(self._properties)
-        new_layer._embroidery_params = copy.deepcopy(self._embroidery_params)
-
-        # Deep copy partitions
-        new_layer._partitions = {k: copy.deepcopy(v) for k, v in self._partitions.items()}
-
+        self._copy_common_fields_to(new_layer)
         return new_layer
 
     def calculate_fit_to_hoop_properties(
         self, hoop_size_inches: tuple[float, float]
     ) -> LayerProperties:
-        """
-        Calculates new properties (position and pixel_size) to fit the layer within the hoop.
-        Preserves aspect ratio and rotation.
+        """Computes properties that uniformly scale and center this layer inside the hoop.
+
+        Args:
+            hoop_size_inches: Hoop width and height in inches.
+
+        Returns:
+            Copied ``LayerProperties`` with updated ``pixel_size`` and
+            ``position``.
         """
         hoop_w_mm = hoop_size_inches[0] * INCHES_TO_MM
         hoop_h_mm = hoop_size_inches[1] * INCHES_TO_MM
 
-        # Current dimensions (physical mm)
         curr_pixel_size = self._properties.pixel_size
         orig_w = self._image.width() * curr_pixel_size[0]
         orig_h = self._image.height() * curr_pixel_size[1]
 
-        # Rotated bounding box dimensions
         rot_w, rot_h = image_utils.rotated_rectangle_dimensions(
             orig_w, orig_h, self._properties.rotation
         )
-
-        # Calculate scale factor to fit
-        # Avoid division by zero
         if rot_w == 0 or rot_h == 0:
             return copy.deepcopy(self._properties)
 
-        scale_w = hoop_w_mm / rot_w
-        scale_h = hoop_h_mm / rot_h
-        scale = min(scale_w, scale_h)
-
-        # Apply scale to pixel size
+        scale = min(hoop_w_mm / rot_w, hoop_h_mm / rot_h)
         new_pixel_size = (curr_pixel_size[0] * scale, curr_pixel_size[1] * scale)
 
-        # Calculate new position to center
-        # We need to re-calculate rotated dimensions with new scale
         new_orig_w = self._image.width() * new_pixel_size[0]
         new_orig_h = self._image.height() * new_pixel_size[1]
         new_rot_w, new_rot_h = image_utils.rotated_rectangle_dimensions(
             new_orig_w, new_orig_h, self._properties.rotation
         )
 
-        # Center logic same as align center
         diff_w = (new_orig_w - new_rot_w) / 2
         diff_h = (new_orig_h - new_rot_h) / 2
-
         new_x = (hoop_w_mm - new_rot_w) / 2 - diff_w
         new_y = (hoop_h_mm - new_rot_h) / 2 - diff_h
 
-        # Create new properties
         new_props = copy.deepcopy(self._properties)
         new_props.pixel_size = new_pixel_size
         new_props.position = (new_x, new_y)
-
         return new_props
 
 
 class ImageLayer(Layer):
+    """Layer backed by an imported raster image file or ``QImage``."""
+
     @overload
     def __init__(self, filename: str): ...
 
     @overload
     def __init__(self, image: QImage): ...
 
-    def __init__(self, filename_or_image):
-        self._image_file_name = None
+    def __init__(self, filename_or_image: str | QImage):
+        """Initializes the instance from a file path or ``QImage``.
+
+        Args:
+            filename_or_image: Path to an image file, or an in-memory ``QImage``.
+
+        Raises:
+            ValueError: If loading ``filename_or_image`` fails.
+            TypeError: If ``filename_or_image`` is neither ``str`` nor ``QImage``.
+        """
+        self._image_file_name: str | None = None
         if isinstance(filename_or_image, QImage):
             image = filename_or_image
         elif isinstance(filename_or_image, str):
@@ -493,48 +596,61 @@ class ImageLayer(Layer):
             raise TypeError(f"Invalid image type: {filename_or_image}")
         super().__init__(image)
 
-    def populate_from_dict(self, d: dict) -> None:
-        super().populate_from_dict(d)
-        if "image_file_name" in d:
-            self._image_file_name = d["image_file_name"]
+    @override
+    def populate_from_dict(self, data: Mapping[str, Any]) -> None:
+        super().populate_from_dict(data)
+        if "image_file_name" in data:
+            self._image_file_name = data["image_file_name"]
 
-    def to_dict(self) -> dict:
-        d = super().to_dict()
-        d["image_file_name"] = self._image_file_name
-        return d
+    @override
+    def to_dict(self) -> dict[str, Any]:
+        data = super().to_dict()
+        data["image_file_name"] = self._image_file_name
+        return data
 
+    @override
     def clone(self) -> "ImageLayer":
-        # Create a new instance using the constructor
         new_layer = ImageLayer(self._image.copy())
-
-        # Manually copy ImageLayer specific attributes
         new_layer._image_file_name = self._image_file_name
-
-        # Copy common Layer attributes
-        new_layer._properties = copy.deepcopy(self._properties)
-        new_layer._embroidery_params = copy.deepcopy(self._embroidery_params)
-
-        # Deep copy partitions
-        new_layer._partitions = {k: copy.deepcopy(v) for k, v in self._partitions.items()}
-
+        self._copy_common_fields_to(new_layer)
         return new_layer
 
 
 class TextLayer(Layer):
+    """Layer rendered from ASCII text using an 8x8 bitmap font."""
+
     @overload
-    def __init__(self, text: str, font_name, color_name): ...
+    def __init__(self, text: str, font_name: str, color_name: str): ...
 
     @overload
     def __init__(self, image: QImage): ...
 
-    def __init__(self, text_or_image, font_name: str | None = None, color_name: str | None = None):
-        self._text = None
+    def __init__(
+        self,
+        text_or_image: str | QImage,
+        font_name: str | None = None,
+        color_name: str | None = None,
+    ):
+        """Initializes the instance from rendered text or a pre-rendered ``QImage``.
+
+        Args:
+            text_or_image: Source text string or pre-rendered ``QImage``.
+            font_name: Bitmap font path or Qt resource path when passing text.
+            color_name: Hex color string when passing text.
+
+        Raises:
+            ValueError: If ``text_or_image`` fails to render with ``font_name``.
+            TypeError: If ``text_or_image`` is neither ``str`` nor ``QImage``.
+        """
+        self._text: str | None = None
         self._font_name = font_name
         self._color_name = color_name
 
         if isinstance(text_or_image, QImage):
             image = text_or_image
         elif isinstance(text_or_image, str):
+            if color_name is None:
+                raise ValueError("color_name is required when creating TextLayer from text")
             image = image_utils.text_to_qimage(text_or_image, font_name, color_name)
             if image is None:
                 raise ValueError(f"Invalid font: {font_name}")
@@ -544,50 +660,45 @@ class TextLayer(Layer):
             raise TypeError(f"Invalid type for text_or_image: {text_or_image}")
         super().__init__(image)
 
-    def populate_from_dict(self, d: dict) -> None:
-        super().populate_from_dict(d)
-        if "text" in d:
-            self._text = d["text"]
-        if "font_name" in d:
-            self._font_name = d["font_name"]
-        if "color_name" in d:
-            self._color_name = d["color_name"]
+    @override
+    def populate_from_dict(self, data: Mapping[str, Any]) -> None:
+        super().populate_from_dict(data)
+        if "text" in data:
+            self._text = data["text"]
+        if "font_name" in data:
+            self._font_name = data["font_name"]
+        if "color_name" in data:
+            self._color_name = data["color_name"]
 
     @property
     def text(self) -> str | None:
+        """Original text string, or None when constructed directly from an image."""
         return self._text
 
     @property
     def font_name(self) -> str | None:
+        """Bitmap font path or resource name, or None if unset."""
         return self._font_name
 
     @property
     def color_name(self) -> str | None:
+        """Hex color string used to render the text, or None if unset."""
         return self._color_name
 
-    def to_dict(self) -> dict:
-        d = super().to_dict()
-        d["text"] = self._text
-        d["font_name"] = self._font_name
-        d["color_name"] = self._color_name
-        return d
+    @override
+    def to_dict(self) -> dict[str, Any]:
+        data = super().to_dict()
+        data["text"] = self._text
+        data["font_name"] = self._font_name
+        data["color_name"] = self._color_name
+        return data
 
+    @override
     def clone(self) -> "TextLayer":
-        # Create a new instance using the constructor
-        # We pass the image directly to avoid re-rendering text
+        # Pass the image directly to avoid re-rendering text during cloning.
         new_layer = TextLayer(self._image.copy())
-
-        # Manually copy TextLayer specific attributes
         new_layer._text = self._text
         new_layer._font_name = self._font_name
         new_layer._color_name = self._color_name
-
-        # Copy common Layer attributes
-        # Properties and EmbroideryParams are data classes, so we can copy them
-        new_layer._properties = copy.deepcopy(self._properties)
-        new_layer._embroidery_params = copy.deepcopy(self._embroidery_params)
-
-        # Deep copy partitions
-        new_layer._partitions = {k: copy.deepcopy(v) for k, v in self._partitions.items()}
-
+        self._copy_common_fields_to(new_layer)
         return new_layer

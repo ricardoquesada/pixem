@@ -5,10 +5,12 @@ along its groove, and ``StitchPlayerWidget``, which drives 30 Hz needle-by-needl
 playback, color-stop stepping, and speed selection.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import override
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import QRect, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -27,7 +29,15 @@ from embroidery.model import StitchPlan
 
 @dataclass(frozen=True, slots=True)
 class _ColorBlockSegment:
-    """Flattened stitch span matching one entry of StitchPlan.coalesced_export_blocks()."""
+    """Flattened stitch span matching one entry of StitchPlan.coalesced_export_blocks().
+
+    Attributes:
+        start_stitch: Inclusive start stitch index.
+        end_stitch: Exclusive end stitch index.
+        stitch_count: Number of needle penetrations in this color stop.
+        color_hex: Thread hex color string.
+        thread_name: Thread color display label.
+    """
 
     start_stitch: int
     end_stitch: int
@@ -40,6 +50,11 @@ class ColorTimelineSlider(QSlider):
     """Horizontal slider whose groove is painted with proportional color-block bands."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
+        """Initializes the instance.
+
+        Args:
+            parent: Optional parent widget.
+        """
         super().__init__(Qt.Orientation.Horizontal, parent)
         self._segments: list[tuple[int, int, QColor]] = []
         self._total_stitches: int = 0
@@ -53,16 +68,58 @@ class ColorTimelineSlider(QSlider):
 
     def set_segments(
         self,
-        segments: list[tuple[int, int, QColor]],
+        segments: Sequence[tuple[int, int, QColor]],
         total_stitches: int,
     ) -> None:
-        """Store color spans [(start, count, QColor), ...] and repaint groove."""
+        """Stores color spans ``[(start, count, QColor), ...]`` and repaints groove."""
         self._segments = list(segments)
         self._total_stitches = max(0, int(total_stitches))
         self.update()
 
-    def paintEvent(self, event) -> None:
-        """Paint segmented thread-color groove, then delegate handle drawing cleanly."""
+    def _paint_color_segments(self, painter: QPainter, track_rect: QRect) -> None:
+        """Draws proportional color bands and stop dividers inside ``track_rect``."""
+        inner_left = track_rect.left() + 1
+        inner_width = max(1, track_rect.width() - 2)
+        inner_top = track_rect.top() + 1
+        inner_height = max(1, track_rect.height() - 2)
+        track_right = inner_left + inner_width
+        clamped_pos = max(0, min(self._total_stitches, self.value()))
+        playhead_x = inner_left + round((clamped_pos / self._total_stitches) * inner_width)
+
+        for start, count, base_color in self._segments:
+            if count <= 0:
+                continue
+            end = start + count
+            x0 = inner_left + round((start / self._total_stitches) * inner_width)
+            x1 = inner_left + round((end / self._total_stitches) * inner_width)
+            x0 = min(max(x0, inner_left), track_right - 1)
+            x1 = min(max(x1, x0 + 1), track_right)
+
+            if clamped_pos <= start:
+                dim_color = QColor(base_color)
+                dim_color.setAlpha(135)
+                painter.fillRect(x0, inner_top, x1 - x0, inner_height, dim_color)
+            elif clamped_pos >= end:
+                painter.fillRect(x0, inner_top, x1 - x0, inner_height, QColor(base_color))
+            else:
+                # Split the active segment at the playhead between played and unplayed colors.
+                split_x = min(x1, max(x0, playhead_x))
+                if split_x > x0:
+                    painter.fillRect(x0, inner_top, split_x - x0, inner_height, QColor(base_color))
+                if split_x < x1:
+                    dim_color = QColor(base_color)
+                    dim_color.setAlpha(135)
+                    painter.fillRect(split_x, inner_top, x1 - split_x, inner_height, dim_color)
+
+        # Subtle divider hairlines at color stop boundaries.
+        painter.setPen(QColor(25, 25, 25, 160))
+        for start, _count, _color in self._segments[1:]:
+            boundary_x = inner_left + round((start / self._total_stitches) * inner_width)
+            boundary_x = min(max(boundary_x, inner_left), track_right - 1)
+            painter.drawLine(boundary_x, inner_top, boundary_x, inner_top + inner_height - 1)
+
+    @override
+    def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
@@ -92,57 +149,16 @@ class ColorTimelineSlider(QSlider):
         painter.drawRoundedRect(track_rect, 3, 3)
 
         if self._total_stitches > 0 and track_rect.width() > 2 and self._segments:
-            inner_left = track_rect.left() + 1
-            inner_width = max(1, track_rect.width() - 2)
-            inner_top = track_rect.top() + 1
-            inner_height = max(1, track_rect.height() - 2)
-            track_right = inner_left + inner_width
-            clamped_pos = max(0, min(self._total_stitches, self.value()))
-            playhead_x = inner_left + round((clamped_pos / self._total_stitches) * inner_width)
+            self._paint_color_segments(painter, track_rect)
 
-            for start, count, base_color in self._segments:
-                if count <= 0:
-                    continue
-                end = start + count
-                x0 = inner_left + round((start / self._total_stitches) * inner_width)
-                x1 = inner_left + round((end / self._total_stitches) * inner_width)
-                x0 = min(max(x0, inner_left), track_right - 1)
-                x1 = min(max(x1, x0 + 1), track_right)
-
-                if clamped_pos <= start:
-                    dim_color = QColor(base_color)
-                    dim_color.setAlpha(135)
-                    painter.fillRect(x0, inner_top, x1 - x0, inner_height, dim_color)
-                elif clamped_pos >= end:
-                    painter.fillRect(x0, inner_top, x1 - x0, inner_height, QColor(base_color))
-                else:
-                    # Split the active segment at the playhead between played and unplayed colors.
-                    split_x = min(x1, max(x0, playhead_x))
-                    if split_x > x0:
-                        painter.fillRect(
-                            x0, inner_top, split_x - x0, inner_height, QColor(base_color)
-                        )
-                    if split_x < x1:
-                        dim_color = QColor(base_color)
-                        dim_color.setAlpha(135)
-                        painter.fillRect(split_x, inner_top, x1 - split_x, inner_height, dim_color)
-
-            # Subtle divider hairlines at color stop boundaries.
-            painter.setPen(QColor(25, 25, 25, 160))
-            for start, _count, _color in self._segments[1:]:
-                boundary_x = inner_left + round((start / self._total_stitches) * inner_width)
-                boundary_x = min(max(boundary_x, inner_left), track_right - 1)
-                painter.drawLine(boundary_x, inner_top, boundary_x, inner_top + inner_height - 1)
-
-        # Paint thumb explicitly at handle_rect for uniform visibility across macOS, Fusion, and offscreen.
+        # Paint thumb explicitly so visibility stays uniform across macOS, Fusion, and offscreen.
         if handle_rect.isValid():
             thumb_w = min(max(10, handle_rect.width()), 14)
             thumb_h = min(max(14, handle_rect.height()), 18)
             thumb_x = handle_rect.center().x() - thumb_w // 2
             thumb_y = track_rect.center().y() - thumb_h // 2
             thumb_color = QColor("#f2f2f2") if self.isEnabled() else QColor("#8a8a8a")
-            border_color = QColor("#1e1e1e")
-            painter.setPen(QPen(border_color, 1))
+            painter.setPen(QPen(QColor("#1e1e1e"), 1))
             painter.setBrush(thumb_color)
             painter.drawRoundedRect(thumb_x, thumb_y, thumb_w, thumb_h, 4, 4)
 
@@ -162,6 +178,11 @@ class StitchPlayerWidget(QFrame):
     stitch_limit_changed = Signal(object)  # emits int stitch count
 
     def __init__(self, parent: QWidget | None = None) -> None:
+        """Initializes the instance.
+
+        Args:
+            parent: Optional parent widget.
+        """
         super().__init__(parent)
         self.setFrameShape(QFrame.Shape.StyledPanel)
 
@@ -182,11 +203,8 @@ class StitchPlayerWidget(QFrame):
         self._sync_controls_enabled()
         self._update_readout()
 
-    def _setup_ui(self) -> None:
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 4, 8, 4)
-        layout.setSpacing(6)
-
+    def _build_transport_buttons(self, layout: QHBoxLayout) -> None:
+        """Creates transport buttons and connects them to playback slots."""
         self._start_btn = QPushButton("|<")
         self._start_btn.setToolTip(self.tr("Jump to Start"))
         self._start_btn.setFixedWidth(30)
@@ -230,10 +248,8 @@ class StitchPlayerWidget(QFrame):
         self._end_btn.clicked.connect(self.step_to_end)
         layout.addWidget(self._end_btn)
 
-        self._slider = ColorTimelineSlider(self)
-        self._slider.valueChanged.connect(self._on_slider_value_changed)
-        layout.addWidget(self._slider, stretch=1)
-
+    def _build_telemetry_widgets(self, layout: QHBoxLayout) -> None:
+        """Creates speed selector, active thread swatch, and stitch counter readout."""
         self._speed_combo = QComboBox()
         self._speed_combo.setToolTip(self.tr("Simulation Speed"))
         for label, mult in self.SPEED_PRESETS:
@@ -259,6 +275,19 @@ class StitchPlayerWidget(QFrame):
 
         self._readout_label = QLabel("Stitch 0 / 0 · Color 0 / 0")
         layout.addWidget(self._readout_label)
+
+    def _setup_ui(self) -> None:
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 4, 8, 4)
+        layout.setSpacing(6)
+
+        self._build_transport_buttons(layout)
+
+        self._slider = ColorTimelineSlider(self)
+        self._slider.valueChanged.connect(self._on_slider_value_changed)
+        layout.addWidget(self._slider, stretch=1)
+
+        self._build_telemetry_widgets(layout)
 
     @property
     def current_stitch(self) -> int:

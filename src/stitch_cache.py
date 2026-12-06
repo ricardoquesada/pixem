@@ -15,21 +15,24 @@ Architecture:
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import logging
 import threading
 from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, Protocol, override
 
 import shiboken6
 from PySide6.QtCore import QObject, QRectF, QRunnable, Qt, QThreadPool, Signal, Slot
 from PySide6.QtGui import QImage
 
-from embroidery import FillParams, LocalLayerPlan, StitchPlan, StitchPlanner
+from embroidery import ColorBlock, FillParams, LocalLayerPlan, StitchPlan, StitchPlanner
 from layer import EmbroideryParameters, Layer
-from state_properties import StatePropertyFlags
+from partition import Partition
+from state_properties import StateProperties, StatePropertyFlags
 
 if TYPE_CHECKING:
     from state import State
@@ -41,16 +44,26 @@ MAX_TIER2_CACHE_BYTES = 256 * 1024 * 1024
 logger = logging.getLogger(__name__)
 
 
+class _Hasher(Protocol):
+    """Minimal incremental digest interface shared by hashlib objects."""
+
+    def update(self, data: bytes) -> None: ...
+
+    def digest(self) -> bytes: ...
+
+
 def _safe_digitize_layer(
     planner: StitchPlanner,
-    layer_obj: Any,
+    layer_obj: Layer | _LayerSnapshot,
     layer_uuid: str,
     cancel_event: threading.Event | None = None,
 ) -> LocalLayerPlan:
-    """Digitize one layer, returning an empty plan on unexpected failure."""
+    """Digitizes one layer, returning an empty plan on unexpected failure."""
     try:
         return planner.digitize_local_layer(layer_obj, cancel_event=cancel_event)
     except Exception as exc:
+        # Worker boundary catch so one malformed layer degrades to a warning instead of
+        # crashing the thread pool or leaving the UI cache stuck in digitizing state.
         logger.exception("Failed to digitize layer %s", layer_uuid)
         return LocalLayerPlan(
             layer_uuid=layer_uuid,
@@ -60,7 +73,19 @@ def _safe_digitize_layer(
 
 
 class Tier2CacheKey(NamedTuple):
-    """Structured Tier-2 raster cache key matching canvas viewport and block state."""
+    """Structured Tier-2 raster cache key matching canvas viewport and block state.
+
+    Attributes:
+        layer_uuid: Owning layer UUID.
+        view_mode: Active canvas ``ViewMode`` integer value.
+        bg_color: Background hex color string.
+        zoom: Canvas zoom factor.
+        scale: Effective device-pixel scale.
+        dpr: Qt device pixel ratio.
+        show_underlay: Whether translucent pixel underlay is drawn.
+        selected_partition_uuid: Selected partition UUID, or None if unselected.
+        block_hash: 32-char hex digest of block stitches and underlay transform.
+    """
 
     layer_uuid: str
     view_mode: int
@@ -75,7 +100,13 @@ class Tier2CacheKey(NamedTuple):
 
 @dataclass(frozen=True)
 class Tier2Entry:
-    """Cached rasterized stitch and optional jump images aligned to exact world-mm bounds."""
+    """Cached rasterized stitch and optional jump images aligned to world-mm bounds.
+
+    Attributes:
+        stitch_image: Pre-rendered stitch raster surface.
+        jump_image: Optional jump overlay raster surface, or None when omitted.
+        bounds_mm: World-millimeter bounding rectangle covered by the images.
+    """
 
     stitch_image: QImage
     jump_image: QImage | None
@@ -83,7 +114,7 @@ class Tier2Entry:
 
     @property
     def size_bytes(self) -> int:
-        """Return total pixel byte footprint held by cached QImage surfaces."""
+        """Total pixel byte footprint held by cached ``QImage`` surfaces."""
         return int(self.stitch_image.sizeInBytes()) + (
             int(self.jump_image.sizeInBytes()) if self.jump_image is not None else 0
         )
@@ -106,10 +137,13 @@ class _PathSnapshot:
     path: tuple[_PointSnapshot, ...]
 
 
+type _ShapeSnapshot = _RectSnapshot | _PathSnapshot
+
+
 @dataclass(frozen=True)
 class _PartitionSnapshot:
     color: str
-    route: tuple[Any, ...]
+    route: tuple[_ShapeSnapshot, ...]
 
 
 @dataclass(frozen=True)
@@ -148,6 +182,7 @@ class _DigitizeWorker(QRunnable):
         planner: StitchPlanner,
         cancel_event: threading.Event,
     ):
+        """Initializes the instance."""
         super().__init__()
         self.setAutoDelete(True)
         self._generation_id = generation_id
@@ -156,8 +191,8 @@ class _DigitizeWorker(QRunnable):
         self._cancel_event = cancel_event
         self.signals = _DigitizeWorkerSignals()
 
+    @override
     def run(self) -> None:
-        """Digitize each snapshot job unless cancelled, then emit results to GUI thread."""
         results: dict[str, tuple[tuple, LocalLayerPlan]] = {}
         for fingerprint, layer_snap in self._jobs:
             if self._cancel_event.is_set():
@@ -173,11 +208,9 @@ class _DigitizeWorker(QRunnable):
         if self._cancel_event.is_set():
             return
 
-        try:
+        # Qt signal carrier may already be destroyed during tab or app shutdown.
+        with contextlib.suppress(RuntimeError):
             self.signals.finished.emit(self._generation_id, results)
-        except RuntimeError:
-            # Qt signal carrier may already be destroyed during tab or app shutdown.
-            pass
 
 
 def _is_layer_active(layer: Layer) -> bool:
@@ -193,7 +226,7 @@ def _count_layer_pixels(layer: Layer) -> int:
     return count
 
 
-def _hash_partitions(partitions: dict[str, Any]) -> bytes:
+def _hash_partitions(partitions: Mapping[str, Partition | _PartitionSnapshot]) -> bytes:
     hasher = hashlib.blake2b(digest_size=16)
     for partition_uuid, partition in partitions.items():
         hasher.update(str(partition_uuid).encode("utf-8"))
@@ -216,7 +249,7 @@ def _hash_partitions(partitions: dict[str, Any]) -> bytes:
 
 
 def _compute_tier1_fingerprint(layer: Layer) -> tuple:
-    """Compute a layer-local fingerprint invariant to position and rotation.
+    """Computes a layer-local fingerprint invariant to position and rotation.
 
     Captures image dimensions, physical pixel size, fill parameters, and
     partition routes so interactive drags keep Tier 1 valid.
@@ -243,7 +276,7 @@ def _compute_tier1_fingerprint(layer: Layer) -> tuple:
 
 
 def _snapshot_layer(layer: Layer) -> _LayerSnapshot:
-    """Copy a live ``Layer`` into a thread-safe pure-Python snapshot on the GUI thread.
+    """Copies a live ``Layer`` into a thread-safe pure-Python snapshot on the GUI thread.
 
     Avoids touching Qt objects (``QImage``, ``QColor``, ``Layer``) from worker threads.
     """
@@ -251,7 +284,7 @@ def _snapshot_layer(layer: Layer) -> _LayerSnapshot:
     for partition_uuid, partition in layer.partitions.items():
         raw_color = getattr(partition, "color", "#000000") or "#000000"
         color_str = raw_color.name() if hasattr(raw_color, "name") else str(raw_color)
-        route_snaps: list[Any] = []
+        route_snaps: list[_ShapeSnapshot] = []
         for shape in getattr(partition, "route", ()) or ():
             if hasattr(shape, "path"):
                 pts = tuple(_PointSnapshot(float(pt.x), float(pt.y)) for pt in shape.path)
@@ -280,9 +313,9 @@ def _snapshot_layer(layer: Layer) -> _LayerSnapshot:
 
 
 def _feed_block_to_hasher(
-    hasher: Any,
+    hasher: _Hasher,
     local_block_idx: int,
-    block: Any,
+    block: ColorBlock,
 ) -> None:
     hasher.update(f"B{local_block_idx}:{block.color_hex}:{block.thread.hex_color};".encode())
     for run in block.runs:
@@ -296,10 +329,18 @@ def _feed_block_to_hasher(
 
 
 def compute_plan_layer_stitch_digests(plan: StitchPlan | None) -> dict[str, bytes]:
-    """Compute per-layer BLAKE2b stitch geometry digests in a single O(S) pass."""
+    """Computes per-layer BLAKE2b stitch geometry digests in a single O(S) pass.
+
+    Args:
+        plan: Assembled ``StitchPlan``, or None.
+
+    Returns:
+        Mapping of layer UUID to 16-byte BLAKE2b stitch digest (empty if
+        ``plan`` is None).
+    """
     if plan is None:
         return {}
-    hashers: dict[str, Any] = {}
+    hashers: dict[str, _Hasher] = {}
     local_counts: dict[str, int] = {}
     for block in plan.blocks:
         layer_uuid = block.layer_uuid
@@ -424,26 +465,32 @@ class StitchPlanCache(QObject):
 
     @property
     def plan(self) -> StitchPlan | None:
+        """Latest assembled ``StitchPlan``, or None before first sync."""
         return self._current_plan
 
     @property
     def planner(self) -> StitchPlanner:
+        """Underlying ``StitchPlanner`` instance used for digitization."""
         return self._planner
 
     @property
     def is_digitizing(self) -> bool:
+        """Whether a background Tier-1 digitization worker is currently active."""
         return self._is_digitizing
 
     @property
     def generation_id(self) -> int:
+        """Monotonic worker generation counter used to discard stale results."""
         return self._generation_id
 
     @property
     def tier1_count(self) -> int:
+        """Number of layers currently cached in Tier 1."""
         return len(self._tier1_cache)
 
     @property
     def tier2_count(self) -> int:
+        """Number of raster tile entries currently cached in Tier 2."""
         return len(self._tier2_cache)
 
     def bind_state(self, state: State | None) -> None:
@@ -503,10 +550,8 @@ class StitchPlanCache(QObject):
             (state.state_property_changed, self._on_state_property_changed),
         )
         for sig, slot in signal_slots:
-            try:
+            with contextlib.suppress(RuntimeError, TypeError, SystemError):
                 sig.disconnect(slot)
-            except (RuntimeError, TypeError, SystemError):
-                pass
 
     def cleanup(self) -> None:
         """Cancel pending workers and release cached resources safely upon close."""
@@ -708,14 +753,10 @@ class StitchPlanCache(QObject):
         for key in stale_keys:
             self._tier2_cache.pop(key, None)
 
-    def _sync_plan_internal(
-        self,
-        state: State,
-        allow_async: bool,
-        emit_signal: bool,
-    ) -> StitchPlan:
-        self._prune_removed_layers(state)
-
+    def _collect_dirty_layers(
+        self, state: State
+    ) -> tuple[dict[str, tuple], list[tuple[Layer, tuple]], int]:
+        """Collects active layer fingerprints and layers missing from Tier 1."""
         active_fps: dict[str, tuple] = {}
         dirty_layers: list[tuple[Layer, tuple]] = []
         dirty_pixel_count = 0
@@ -729,6 +770,16 @@ class StitchPlanCache(QObject):
             if cached is None or cached[0] != fp:
                 dirty_layers.append((layer, fp))
                 dirty_pixel_count += _count_layer_pixels(layer)
+        return active_fps, dirty_layers, dirty_pixel_count
+
+    def _sync_plan_internal(
+        self,
+        state: State,
+        allow_async: bool,
+        emit_signal: bool,
+    ) -> StitchPlan:
+        self._prune_removed_layers(state)
+        active_fps, dirty_layers, dirty_pixel_count = self._collect_dirty_layers(state)
 
         if dirty_layers and allow_async and dirty_pixel_count > self._async_pixel_threshold:
             dirty_fp_map = {layer.uuid: fp for layer, fp in dirty_layers}
@@ -760,6 +811,16 @@ class StitchPlanCache(QObject):
                 self.digitization_finished.emit()
             return self._current_plan
 
+        return self._assemble_and_emit_plan(state, world_fp, was_digitizing, emit_signal)
+
+    def _assemble_and_emit_plan(
+        self,
+        state: State,
+        world_fp: tuple,
+        was_digitizing: bool,
+        emit_signal: bool,
+    ) -> StitchPlan:
+        """Assembles Tier-2 plan, updates cache state, and emits signals."""
         local_plans = {layer_uuid: entry[1] for layer_uuid, entry in self._tier1_cache.items()}
         plan = self._planner.assemble_project(
             layers=state.layers,
@@ -872,7 +933,7 @@ class StitchPlanCache(QObject):
         self._invalidate_layer_world_and_tier2(layer)
 
     @Slot(Layer, object)
-    def _on_partition_changed(self, layer: Layer, _partition: Any) -> None:
+    def _on_partition_changed(self, layer: Layer, _partition: Partition | None) -> None:
         self._invalidate_layer_world_and_tier2(layer)
 
     @Slot()
@@ -880,7 +941,9 @@ class StitchPlanCache(QObject):
         self._last_world_fingerprint = None
 
     @Slot(object, object)
-    def _on_state_property_changed(self, flags: StatePropertyFlags, _props: Any) -> None:
+    def _on_state_property_changed(
+        self, flags: StatePropertyFlags, _props: StateProperties
+    ) -> None:
         if flags & StatePropertyFlags.CANVAS_BACKGROUND_COLOR:
             self._tier2_cache.clear()
         if flags & StatePropertyFlags.HOOP_SIZE:

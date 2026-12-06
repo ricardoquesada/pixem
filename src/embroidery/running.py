@@ -9,26 +9,55 @@ to pixel boundaries, route along inset perimeters, and anchor thread cuts.
 """
 
 import math
-from typing import Any
+from collections.abc import Sequence
+from typing import Protocol, runtime_checkable
 
 _GEOM_EPS = 1e-9
 
 
-def extract_rect_bounds(rect: Any) -> tuple[float, float, float, float]:
-    """Normalize a ``PixelRect``, duck-typed rect, or 4-tuple into bounds.
+@runtime_checkable
+class BoundsRect(Protocol):
+    """Rectangle exposing precomputed edge coordinates in millimeters."""
+
+    @property
+    def x0(self) -> float: ...
+
+    @property
+    def y0(self) -> float: ...
+
+    @property
+    def x1(self) -> float: ...
+
+    @property
+    def y1(self) -> float: ...
+
+
+@runtime_checkable
+class GridRect(Protocol):
+    """Pixel-grid rectangle storing integer indices and pixel size in mm."""
+
+    x: int
+    y: int
+    width_mm: float
+    height_mm: float
+
+
+RectInput = BoundsRect | GridRect | tuple[float, float, float, float]
+
+
+def extract_rect_bounds(rect: RectInput) -> tuple[float, float, float, float]:
+    """Normalizes a ``PixelRect``, duck-typed rect, or 4-tuple into bounds.
 
     Args:
         rect: Four-tuple ``(x0, y0, x1, y1)``, object with ``x0/y0/x1/y1``, or
             grid rect with ``x``, ``y``, ``width_mm``, and ``height_mm``.
 
     Returns:
-        Ordered bounds ``(min_x, min_y, max_x, max_y)`` in millimetres.
+        Ordered bounds ``(min_x, min_y, max_x, max_y)`` in millimeters.
     """
     if isinstance(rect, tuple) and len(rect) == 4:
         x0, y0, x1, y1 = (float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3]))
-    elif (
-        hasattr(rect, "x0") and hasattr(rect, "y0") and hasattr(rect, "x1") and hasattr(rect, "y1")
-    ):
+    elif isinstance(rect, BoundsRect):
         x0, y0, x1, y1 = float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1)
     else:
         pw = float(rect.width_mm)
@@ -47,15 +76,15 @@ def subdivide_segment(
     stagger_phase: float = 0.0,
     allow_stagger: bool = False,
 ) -> list[tuple[float, float]]:
-    """Subdivide segment ``a -> b`` so no step exceeds ``max_len_mm``.
+    """Subdivides segment ``a -> b`` so no step exceeds ``max_len_mm``.
 
     When ``allow_stagger`` is True and the segment exceeds ``max_len_mm``,
     places internal needle drops at ``(k + phase) * max_len_mm`` to create
     Tatami brick staggering across adjacent scanlines.
 
     Args:
-        a: Start coordinate ``(x, y)`` in millimetres.
-        b: End coordinate ``(x, y)`` in millimetres.
+        a: Start coordinate ``(x, y)`` in millimeters.
+        b: End coordinate ``(x, y)`` in millimeters.
         max_len_mm: Positive maximum allowed distance between consecutive drops.
         stagger_phase: Fractional phase offset in ``[0.0, 1.0)`` for Tatami stagger.
         allow_stagger: If True, use phased offsets instead of equal division.
@@ -90,11 +119,11 @@ def subdivide_segment(
         points: list[tuple[float, float]] = [(ax, ay)]
         step_idx = 0
         while True:
-            d = (step_idx + phase) * max_len_mm
-            if d >= dist - 1e-6:
+            step_dist = (step_idx + phase) * max_len_mm
+            if step_dist >= dist - 1e-6:
                 break
-            if d > 1e-6:
-                points.append((ax + ux * d, ay + uy * d))
+            if step_dist > 1e-6:
+                points.append((ax + ux * step_dist, ay + uy * step_dist))
             step_idx += 1
         points.append((bx, by))
         return points
@@ -110,7 +139,7 @@ def _point_to_segment_distance(
     seg_start: tuple[float, float],
     seg_end: tuple[float, float],
 ) -> float:
-    """Compute perpendicular distance from pt to line segment [seg_start, seg_end]."""
+    """Computes perpendicular distance from ``pt`` to segment ``[seg_start, seg_end]``."""
     vx = seg_end[0] - seg_start[0]
     vy = seg_end[1] - seg_start[1]
     len_sq = vx * vx + vy * vy
@@ -128,7 +157,7 @@ def _is_sharp_corner(
     p_curr: tuple[float, float],
     p_next: tuple[float, float],
 ) -> bool:
-    """Return True if vertex p_curr forms a sharp turn (> 15 deg) across non-tiny legs."""
+    """Returns True if vertex ``p_curr`` forms a sharp turn (> 15 deg) across non-tiny legs."""
     v1x = p_curr[0] - p_prev[0]
     v1y = p_curr[1] - p_prev[1]
     v2x = p_next[0] - p_curr[0]
@@ -139,15 +168,15 @@ def _is_sharp_corner(
         return False
     cos_angle = (v1x * v2x + v1y * v2y) / (len1 * len2)
     cos_angle = max(-1.0, min(1.0, cos_angle))
-    # Preserve genuine bends/corners (> 15 deg), while collapsing collinear steps.
+    # Preserve genuine bends/corners (> 15 deg) while collapsing collinear steps.
     return cos_angle < math.cos(math.radians(15.0))
 
 
 def _simplify_polyline(
-    pts: list[tuple[float, float]],
+    pts: Sequence[tuple[float, float]],
     tolerance_mm: float,
 ) -> list[tuple[float, float]]:
-    """Simplify collinear vertices within tolerance_mm while strictly preserving sharp corners."""
+    """Simplifies collinear vertices within ``tolerance_mm`` while preserving sharp corners."""
     if len(pts) <= 2:
         return list(pts)
 
@@ -160,8 +189,8 @@ def _simplify_polyline(
         if _is_sharp_corner(pts[idx - 1], pts[idx], pts[idx + 1]):
             keep[idx] = True
 
-    # Seed RDP spans between consecutive pre-kept indices so sharp corners never hide sub-span
-    # deviations whose vertices stay within tolerance of the outer chord.
+    # Seed RDP spans between consecutive pre-kept indices so sharp corners never hide
+    # sub-span deviations whose vertices stay within tolerance of the outer chord.
     kept = [idx for idx, flag in enumerate(keep) if flag]
     stack: list[tuple[int, int]] = [(kept[i], kept[i + 1]) for i in range(len(kept) - 1)]
     while stack:
@@ -184,20 +213,20 @@ def _simplify_polyline(
 
 
 def subdivide_running_path(
-    points_mm: list[tuple[float, float]],
+    points_mm: Sequence[tuple[float, float]],
     step_mm: float = 2.5,
     tolerance_mm: float = 0.2,
 ) -> list[tuple[float, float]]:
-    """Convert a polyline in millimetres into running stitches preserving corners.
+    """Converts a polyline in millimeters into running stitches preserving corners.
 
     Removes zero-length duplicates, simplifies near-collinear vertices within
     ``tolerance_mm`` while locking turns sharper than 15 degrees, and subdivides
     every span to ``step_mm``.
 
     Args:
-        points_mm: Input polyline vertices ``[(x, y), ...]`` in millimetres.
-        step_mm: Positive maximum stitch length in millimetres.
-        tolerance_mm: Ramer-Douglas-Peucker chord tolerance in millimetres.
+        points_mm: Input polyline vertices ``[(x, y), ...]`` in millimeters.
+        step_mm: Positive maximum stitch length in millimeters.
+        tolerance_mm: Ramer-Douglas-Peucker chord tolerance in millimeters.
 
     Returns:
         Subdivided running-stitch coordinates (empty or single-point if input is
@@ -231,16 +260,16 @@ def subdivide_running_path(
 def clip_line_to_rect(
     p0: tuple[float, float],
     p1: tuple[float, float],
-    rect: Any,
+    rect: RectInput,
 ) -> tuple[tuple[float, float], tuple[float, float]] | None:
-    """Clip segment ``(p0, p1)`` against an axis-aligned rectangle in O(1).
+    """Clips segment ``(p0, p1)`` against an axis-aligned rectangle in O(1).
 
     Uses the parametric Liang-Barsky algorithm over ``t in [0, 1]`` and clamps
     clipped endpoints strictly inside the rectangle bounds.
 
     Args:
-        p0: Segment start point ``(x, y)`` in millimetres.
-        p1: Segment end point ``(x, y)`` in millimetres.
+        p0: Segment start point ``(x, y)`` in millimeters.
+        p1: Segment end point ``(x, y)`` in millimeters.
         rect: Target clipping rectangle accepted by :func:`extract_rect_bounds`.
 
     Returns:
@@ -264,15 +293,15 @@ def clip_line_to_rect(
             if q < -1e-12:
                 return None
             continue
-        r = q / p
+        ratio = q / p
         if p < 0.0:
-            if r > t1 + 1e-12:
+            if ratio > t1 + 1e-12:
                 return None
-            t0 = max(t0, r)
+            t0 = max(t0, ratio)
         else:
-            if r < t0 - 1e-12:
+            if ratio < t0 - 1e-12:
                 return None
-            t1 = min(t1, r)
+            t1 = min(t1, ratio)
 
     t0 = max(0.0, min(1.0, t0))
     t1 = max(0.0, min(1.0, t1))
@@ -293,7 +322,7 @@ def _project_to_inset_perimeter(
     ix1: float,
     iy1: float,
 ) -> tuple[tuple[float, float], float]:
-    """Project pt onto the nearest point on [ix0, iy0, ix1, iy1] boundary and return (pt, u)."""
+    """Projects ``pt`` onto ``[ix0, iy0, ix1, iy1]`` boundary and returns ``(pt, arc_pos)``."""
     iw = ix1 - ix0
     ih = iy1 - iy0
     px, py = float(pt[0]), float(pt[1])
@@ -317,48 +346,19 @@ def _project_to_inset_perimeter(
     return best_pt, best_u
 
 
-def walk_rect_perimeter(
-    rect: Any,
+def _collect_inset_waypoints(
+    inset_bounds: tuple[float, float, float, float],
     start_pt: tuple[float, float],
     end_pt: tuple[float, float],
-    max_stitch_length_mm: float = 1000.0,
 ) -> list[tuple[float, float]]:
-    """Walk the shorter inset perimeter arc inside ``rect`` from start to end.
-
-    Projects both endpoints onto a rectangle inset by ``min(0.15, 0.25 * min(w, h))``
-    so travel connectors stay tucked under top-fill coverage. Evaluates both
-    clockwise and counter-clockwise arc lengths and subdivides along the shorter
-    path.
-
-    Args:
-        rect: Bounding pixel rectangle in millimetres.
-        start_pt: Current needle coordinate ``(x, y)`` in millimetres.
-        end_pt: Target destination coordinate ``(x, y)`` in millimetres.
-        max_stitch_length_mm: Maximum allowed segment length along the walk.
-
-    Returns:
-        Ordered perimeter waypoints from projected start to projected end.
-    """
-    x0, y0, x1, y1 = extract_rect_bounds(rect)
-    w = x1 - x0
-    h = y1 - y0
-    if w <= _GEOM_EPS or h <= _GEOM_EPS:
-        return [((x0 + x1) * 0.5, (y0 + y1) * 0.5)]
-
-    inset = min(0.15, 0.25 * min(w, h))
-    ix0 = x0 + inset
-    iy0 = y0 + inset
-    ix1 = x1 - inset
-    iy1 = y1 - inset
+    """Builds ordered corner waypoints along the shorter inset perimeter arc."""
+    ix0, iy0, ix1, iy1 = inset_bounds
     iw = ix1 - ix0
     ih = iy1 - iy0
     perimeter = 2.0 * (iw + ih)
-    if perimeter <= _GEOM_EPS:
-        return [((x0 + x1) * 0.5, (y0 + y1) * 0.5)]
 
     s_proj, u_s = _project_to_inset_perimeter(start_pt, ix0, iy0, ix1, iy1)
     e_proj, u_e = _project_to_inset_perimeter(end_pt, ix0, iy0, ix1, iy1)
-
     d_cw = (u_e - u_s) % perimeter
     d_ccw = (u_s - u_e) % perimeter
 
@@ -368,8 +368,6 @@ def walk_rect_perimeter(
         (iw + ih, (ix1, iy1)),
         (2.0 * iw + ih, (ix0, iy1)),
     )
-
-    waypoints: list[tuple[float, float]] = [s_proj]
     if d_cw <= d_ccw:
         ordered = sorted(
             ((u - u_s) % perimeter, corner_pt)
@@ -383,12 +381,50 @@ def walk_rect_perimeter(
             if 1e-6 < ((u_s - u) % perimeter) < d_ccw - 1e-6
         )
 
+    waypoints: list[tuple[float, float]] = [s_proj]
     for _, corner_pt in ordered:
         if math.hypot(corner_pt[0] - waypoints[-1][0], corner_pt[1] - waypoints[-1][1]) > 1e-6:
             waypoints.append(corner_pt)
     if math.hypot(e_proj[0] - waypoints[-1][0], e_proj[1] - waypoints[-1][1]) > 1e-6:
         waypoints.append(e_proj)
+    return waypoints
 
+
+def walk_rect_perimeter(
+    rect: RectInput,
+    start_pt: tuple[float, float],
+    end_pt: tuple[float, float],
+    max_stitch_length_mm: float = 1000.0,
+) -> list[tuple[float, float]]:
+    """Walks the shorter inset perimeter arc inside ``rect`` from start to end.
+
+    Projects both endpoints onto a rectangle inset by ``min(0.15, 0.25 * min(w, h))``
+    so travel connectors stay tucked under top-fill coverage. Evaluates both
+    clockwise and counter-clockwise arc lengths and subdivides along the shorter
+    path.
+
+    Args:
+        rect: Bounding pixel rectangle in millimeters.
+        start_pt: Current needle coordinate ``(x, y)`` in millimeters.
+        end_pt: Target destination coordinate ``(x, y)`` in millimeters.
+        max_stitch_length_mm: Maximum allowed segment length along the walk.
+
+    Returns:
+        Ordered perimeter waypoints from projected start to projected end.
+    """
+    x0, y0, x1, y1 = extract_rect_bounds(rect)
+    width = x1 - x0
+    height = y1 - y0
+    if width <= _GEOM_EPS or height <= _GEOM_EPS:
+        return [((x0 + x1) * 0.5, (y0 + y1) * 0.5)]
+
+    inset = min(0.15, 0.25 * min(width, height))
+    inset_bounds = (x0 + inset, y0 + inset, x1 - inset, y1 - inset)
+    perimeter = 2.0 * ((inset_bounds[2] - inset_bounds[0]) + (inset_bounds[3] - inset_bounds[1]))
+    if perimeter <= _GEOM_EPS:
+        return [((x0 + x1) * 0.5, (y0 + y1) * 0.5)]
+
+    waypoints = _collect_inset_waypoints(inset_bounds, start_pt, end_pt)
     if len(waypoints) <= 1:
         return waypoints
 
@@ -411,7 +447,7 @@ def generate_lock_stitches(
     length_mm: float = 0.6,
     is_tie_in: bool = True,
 ) -> list[tuple[float, float]]:
-    """Generate a compact 3-point tie-in or tie-off locking sequence around ``anchor_pt``.
+    """Generates a compact 3-point tie-in or tie-off locking sequence around ``anchor_pt``.
 
     Computes unit vector ``u = normalize(direction_pt - anchor_pt)``. Tie-in
     steps forward along ``+u`` into the incoming run, while tie-off steps
@@ -422,7 +458,7 @@ def generate_lock_stitches(
         anchor_pt: Needle drop coordinate where the run starts or ends.
         direction_pt: Adjacent stitch coordinate defining forward travel direction.
         rect_size_mm: Owning pixel dimensions ``(width_mm, height_mm)``.
-        length_mm: Nominal lock excursion in millimetres.
+        length_mm: Nominal lock excursion in millimeters.
         is_tie_in: True for run-start tie-in, False for run-end tie-off.
 
     Returns:

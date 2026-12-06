@@ -2,6 +2,8 @@
 # Pixem
 # Copyright 2024 Ricardo Quesada
 
+"""Application entry point, translation setup, CLI parsing, and MCP startup."""
+
 import argparse
 import logging
 import sys
@@ -15,48 +17,50 @@ from res import rc_resources  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
+_TRANSLATION_PATHS = {
+    "en": ":/translations/en/pixem_en.qm",
+    "es": ":/translations/es/pixem_es.qm",
+}
 
-def main():
-    # Configure logging (do this once, ideally at the start of your application)
+
+def _configure_logging() -> None:
+    """Configures root application logging format and verbosity."""
     logging.basicConfig(
-        # filename="pixem.log",
         level=logging.DEBUG,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",  # Customize the date format
+        datefmt="%Y-%m-%d %H:%M:%S",
     )
 
+
+def _parse_args() -> argparse.Namespace:
+    """Parses command-line flags for file opening and optional MCP server."""
     parser = argparse.ArgumentParser(description="Pixem")
     parser.add_argument("file", nargs="?", help="Pixem project or image file to open")
     parser.add_argument("--mcp", action="store_true", help="Start MCP Server")
     parser.add_argument("--mcp-port", type=int, default=8123, help="MCP Server Port")
-    args = parser.parse_args()
+    return parser.parse_args()
 
-    app = QApplication(sys.argv)
 
-    # System translations
-    path = QLibraryInfo.path(QLibraryInfo.TranslationsPath)
-    translator = QTranslator(app)
-    if translator.load(QLocale.system(), "qtbase", "_", path):
-        app.installTranslator(translator)
+def _install_translators(app: QApplication) -> None:
+    """Installs Qt base and Pixem locale translators onto ``app``."""
+    qt_translations_path = QLibraryInfo.path(QLibraryInfo.TranslationsPath)
+    qt_translator = QTranslator(app)
+    if qt_translator.load(QLocale.system(), "qtbase", "_", qt_translations_path):
+        app.installTranslator(qt_translator)
 
-    translators = {
-        "en": ":/translations/en/pixem_en.qm",
-        "es": ":/translations/es/pixem_es.qm",
-    }
+    lang_code = QLocale.system().name()[:2]
+    logger.info("Detected language: %s", lang_code)
 
-    locale = QLocale.system()
-    lang_code = locale.name()[:2]
-    logger.info(f"Detected language: {lang_code}")
-
-    if lang_code not in translators:
-        lang_code = "en"
-    path = translators[lang_code]
-    translator = QTranslator()
-    if not translator.load(path):
-        logger.warning(f"Failed to load: {path}")
+    translation_path = _TRANSLATION_PATHS.get(lang_code, _TRANSLATION_PATHS["en"])
+    app_translator = QTranslator()
+    if not app_translator.load(translation_path):
+        logger.warning("Failed to load: %s", translation_path)
     else:
-        app.installTranslator(translator)
+        app.installTranslator(app_translator)
 
+
+def _configure_application(app: QApplication) -> None:
+    """Applies Pixem desktop metadata and application icon to ``app``."""
     app.setApplicationName("Pixem")
     app.setApplicationDisplayName("Pixem")
     app.setDesktopFileName("Pixem")
@@ -64,18 +68,32 @@ def main():
     app.setOrganizationDomain("retro.moe")
     app.setWindowIcon(QIcon(":/icons/pixem.png"))
 
+
+def _start_mcp_server(window: MainWindow, port: int) -> None:
+    """Starts the optional Streamable HTTP MCP server thread bound to ``window``."""
+    from mcp_server import McpBridge, McpServerThread
+
+    logger.info("Starting MCP Server...")
+    bridge = McpBridge()
+    server_thread = McpServerThread(bridge, port=port)
+    window.setup_mcp_bridge(bridge)
+    server_thread.start()
+    # Keep a strong reference on the window so the thread is not garbage collected.
+    window._mcp_server_thread = server_thread
+
+
+def main() -> None:
+    """Initializes logging, Qt application, translations, and the main window."""
+    _configure_logging()
+    args = _parse_args()
+
+    app = QApplication(sys.argv)
+    _install_translators(app)
+    _configure_application(app)
+
     window = MainWindow(filename=args.file)
-
     if args.mcp:
-        from mcp_server import McpBridge, McpServerThread
-
-        logger.info("Starting MCP Server...")
-        bridge = McpBridge()
-        server_thread = McpServerThread(bridge, port=args.mcp_port)
-        window.setup_mcp_bridge(bridge)
-        server_thread.start()
-        # Keep a reference to the thread so it doesn't get garbage collected
-        window._mcp_server_thread = server_thread
+        _start_mcp_server(window, args.mcp_port)
 
     window.show()
     sys.exit(app.exec())

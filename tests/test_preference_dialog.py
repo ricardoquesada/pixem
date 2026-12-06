@@ -4,14 +4,16 @@
 import os
 import sys
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import create_autospec, patch
 
 # Ensure src is in path
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
 from PySide6.QtWidgets import QApplication
 
+import preference_dialog
 from preference_dialog import PreferenceDialog
+from preferences import Preferences
 
 
 class MockSettings:
@@ -80,12 +82,14 @@ class TestPreferenceDialog(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.mock_global_prefs = MagicMock()
+        self.mock_global_prefs = create_autospec(Preferences, instance=True)
         self.mock_global_prefs.get_canvas_handle_color_name.return_value = "#ff007acd"
 
-        # Patch get_global_preferences to return our mock
-        self.patcher = patch(
-            "preference_dialog.get_global_preferences", return_value=self.mock_global_prefs
+        self.patcher = patch.object(
+            preference_dialog,
+            "get_global_preferences",
+            return_value=self.mock_global_prefs,
+            autospec=True,
         )
         self.patcher.start()
 

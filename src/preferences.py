@@ -1,15 +1,25 @@
 # Pixem
 # Copyright 2025 - Ricardo Quesada
+
+"""Persistent application preferences backed by Qt ``QSettings``."""
+
 import logging
 import os.path
-import typing
+from collections.abc import Sequence
 
-from PySide6.QtCore import QObject, QSettings, Signal
+from PySide6.QtCore import QByteArray, QObject, QSettings, Signal
 
 logger = logging.getLogger(__name__)
 
 
 class Preferences(QObject):
+    """Singleton-managed wrapper around ``QSettings`` for user preferences.
+
+    Signals notify open canvases and dialogs whenever shared visual settings
+    (colors, grid visibility/spacing, snapping modes, or default hoop size)
+    change.
+    """
+
     STATE_VERSION = 1
     MAX_RECENT_FILES = 20
 
@@ -25,51 +35,62 @@ class Preferences(QObject):
     hoop_visible_changed = Signal(bool)
     hoop_size_changed = Signal(tuple)
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """Initializes the instance and loads valid recent file paths."""
         super().__init__()
         self._settings = QSettings()
-        self._recent_files = []
+        self._recent_files: list[str] = []
 
         self._load_recent_files()
 
-        # Migration: Correct transparent handle color if it was saved
+        # Migration: correct transparent handle color if it was saved.
         if self.get_canvas_handle_color_name() == "#007acdff":
             self.set_canvas_handle_color_name("#ff007acd")
 
-    def get_window_geometry(self) -> typing.Any:
+    def get_window_geometry(self) -> QByteArray | bytes | None:
+        """Returns the saved main window geometry bytes, or None if unset."""
         return self._settings.value("main_window/window_geometry", defaultValue=None)
 
-    def get_window_state(self) -> typing.Any:
+    def get_window_state(self) -> QByteArray | bytes | None:
+        """Returns the saved main window dock/toolbar state bytes, or None if unset."""
         return self._settings.value("main_window/window_state", defaultValue=None)
 
-    def set_window_geometry(self, geometry: typing.Any) -> None:
+    def set_window_geometry(self, geometry: QByteArray | bytes | None) -> None:
+        """Persists the main window geometry bytes (or clears when None)."""
         self._settings.setValue("main_window/window_geometry", geometry)
 
-    def set_window_state(self, state: typing.Any) -> None:
+    def set_window_state(self, state: QByteArray | bytes | None) -> None:
+        """Persists the main window dock/toolbar state bytes (or clears when None)."""
         self._settings.setValue("main_window/window_state", state)
 
-    def get_default_window_geometry(self) -> typing.Any:
+    def get_default_window_geometry(self) -> QByteArray | bytes | None:
+        """Returns the fallback default window geometry bytes, or None if unset."""
         return self._settings.value("main_window/default_window_geometry", defaultValue=None)
 
-    def get_default_window_state(self) -> typing.Any:
+    def get_default_window_state(self) -> QByteArray | bytes | None:
+        """Returns the fallback default window state bytes, or None if unset."""
         return self._settings.value("main_window/default_window_state", defaultValue=None)
 
-    def set_default_window_geometry(self, geometry: typing.Any) -> None:
+    def set_default_window_geometry(self, geometry: QByteArray | bytes | None) -> None:
+        """Persists the fallback default window geometry bytes (or clears when None)."""
         self._settings.setValue("main_window/default_window_geometry", geometry)
 
-    def set_default_window_state(self, state: typing.Any) -> None:
+    def set_default_window_state(self, state: QByteArray | bytes | None) -> None:
+        """Persists the fallback default window state bytes (or clears when None)."""
         self._settings.setValue("main_window/default_window_state", state)
 
     def set_hoop_visible(self, visible: bool) -> None:
-        current = self.get_hoop_visible()
-        if current != visible:
+        """Updates the default hoop visibility preference and emits on change."""
+        if self.get_hoop_visible() != visible:
             self._settings.setValue("hoop/visible", visible)
             self.hoop_visible_changed.emit(visible)
 
     def get_hoop_visible(self) -> bool:
+        """Returns whether the hoop overlay is visible by default."""
         return bool(self._settings.value("hoop/visible", defaultValue=True))
 
     def set_hoop_size(self, size: tuple[float, float]) -> None:
+        """Updates the default hoop size ``(width_in, height_in)`` and emits on change."""
         current = self.get_hoop_size()
         if current[0] != size[0] or current[1] != size[1]:
             self._settings.setValue("hoop/size_x", size[0])
@@ -77,46 +98,56 @@ class Preferences(QObject):
             self.hoop_size_changed.emit(size)
 
     def get_hoop_size(self) -> tuple[float, float]:
-        x = float(self._settings.value("hoop/size_x", defaultValue=4))
-        y = float(self._settings.value("hoop/size_y", defaultValue=4))
-        return x, y
+        """Returns the default hoop size ``(width_in, height_in)`` in inches."""
+        width_in = float(self._settings.value("hoop/size_x", defaultValue=4))
+        height_in = float(self._settings.value("hoop/size_y", defaultValue=4))
+        return width_in, height_in
 
     def get_hoop_color_name(self) -> str:
+        """Returns the default hoop boundary hex color string."""
         return str(self._settings.value("hoop/foreground_color", defaultValue="#c0c0c0ff"))
 
-    def set_hoop_color_name(self, color: str):
-        current = self.get_hoop_color_name()
-        if current != color:
+    def set_hoop_color_name(self, color: str) -> None:
+        """Updates the default hoop color and emits on change."""
+        if self.get_hoop_color_name() != color:
             self._settings.setValue("hoop/foreground_color", color)
             self.canvas_hoop_color_changed.emit(color)
 
     def set_open_file_on_startup(self, value: bool) -> None:
+        """Sets whether previously open files are reopened on startup."""
         self._settings.setValue("files/open_file_on_startup", value)
 
     def get_open_file_on_startup(self) -> bool:
+        """Returns whether previously open files are reopened on startup."""
         return bool(self._settings.value("files/open_file_on_startup", defaultValue=True))
 
-    def set_open_files(self, files: list[str]) -> None:
-        self._settings.setValue("files/open_files", files)
+    def set_open_files(self, files: Sequence[str]) -> None:
+        """Persists the list of currently open file paths."""
+        self._settings.setValue("files/open_files", list(files))
 
     def get_open_files(self) -> list[str]:
+        """Returns the persisted list of open file paths."""
         files = self._settings.value("files/open_files", [])
         if files is None:
             return []
         if isinstance(files, str):
             return [files]
-        return files
+        return list(files)
 
     def set_active_file(self, filename: str | None) -> None:
+        """Persists the active document file path, or None when untitled."""
         self._settings.setValue("files/active_file", filename)
 
     def get_active_file(self) -> str | None:
+        """Returns the persisted active file path, or None if none was recorded."""
         return self._settings.value("files/active_file", defaultValue=None)
 
     def get_recent_files(self) -> list[str]:
+        """Returns the MRU list of existing recent project/image file paths."""
         return self._recent_files
 
     def add_recent_file(self, filename: str) -> None:
+        """Prepends ``filename`` to the MRU recent-files list and persists it."""
         if filename in self._recent_files:
             self._recent_files.remove(filename)
         self._recent_files.insert(0, filename)
@@ -125,133 +156,151 @@ class Preferences(QObject):
         self.save_recent_files()
 
     def remove_recent_file(self, filename: str) -> None:
+        """Removes ``filename`` from the recent-files list if present."""
         if filename in self._recent_files:
             self._recent_files.remove(filename)
         self.save_recent_files()
 
     def clear_recent_files(self) -> None:
+        """Clears all entries from the recent-files list."""
         self._recent_files.clear()
         self.save_recent_files()
 
     def save_recent_files(self) -> None:
+        """Writes the current recent-files list to ``QSettings``."""
         self._settings.setValue("files/recent_files", self._recent_files)
 
     def get_partition_foreground_color_name(self) -> str:
+        """Returns the selected partition highlight hex color string."""
         return str(self._settings.value("partition/foreground_color", defaultValue="#800000ff"))
 
-    def set_partition_foreground_color_name(self, color: str):
+    def set_partition_foreground_color_name(self, color: str) -> None:
+        """Persists the selected partition highlight hex color string."""
         self._settings.setValue("partition/foreground_color", color)
 
     def get_partition_background_color_name(self) -> str:
+        """Returns the unselected partition overlay hex color string."""
         return str(self._settings.value("partition/background_color", defaultValue="#80ff0000"))
 
-    def set_partition_background_color_name(self, color: str):
-        current = self.get_partition_background_color_name()
-        if current != color:
+    def set_partition_background_color_name(self, color: str) -> None:
+        """Updates the unselected partition overlay color and emits on change."""
+        if self.get_partition_background_color_name() != color:
             self._settings.setValue("partition/background_color", color)
             self.partition_background_color_changed.emit(color)
 
     def get_canvas_background_color_name(self) -> str:
+        """Returns the default workspace background hex color string."""
         return str(self._settings.value("canvas/background_color", defaultValue="#a0a0a0ff"))
 
-    def set_canvas_background_color_name(self, color: str):
-        current = self.get_canvas_background_color_name()
-        if current != color:
+    def set_canvas_background_color_name(self, color: str) -> None:
+        """Updates the workspace background color and emits on change."""
+        if self.get_canvas_background_color_name() != color:
             self._settings.setValue("canvas/background_color", color)
             self.canvas_background_color_changed.emit(color)
 
     def get_canvas_handle_color_name(self) -> str:
+        """Returns the canvas selection handle hex color string."""
         return str(self._settings.value("canvas/handle_color", defaultValue="#ff007acd"))
 
-    def set_canvas_handle_color_name(self, color: str):
-        current = self.get_canvas_handle_color_name()
-        if current != color:
+    def set_canvas_handle_color_name(self, color: str) -> None:
+        """Updates the canvas selection handle color and emits on change."""
+        if self.get_canvas_handle_color_name() != color:
             self._settings.setValue("canvas/handle_color", color)
             self.canvas_handle_color_changed.emit(color)
 
     def get_grid_visible(self) -> bool:
+        """Returns whether the canvas millimeter grid overlay is enabled."""
         return bool(self._settings.value("canvas/grid_visible", defaultValue=False, type=bool))
 
-    def set_grid_visible(self, visible: bool):
-        current = self.get_grid_visible()
-        if current != visible:
+    def set_grid_visible(self, visible: bool) -> None:
+        """Updates grid visibility and emits on change."""
+        if self.get_grid_visible() != visible:
             self._settings.setValue("canvas/grid_visible", visible)
             self.grid_visible_changed.emit(visible)
 
     def get_grid_size_mm(self) -> float:
+        """Returns the canvas grid spacing in millimeters."""
         return float(self._settings.value("canvas/grid_size_mm", defaultValue=10.0, type=float))
 
-    def set_grid_size_mm(self, size: float):
-        current = self.get_grid_size_mm()
-        if current != size:
+    def set_grid_size_mm(self, size: float) -> None:
+        """Updates the canvas grid spacing in millimeters and emits on change."""
+        if self.get_grid_size_mm() != size:
             self._settings.setValue("canvas/grid_size_mm", size)
             self.grid_size_changed.emit(size)
 
     def get_snap_to_grid(self) -> bool:
+        """Returns whether dragging snaps to the canvas grid."""
         return bool(self._settings.value("canvas/snap_to_grid", defaultValue=True, type=bool))
 
-    def set_snap_to_grid(self, snap: bool):
-        current = self.get_snap_to_grid()
-        if current != snap:
+    def set_snap_to_grid(self, snap: bool) -> None:
+        """Updates snap-to-grid mode and emits on change."""
+        if self.get_snap_to_grid() != snap:
             self._settings.setValue("canvas/snap_to_grid", snap)
             self.snap_to_grid_changed.emit(snap)
 
     def get_snap_to_hoop(self) -> bool:
+        """Returns whether dragging snaps to the embroidery hoop boundary."""
         return bool(self._settings.value("canvas/snap_to_hoop", defaultValue=True, type=bool))
 
-    def set_snap_to_hoop(self, snap: bool):
-        current = self.get_snap_to_hoop()
-        if current != snap:
+    def set_snap_to_hoop(self, snap: bool) -> None:
+        """Updates snap-to-hoop mode and emits on change."""
+        if self.get_snap_to_hoop() != snap:
             self._settings.setValue("canvas/snap_to_hoop", snap)
             self.snap_to_hoop_changed.emit(snap)
 
     def get_snap_to_layers(self) -> bool:
+        """Returns whether dragging snaps to sibling layer edges."""
         return bool(self._settings.value("canvas/snap_to_layers", defaultValue=True, type=bool))
 
-    def set_snap_to_layers(self, snap: bool):
-        current = self.get_snap_to_layers()
-        if current != snap:
+    def set_snap_to_layers(self, snap: bool) -> None:
+        """Updates snap-to-layers mode and emits on change."""
+        if self.get_snap_to_layers() != snap:
             self._settings.setValue("canvas/snap_to_layers", snap)
             self.snap_to_layers_changed.emit(snap)
 
     def set_delete_point_enabled(self, enabled: bool) -> None:
+        """Persists whether deleting points in the partition editor is enabled."""
         self._settings.setValue("partition/delete_point_enabled", enabled)
 
     def get_delete_point_enabled(self) -> bool:
+        """Returns whether deleting points in the partition editor is enabled."""
         return bool(self._settings.value("partition/delete_point_enabled", defaultValue=False))
 
     def _load_recent_files(self) -> None:
         recent_files = self._settings.value("files/recent_files", [])
         if isinstance(recent_files, list):
-            self._recent_files = recent_files
-        elif isinstance(recent_files, str):
-            self._recent_files.append(recent_files)
-
-        for filename in self._recent_files:
-            if not os.path.exists(filename):
-                self._recent_files.remove(filename)
+            self._recent_files = [filename for filename in recent_files if os.path.exists(filename)]
+        elif isinstance(recent_files, str) and os.path.exists(recent_files):
+            self._recent_files = [recent_files]
 
 
-_global_preferences = None
+_global_preferences: Preferences | None = None
 
 
-# Singleton
 def get_global_preferences() -> Preferences:
-    # Using a function to return the global instance so that we can delay
-    # the creation of QSettings() after QApplication.setOrganizationName() is called
+    """Returns the lazily initialized singleton ``Preferences`` instance.
+
+    Deferring instantiation ensures ``QSettings()`` is created after
+    ``QApplication.setOrganizationName()`` has been configured.
+    """
     global _global_preferences
     if _global_preferences is None:
         _global_preferences = Preferences()
     return _global_preferences
 
 
-if __name__ == "__main__":
-    preferences = get_global_preferences()
-    preferences.set_hoop_size((5, 8))
+def main() -> None:
+    """Logs current preference values for quick diagnostic inspection."""
+    logging.basicConfig(level=logging.INFO)
+    prefs = get_global_preferences()
+    prefs.set_hoop_size((5, 8))
+    logger.info("State: %s", prefs.get_window_state())
+    logger.info("Geometry: %s", prefs.get_window_geometry())
+    logger.info("Default State: %s", prefs.get_default_window_state())
+    logger.info("Default Geometry: %s", prefs.get_default_window_geometry())
+    logger.info("Hoop visible: %s", prefs.get_hoop_visible())
+    logger.info("Hoop size: %s", prefs.get_hoop_size())
 
-    print(f"State: {preferences.get_window_state()}")
-    print(f"Geometry: {preferences.get_window_geometry()}")
-    print(f"Default State: {preferences.get_default_window_state()}")
-    print(f"Default Geometry: {preferences.get_default_window_geometry()}")
-    print(f"Hoop visible: {preferences.get_hoop_visible()}")
-    print(f"Hoop size: {preferences.get_hoop_size()}")
+
+if __name__ == "__main__":
+    main()

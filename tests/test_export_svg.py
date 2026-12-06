@@ -2,7 +2,7 @@ import io
 import os
 import sys
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import create_autospec
 
 # Ensure src is in path
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
@@ -11,6 +11,7 @@ from PySide6.QtGui import QColor, QImage
 
 from export_svg import INCHES_TO_MM, ExportToSvg
 from layer import EmbroideryParameters, Layer
+from partition import Partition
 from shape import Path, Point, Rect
 
 
@@ -40,7 +41,7 @@ class TestExportSvg(unittest.TestCase):
         # We need a partition though.
 
         # Manually inject a partition
-        partition = MagicMock()
+        partition = create_autospec(Partition, instance=True)
         partition.name = "ColorPartition"
         partition.color = "#ff0000"
 
@@ -62,7 +63,7 @@ class TestExportSvg(unittest.TestCase):
 
         self.assertTrue(os.path.exists(self.filename))
 
-        with open(self.filename, "r") as f:
+        with open(self.filename, encoding="utf-8") as f:
             content = f.read()
 
         # Verify Header

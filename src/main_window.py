@@ -1,13 +1,10 @@
 # Pixem
 # Copyright 2024 Ricardo Quesada
+"""The main window of the Pixem application.
 
-"""
-The main window of the Pixem application.
-
-This module contains the `MainWindow` class, which is the main entry point for the Pixem
-application's user interface. It sets up the menu bar, toolbars, docks, and the central
-canvas widget. It also handles all the user interactions and connects them to the
-application's state.
+This module contains the `MainWindow` class, which serves as the primary UI
+orchestrator. It sets up menus, toolbars, docks, document tabs, and the
+thread-safe slots invoked by the MCP bridge.
 """
 
 import copy
@@ -16,11 +13,12 @@ import math
 import os.path
 import re
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import asdict
-from pathlib import Path
+from pathlib import Path as FilePath
+from typing import override
 
 from coloraide import Color
 from PySide6.QtCore import (
@@ -29,6 +27,7 @@ from PySide6.QtCore import (
     QRunnable,
     QSize,
     Qt,
+    QThreadPool,
     Signal,
     Slot,
 )
@@ -43,6 +42,7 @@ from PySide6.QtGui import (
     QKeySequence,
     QPixmap,
     QUndoGroup,
+    QUndoStack,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -60,6 +60,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QMenu,
+    QMenuBar,
     QMessageBox,
     QSlider,
     QSpinBox,
@@ -90,6 +91,7 @@ from embroidery.exporter import (
 from embroidery.model import collect_stitch_plan_warnings
 from embroidery_export_dialog import EmbroideryExportOptionsDialog
 from font_dialog import FontDialog
+from image_parser import ImageParser
 from image_utils import create_icon_from_svg, qimage_to_base64_string
 from layer import (
     EMBROIDERY_FLOAT_BOUNDS,
@@ -101,11 +103,14 @@ from layer import (
     LayerProperties,
     TextLayer,
 )
+from mcp_server import McpBridge
 from partition import Partition
 from partition_dialog import PartitionDialog
+from path_finder import PathFinder
 from pixel_editor_dialog import PixelEditorDialog
 from preference_dialog import PreferenceDialog
 from preferences import get_global_preferences
+from shape import Path, Point, Rect
 from state import State
 from state_properties import StateProperties, StatePropertyFlags
 
@@ -211,15 +216,11 @@ def _validate_embroidery_param_updates(
 
 
 @contextmanager
-def block_signals(objs: QObject | tuple[QObject]):
-    """
-    Context manager to temporarily block signals for QObjects.
-
-    This is useful to avoid triggering slots when updating widget values programmatically,
-    preventing circular updates or unnecessary processing.
+def block_signals(objs: QObject | Iterable[QObject]) -> Iterator[None]:
+    """Context manager that temporarily blocks Qt signals on one or more QObjects.
 
     Args:
-        objs: A single QObject or an iterable of QObjects for which signals should be blocked.
+        objs: Single `QObject` or iterable of `QObject` instances to mute.
     """
     try:
         if isinstance(objs, Iterable):
@@ -237,22 +238,21 @@ def block_signals(objs: QObject | tuple[QObject]):
 
 
 class MainWindow(QMainWindow):
-    """
-    The main window of the application.
+    """Primary application window coordinating UI docks, document tabs, and MCP actions."""
 
-    It orchestrates the UI components, including the canvas, docks for layers,
-    partitions, properties, and handles user actions through menus and toolbars.
-    It also manages the application's state, including loading and saving projects.
-    """
+    def __init__(self, filename: str | None = None) -> None:
+        """Initializes the instance.
 
-    def __init__(self, filename: str | None = None):
-        """Initializes the MainWindow, sets up the UI, and loads settings."""
+        Args:
+            filename: Optional project or image path to open immediately on startup.
+        """
         super().__init__()
 
         self._undo_group = QUndoGroup(self)
-        self._connected_doc = None
-        self._active_workers = set()
-        self._last_stack_indexes = {}
+        self._connected_doc: Document | None = None
+        self._active_workers: set[ParseImageWorker] = set()
+        self._last_stack_indexes: dict[QUndoStack, int] = {}
+        self._mcp_bridge: McpBridge | None = None
         self._setup_ui()
 
         self._save_default_settings()
@@ -260,32 +260,29 @@ class MainWindow(QMainWindow):
 
         if filename:
             self.open_file(filename)
-        else:
-            open_on_startup = get_global_preferences().get_open_file_on_startup()
-            if open_on_startup:
-                # Try to open "open files" from previous session
-                files = get_global_preferences().get_open_files()
-
-                for f in files:
-                    if os.path.exists(f):
-                        self._open_filename(f)
-
-                # Restore active file
-                active_file = get_global_preferences().get_active_file()
-                if active_file:
-                    for i in range(self._tab_widget.count()):
-                        doc = self._tab_widget.widget(i)
-                        if isinstance(doc, Document) and doc.state.project_filename == active_file:
-                            self._tab_widget.setCurrentIndex(i)
-                            break
+        elif get_global_preferences().get_open_file_on_startup():
+            self._restore_startup_files()
 
         self._update_window_title()
 
-    def _setup_ui(self):
-        """Sets up all the UI components of the main window."""
+    def _restore_startup_files(self) -> None:
+        prefs = get_global_preferences()
+        for file_path in prefs.get_open_files():
+            if os.path.exists(file_path):
+                self._open_filename(file_path)
+
+        active_file = prefs.get_active_file()
+        if not active_file:
+            return
+        for i in range(self._tab_widget.count()):
+            doc = self._tab_widget.widget(i)
+            if isinstance(doc, Document) and doc.state.project_filename == active_file:
+                self._tab_widget.setCurrentIndex(i)
+                break
+
+    def _setup_ui(self) -> None:
         self._setup_menu()
         self._setup_toolbar()
-
         self._setup_central_widget()
 
         self._setup_layers_dock()
@@ -294,7 +291,7 @@ class MainWindow(QMainWindow):
         self._setup_embroidery_params_dock()
         self._setup_undo_dock()
 
-        # Insert all docks in Menu. Docks and menu should have been already initialized.
+        # Insert dock toggle actions once all docks exist.
         self._view_menu.insertActions(
             self._show_hoop_separator_action,
             [
@@ -309,9 +306,16 @@ class MainWindow(QMainWindow):
         self._setup_statusbar()
         self._update_qactions()
 
-    def _setup_menu(self):
-        """Creates and configures the main menu bar and its actions."""
+    def _setup_menu(self) -> None:
         menu_bar = self.menuBar()
+        self._setup_file_menu(menu_bar)
+        self._setup_edit_menu(menu_bar)
+        self._setup_view_menu(menu_bar)
+        self._setup_layer_menu(menu_bar)
+        self._setup_partition_menu(menu_bar)
+        self._setup_help_menu(menu_bar)
+
+    def _setup_file_menu(self, menu_bar: QMenuBar) -> None:
         file_menu = QMenu(self.tr("&File"), self)
         menu_bar.addMenu(file_menu)
 
@@ -382,6 +386,7 @@ class MainWindow(QMainWindow):
         self._exit_action.triggered.connect(self._on_exit_application)
         file_menu.addAction(self._exit_action)
 
+    def _setup_edit_menu(self, menu_bar: QMenuBar) -> None:
         edit_menu = QMenu(self.tr("&Edit"), self)
         menu_bar.addMenu(edit_menu)
 
@@ -397,15 +402,15 @@ class MainWindow(QMainWindow):
 
         edit_menu.addSeparator()
 
-        icon = create_icon_from_svg(":/icons/svg/actions/object-select-symbolic.svg")
-        self._canvas_mode_move_action = QAction(icon, self.tr("Select Mode"), self)
+        select_icon = create_icon_from_svg(":/icons/svg/actions/object-select-symbolic.svg")
+        self._canvas_mode_move_action = QAction(select_icon, self.tr("Select Mode"), self)
         self._canvas_mode_move_action.setCheckable(True)
         self._canvas_mode_move_action.setChecked(True)
         self._canvas_mode_move_action.triggered.connect(self._on_canvas_mode_move)
         edit_menu.addAction(self._canvas_mode_move_action)
 
-        icon = create_icon_from_svg(":/icons/svg/actions/draw-freehand-symbolic.svg")
-        self._edit_layer_pixels_action = QAction(icon, self.tr("Edit Layer Pixels"), self)
+        draw_icon = create_icon_from_svg(":/icons/svg/actions/draw-freehand-symbolic.svg")
+        self._edit_layer_pixels_action = QAction(draw_icon, self.tr("Edit Layer Pixels"), self)
         self._edit_layer_pixels_action.triggered.connect(self._on_edit_layer_pixels)
 
         edit_menu.addSeparator()
@@ -423,15 +428,17 @@ class MainWindow(QMainWindow):
         self._document_properties_action.triggered.connect(self._on_document_properties)
         edit_menu.addAction(self._document_properties_action)
 
-        self._view_menu = QMenu("&View", self)
+    def _setup_view_menu(self, menu_bar: QMenuBar) -> None:
+        self._view_menu = QMenu(self.tr("&View"), self)
         menu_bar.addMenu(self._view_menu)
+
         self._zoom_in_action = QAction(QIcon.fromTheme("zoom-in"), self.tr("Zoom In"), self)
-        self._zoom_in_action.setShortcut(QKeySequence.StandardKey.ZoomIn)  # Ctrl++
+        self._zoom_in_action.setShortcut(QKeySequence.StandardKey.ZoomIn)
         self._zoom_in_action.triggered.connect(self._on_zoom_in)
         self._view_menu.addAction(self._zoom_in_action)
 
         self._zoom_out_action = QAction(QIcon.fromTheme("zoom-out"), self.tr("Zoom Out"), self)
-        self._zoom_out_action.setShortcut(QKeySequence.StandardKey.ZoomOut)  # Ctrl+-
+        self._zoom_out_action.setShortcut(QKeySequence.StandardKey.ZoomOut)
         self._zoom_out_action.triggered.connect(self._on_zoom_out)
         self._view_menu.addAction(self._zoom_out_action)
 
@@ -507,26 +514,24 @@ class MainWindow(QMainWindow):
         self._view_menu.addAction(self._play_pause_stitch_action)
 
         self._view_menu.addSeparator()
-        # The rest of the "View" actions are added once the docks are finished
-
         self._show_hoop_separator_action = self._view_menu.addSeparator()
 
+        prefs = get_global_preferences()
         self._show_hoop_action = QAction(self.tr("&Show hoop size"), self)
         self._show_hoop_action.setCheckable(True)
         self._show_hoop_action.triggered.connect(
             lambda: self._on_show_hoop_size(self._show_hoop_action)
         )
         self._view_menu.addAction(self._show_hoop_action)
-        self._show_hoop_action.setChecked(get_global_preferences().get_hoop_visible())
+        self._show_hoop_action.setChecked(prefs.get_hoop_visible())
 
         self._show_grid_action = QAction(QIcon.fromTheme("view-grid"), self.tr("Show &Grid"), self)
         self._show_grid_action.setCheckable(True)
         self._show_grid_action.setShortcut(QKeySequence("Ctrl+G"))
         self._show_grid_action.triggered.connect(self._on_show_grid)
         self._view_menu.addAction(self._show_grid_action)
-        self._show_grid_action.setChecked(get_global_preferences().get_grid_visible())
+        self._show_grid_action.setChecked(prefs.get_grid_visible())
 
-        # Snapping Submenu
         snapping_menu = QMenu(self.tr("Snapping"), self)
         self._view_menu.addMenu(snapping_menu)
 
@@ -534,27 +539,24 @@ class MainWindow(QMainWindow):
         self._snap_to_grid_action.setCheckable(True)
         self._snap_to_grid_action.triggered.connect(self._on_snap_to_grid)
         snapping_menu.addAction(self._snap_to_grid_action)
-        self._snap_to_grid_action.setChecked(get_global_preferences().get_snap_to_grid())
+        self._snap_to_grid_action.setChecked(prefs.get_snap_to_grid())
 
         self._snap_to_hoop_action = QAction(self.tr("Snap to Hoop"), self)
         self._snap_to_hoop_action.setCheckable(True)
         self._snap_to_hoop_action.triggered.connect(self._on_snap_to_hoop)
         snapping_menu.addAction(self._snap_to_hoop_action)
-        self._snap_to_hoop_action.setChecked(get_global_preferences().get_snap_to_hoop())
+        self._snap_to_hoop_action.setChecked(prefs.get_snap_to_hoop())
 
         self._snap_to_layers_action = QAction(self.tr("Snap to Layers"), self)
         self._snap_to_layers_action.setCheckable(True)
         self._snap_to_layers_action.triggered.connect(self._on_snap_to_layers)
         snapping_menu.addAction(self._snap_to_layers_action)
-        self._snap_to_layers_action.setChecked(get_global_preferences().get_snap_to_layers())
+        self._snap_to_layers_action.setChecked(prefs.get_snap_to_layers())
 
-        # Sync UI actions when preferences change externally (e.g. via Preference Dialog)
-        get_global_preferences().grid_visible_changed.connect(self._show_grid_action.setChecked)
-        get_global_preferences().snap_to_grid_changed.connect(self._snap_to_grid_action.setChecked)
-        get_global_preferences().snap_to_hoop_changed.connect(self._snap_to_hoop_action.setChecked)
-        get_global_preferences().snap_to_layers_changed.connect(
-            self._snap_to_layers_action.setChecked
-        )
+        prefs.grid_visible_changed.connect(self._show_grid_action.setChecked)
+        prefs.snap_to_grid_changed.connect(self._snap_to_grid_action.setChecked)
+        prefs.snap_to_hoop_changed.connect(self._snap_to_hoop_action.setChecked)
+        prefs.snap_to_layers_changed.connect(self._snap_to_layers_action.setChecked)
 
         self._view_menu.addSeparator()
 
@@ -562,6 +564,7 @@ class MainWindow(QMainWindow):
         self._reset_layout_action.triggered.connect(self._on_reset_layout)
         self._view_menu.addAction(self._reset_layout_action)
 
+    def _setup_layer_menu(self, menu_bar: QMenuBar) -> None:
         layer_menu = QMenu(self.tr("&Layer"), self)
         menu_bar.addMenu(layer_menu)
 
@@ -603,7 +606,7 @@ class MainWindow(QMainWindow):
         layer_menu.addAction(self._flip_vertical_action)
 
         layer_menu.addSeparator()
-        aligns = [
+        aligns = (
             (
                 LayerAlign.HORIZONTAL_LEFT,
                 self.tr("Align Horizontal Left"),
@@ -619,7 +622,11 @@ class MainWindow(QMainWindow):
                 self.tr("Align Horizontal Right"),
                 "align-horizontal-right-symbolic.svg",
             ),
-            (LayerAlign.VERTICAL_TOP, "Align Vertical Top", "align-vertical-top-symbolic.svg"),
+            (
+                LayerAlign.VERTICAL_TOP,
+                self.tr("Align Vertical Top"),
+                "align-vertical-top-symbolic.svg",
+            ),
             (
                 LayerAlign.VERTICAL_CENTER,
                 self.tr("Align Vertical Center"),
@@ -630,17 +637,15 @@ class MainWindow(QMainWindow):
                 self.tr("Align Vertical Bottom"),
                 "align-vertical-bottom-symbolic.svg",
             ),
-        ]
+        )
 
-        self._align_actions = {}
-
-        for i, align in enumerate(aligns):
-            path = f":/icons/svg/actions/{align[2]}"
-            icon = create_icon_from_svg(path)
-            action = QAction(icon, align[1], self)
+        self._align_actions: dict[LayerAlign, QAction] = {}
+        for i, (align_mode, label, icon_file) in enumerate(aligns):
+            icon = create_icon_from_svg(f":/icons/svg/actions/{icon_file}")
+            action = QAction(icon, label, self)
             action.triggered.connect(self._on_layer_align)
-            action.setData(align[0])
-            self._align_actions[align[0]] = action
+            action.setData(align_mode)
+            self._align_actions[align_mode] = action
             layer_menu.addAction(action)
             if i == 2:
                 layer_menu.addSeparator()
@@ -652,6 +657,7 @@ class MainWindow(QMainWindow):
         self._fit_to_hoop_action.triggered.connect(self._on_layer_fit_to_hoop)
         layer_menu.addAction(self._fit_to_hoop_action)
 
+    def _setup_partition_menu(self, menu_bar: QMenuBar) -> None:
         partition_menu = QMenu(self.tr("&Partition"), self)
         menu_bar.addMenu(partition_menu)
 
@@ -668,6 +674,7 @@ class MainWindow(QMainWindow):
         self._delete_partition_action.triggered.connect(self._on_partition_delete)
         partition_menu.addAction(self._delete_partition_action)
 
+    def _setup_help_menu(self, menu_bar: QMenuBar) -> None:
         help_menu = QMenu(self.tr("&Help"), self)
         menu_bar.addMenu(help_menu)
 
@@ -675,8 +682,7 @@ class MainWindow(QMainWindow):
         self.about_action.triggered.connect(self._on_show_about_dialog)
         help_menu.addAction(self.about_action)
 
-    def _setup_toolbar(self):
-        """Creates and configures the main toolbar."""
+    def _setup_toolbar(self) -> None:
         self._toolbar = QToolBar(self.tr("Tools"))
         self._toolbar.setObjectName("main_window_toolbar")
         self._toolbar.setIconSize(QSize(16, 16))
@@ -694,14 +700,12 @@ class MainWindow(QMainWindow):
         self._toolbar.addAction(self._edit_layer_pixels_action)
         self._toolbar.addSeparator()
 
-        # Add Align actions
         for i, action in enumerate(self._align_actions.values()):
             self._toolbar.addAction(action)
             if i == 2:
                 self._toolbar.addSeparator()
 
         self._toolbar.addSeparator()
-
         self._toolbar.addAction(self._undo_action)
         self._toolbar.addAction(self._redo_action)
         self._toolbar.addSeparator()
@@ -719,22 +723,18 @@ class MainWindow(QMainWindow):
         self._toolbar.addAction(self._show_jump_stitches_action)
         self._toolbar.addAction(self._show_stitch_player_action)
 
-    def _setup_central_widget(self):
-        """Creates the central tab widget for managing multiple documents."""
+    def _setup_central_widget(self) -> None:
         self._tab_widget = QTabWidget()
         self._tab_widget.setDocumentMode(True)
         self._tab_widget.setTabsClosable(True)
         self._tab_widget.setMovable(True)
         self._tab_widget.tabCloseRequested.connect(self._on_tab_close_requested)
         self._tab_widget.currentChanged.connect(self._on_current_document_changed)
-
         self.setCentralWidget(self._tab_widget)
 
-    def _setup_layers_dock(self):
-        """Creates the dock widget for displaying and managing layers."""
-        # Layers Dock
+    def _setup_layers_dock(self) -> None:
         self._layer_list = QListWidget()
-        self._layer_list.setDragDropMode(QListWidget.InternalMove)  # Enable reordering
+        self._layer_list.setDragDropMode(QListWidget.InternalMove)
         self._layer_list.model().rowsMoved.connect(self._on_layer_rows_moved)
         self._layer_list.currentItemChanged.connect(self._on_layer_current_item_changed)
         self._layer_list.itemDoubleClicked.connect(self._on_layer_item_double_clicked)
@@ -743,11 +743,9 @@ class MainWindow(QMainWindow):
         self._layers_dock.setWidget(self._layer_list)
         self.addDockWidget(Qt.RightDockWidgetArea, self._layers_dock)
 
-    def _setup_partitions_dock(self):
-        """Creates the dock widget for displaying and managing color partitions."""
-        # Partitions Dock
+    def _setup_partitions_dock(self) -> None:
         self._partition_list = DeselectableListWidget()
-        self._partition_list.setDragDropMode(QListWidget.InternalMove)  # Enable reordering
+        self._partition_list.setDragDropMode(QListWidget.InternalMove)
         self._partition_list.model().rowsMoved.connect(self._on_partition_rows_moved)
         self._partition_list.currentItemChanged.connect(self._on_partition_current_item_changed)
         self._partition_list.itemDoubleClicked.connect(self._on_partition_item_double_clicked)
@@ -756,9 +754,7 @@ class MainWindow(QMainWindow):
         self._partitions_dock.setWidget(self._partition_list)
         self.addDockWidget(Qt.RightDockWidgetArea, self._partitions_dock)
 
-    def _setup_property_dock(self):
-        """Creates the dock widget for editing layer properties."""
-        # Property Dock
+    def _setup_property_dock(self) -> None:
         self._property_editor = QWidget()
         self._property_editor.setObjectName("property_widget")
         self._property_editor.setEnabled(False)
@@ -825,9 +821,7 @@ class MainWindow(QMainWindow):
         self._property_dock.setWidget(self._property_editor)
         self.addDockWidget(Qt.RightDockWidgetArea, self._property_dock)
 
-    def _setup_embroidery_params_dock(self):
-        """Creates the dock widget for editing layer embroidery parameters."""
-        # Layer Embroidery Properties
+    def _setup_embroidery_params_dock(self) -> None:
         self._embroidery_params_editor = QWidget()
         self._embroidery_params_editor.setObjectName("embroidery_params_editor")
         self._embroidery_params_editor.setEnabled(False)
@@ -856,14 +850,13 @@ class MainWindow(QMainWindow):
             "legacy_fill": self.tr("Legacy Fill"),
             "cross_stitch": self.tr("Cross Stitch (X)"),
         }
-        for k, v in fill_items.items():
-            self._fill_method_combo.addItem(v, k)
+        for key, label in fill_items.items():
+            self._fill_method_combo.addItem(label, key)
         self._fill_method_combo.currentIndexChanged.connect(self._on_update_embroidery_property)
         self._fill_method_combo.currentIndexChanged.connect(self._update_embroidery_ui_state)
         self._embroidery_params_layout.addRow(self.tr("Fill Method:"), self._fill_method_combo)
 
         self._row_spacing_spinbox = QDoubleSpinBox()
-        self._row_spacing_spinbox.setRange(*EMBROIDERY_FLOAT_BOUNDS["row_spacing_mm"])
         self._row_spacing_spinbox.setSingleStep(0.05)
         self._row_spacing_spinbox.setDecimals(2)
         self._row_spacing_spinbox.setValue(0.25)
@@ -872,7 +865,6 @@ class MainWindow(QMainWindow):
         )
 
         self._cross_stitch_passes_spinbox = QSpinBox()
-        self._cross_stitch_passes_spinbox.setRange(*EMBROIDERY_INT_BOUNDS["cross_stitch_passes"])
         self._cross_stitch_passes_spinbox.setSingleStep(1)
         self._cross_stitch_passes_spinbox.setValue(1)
         self._embroidery_params_layout.addRow(
@@ -889,24 +881,7 @@ class MainWindow(QMainWindow):
             self.tr("Even-Pixel Angle (degrees):"), self._even_angle_spinbox
         )
 
-        for key, spinbox in (
-            ("pull_compensation_mm", self._pull_compensation_spinbox),
-            ("max_stitch_length_mm", self._max_stitch_length_spinbox),
-            ("min_jump_stitch_length_mm", self._min_jump_stitch_length_spinbox),
-            ("row_spacing_mm", self._row_spacing_spinbox),
-        ):
-            spinbox.setRange(*EMBROIDERY_FLOAT_BOUNDS[key])
-            spinbox.setKeyboardTracking(False)
-            spinbox.valueChanged.connect(self._on_update_embroidery_property)
-
-        for key, spinbox in (
-            ("cross_stitch_passes", self._cross_stitch_passes_spinbox),
-            ("odd_pixel_angle_degrees", self._odd_angle_spinbox),
-            ("even_pixel_angle_degrees", self._even_angle_spinbox),
-        ):
-            spinbox.setRange(*EMBROIDERY_INT_BOUNDS[key])
-            spinbox.setKeyboardTracking(False)
-            spinbox.valueChanged.connect(self._on_update_embroidery_property)
+        self._configure_embroidery_spinboxes()
 
         self._fill_underlay_checkbox = QCheckBox()
         self._fill_underlay_checkbox.stateChanged.connect(self._on_update_embroidery_property)
@@ -919,8 +894,29 @@ class MainWindow(QMainWindow):
         self._embroidery_params_dock.setWidget(self._embroidery_params_editor)
         self.addDockWidget(Qt.RightDockWidgetArea, self._embroidery_params_dock)
 
-    def _setup_undo_dock(self):
-        """Creates the dock widget for displaying the undo history."""
+    def _configure_embroidery_spinboxes(self) -> None:
+        for key, spinbox in (
+            ("pull_compensation_mm", self._pull_compensation_spinbox),
+            ("max_stitch_length_mm", self._max_stitch_length_spinbox),
+            ("min_jump_stitch_length_mm", self._min_jump_stitch_length_spinbox),
+            ("row_spacing_mm", self._row_spacing_spinbox),
+        ):
+            lo, hi = EMBROIDERY_FLOAT_BOUNDS[key]
+            spinbox.setRange(lo, hi)
+            spinbox.setKeyboardTracking(False)
+            spinbox.valueChanged.connect(self._on_update_embroidery_property)
+
+        for key, spinbox in (
+            ("cross_stitch_passes", self._cross_stitch_passes_spinbox),
+            ("odd_pixel_angle_degrees", self._odd_angle_spinbox),
+            ("even_pixel_angle_degrees", self._even_angle_spinbox),
+        ):
+            lo, hi = EMBROIDERY_INT_BOUNDS[key]
+            spinbox.setRange(lo, hi)
+            spinbox.setKeyboardTracking(False)
+            spinbox.valueChanged.connect(self._on_update_embroidery_property)
+
+    def _setup_undo_dock(self) -> None:
         self._undo_dock = QDockWidget(self.tr("Undo List"), self)
         self._undo_dock.setObjectName("undo_dock")
         self._undo_dock.setHidden(True)
@@ -930,9 +926,7 @@ class MainWindow(QMainWindow):
         self._undo_dock.setWidget(self._undo_view)
         self.addDockWidget(Qt.RightDockWidgetArea, self._undo_dock)
 
-    def _setup_statusbar(self):
-        """Creates and configures the status bar."""
-        # Status Bar
+    def _setup_statusbar(self) -> None:
         self._statusbar = QStatusBar()
         self.setStatusBar(self._statusbar)
         self._stitch_telemetry_label = QLabel()
@@ -947,9 +941,8 @@ class MainWindow(QMainWindow):
         self._cursor_position_label = QLabel()
         self._statusbar.addWidget(self._cursor_position_label)
 
-    def _update_statusbar(self):
-        """Updates the status bar with current project and stitch plan statistics."""
-        colors = set()
+    def _update_statusbar(self) -> None:
+        colors: set[str] = set()
         total_partitions = 0
         total_pixels = 0
         if self.state is not None:
@@ -967,7 +960,6 @@ class MainWindow(QMainWindow):
         self._update_stitch_telemetry_label()
 
     def _update_stitch_telemetry_label(self) -> None:
-        """Refresh stitch-count, duration, dimensions, and hoop warning badge in status bar."""
         doc = self.active_document
         if self.state is None or doc is None:
             self._stitch_telemetry_label.setText(self.tr("Stitches: 0"))
@@ -1026,8 +1018,7 @@ class MainWindow(QMainWindow):
             self._stitch_telemetry_label.setStyleSheet("")
             self._stitch_telemetry_label.setToolTip("")
 
-    def _populate_recent_menu(self):
-        """Populates the 'Recent Files' menu with a list of recently opened files."""
+    def _populate_recent_menu(self) -> None:
         self._recent_menu.clear()
         recent_files = get_global_preferences().get_recent_files()
         for file_name in recent_files:
@@ -1207,16 +1198,10 @@ class MainWindow(QMainWindow):
             self._update_window_title()
 
     def _open_filename(self, filename: str) -> None:
-        """
-        Loads a project from a given filename and creates a new document.
-
-        Args:
-            filename: The path to the project file to open.
-        """
         try:
             state = State.load_from_filename(filename)
             if state is None:
-                logger.warning(f"Failed to load state from filename {filename}")
+                logger.warning("Failed to load state from filename %s", filename)
                 QMessageBox.warning(
                     self,
                     self.tr("Error loading project"),
@@ -1300,6 +1285,7 @@ class MainWindow(QMainWindow):
                 self._on_document_stitch_player_visibility_changed
             )
         except (RuntimeError, TypeError, ValueError):
+            # Qt wrapper may already be destroyed when disconnecting closed tabs.
             pass
 
     def _add_layer(self, layer: Layer):
@@ -1342,10 +1328,10 @@ class MainWindow(QMainWindow):
             self._partition_list.clear()
 
         if len(layer.partitions) == 0:
-            # Sanity check
             layer.selected_partition_uuid = None
             logger.warning(
-                f"Failed to select partition, perhaps layer {layer.uuid} has not been analyzed yet"
+                "Failed to select partition, perhaps layer %s has not been analyzed yet",
+                layer.uuid,
             )
             return
 
@@ -1457,18 +1443,13 @@ class MainWindow(QMainWindow):
                 return True
         return False
 
-    def _process_double_click_on_layer(self, layer_uuid: str):
-        """
-        Handles the logic for a double-click on a layer.
-
-        For a TextLayer, it opens the FontDialog to edit the text properties.
-
-        Args:
-            layer_uuid: The UUID of the double-clicked layer.
-        """
+    def _process_double_click_on_layer(self, layer_uuid: str) -> None:
+        if self.state is None:
+            return
         layer = self.state.get_layer_for_uuid(layer_uuid)
         if layer is None:
-            logger.warning(f"Cannot find layer with UUID {layer_uuid}")
+            logger.warning("Cannot find layer with UUID %s", layer_uuid)
+            return
         if isinstance(layer, TextLayer):
             dialog = FontDialog(layer.text, layer.font_name, layer.color_name)
             if dialog.exec() == QDialog.Accepted:
@@ -1482,19 +1463,8 @@ class MainWindow(QMainWindow):
         elif isinstance(layer, ImageLayer):
             self._edit_layer_pixels(layer)
 
-    #
-    # pyside6 events
-    #
-    def closeEvent(self, event: QCloseEvent):
-        """
-        Handles the window close event.
-
-        Checks for unsaved changes before closing, saves settings, and cleans up open documents.
-
-        Args:
-            event: The close event.
-        """
-        # Check all documents for unsaved changes
+    @override
+    def closeEvent(self, event: QCloseEvent) -> None:
         for i in range(self._tab_widget.count()):
             doc = self._tab_widget.widget(i)
             if isinstance(doc, Document) and self._maybe_abort_operation_if_dirty(doc):
@@ -1514,21 +1484,16 @@ class MainWindow(QMainWindow):
 
         super().closeEvent(event)
 
-    #
-    # Slots (callbacks, events):
-    #
     @Slot()
     def _on_new_project(self) -> None:
-        """Creates a new project in a new tab."""
         state = State()
         self._create_document(state, None)
 
-    def open_file(self, filename: str):
-        """
-        Opens a project file or imports an image file as a new project.
+    def open_file(self, filename: str) -> None:
+        """Opens a project file or imports an image file as a new project.
 
         Args:
-            filename: The path to the file to open.
+            filename: Filesystem path to a `.pixemproj` or raster image file.
         """
         if not filename:
             return
@@ -1537,7 +1502,6 @@ class MainWindow(QMainWindow):
         if ext.lower() == ".pixemproj":
             self._open_filename(filename)
         else:
-            # If opening an image, create a new project for it
             state = State()
             doc = self._create_document(state, None)
             layer = ImageLayer(filename)
@@ -1709,7 +1673,7 @@ class MainWindow(QMainWindow):
         if not filename:
             return ""
 
-        suffix = Path(filename).suffix.lstrip(".").lower()
+        suffix = FilePath(filename).suffix.lstrip(".").lower()
         if not suffix:
             match = re.search(r"\*\.([a-z0-9]+)", selected_filter or "")
             ext = match.group(1) if match and match.group(1) in SUPPORTED_EXTENSIONS else "pes"
@@ -2216,7 +2180,7 @@ class MainWindow(QMainWindow):
             reverse=True,
         )
 
-        new_partitions = {k: v for k, v in sorted_items}
+        new_partitions = dict(sorted_items)
         self.state.update_layer_partitions(layer, new_partitions)
 
     @Slot()
@@ -2236,41 +2200,27 @@ class MainWindow(QMainWindow):
             new_partitions[partition_uuid] = partitions[partition_uuid]
         self.state.update_layer_partitions(layer, new_partitions)
 
+    def _sync_pixel_height_for_aspect_ratio(self, width: float, mode: str) -> None:
+        if mode == "Freeform":
+            return
+        scale_map = {"VGA / NTSC": 1.2, "PAL-N": 0.83}
+        height = width * scale_map.get(mode, 1.0)
+        with block_signals(self._pixel_height_spinbox):
+            self._pixel_height_spinbox.setValue(height)
+
     @Slot()
     def _on_pixel_width_changed(self) -> None:
-        """Slot for when the pixel width changes."""
-        width = self._pixel_width_spinbox.value()
-        mode = self._pixel_aspect_ratio_combo.currentText()
-        if mode != "Freeform":
-            height = width
-            if mode == "VGA / NTSC":
-                height = width * 1.2
-            elif mode == "PAL-N":
-                height = width * 0.83
-
-            with block_signals(self._pixel_height_spinbox):
-                self._pixel_height_spinbox.setValue(height)
-
+        self._sync_pixel_height_for_aspect_ratio(
+            self._pixel_width_spinbox.value(),
+            self._pixel_aspect_ratio_combo.currentText(),
+        )
         self._on_update_layer_property()
 
     @Slot()
     def _on_pixel_aspect_ratio_changed(self) -> None:
-        """Slot for when the pixel aspect ratio mode changes."""
         mode = self._pixel_aspect_ratio_combo.currentText()
-        width = self._pixel_width_spinbox.value()
-
         self._pixel_height_spinbox.setEnabled(mode == "Freeform")
-
-        if mode != "Freeform":
-            height = width
-            if mode == "VGA / NTSC":
-                height = width * 1.2
-            elif mode == "PAL-N":
-                height = width * 0.83
-
-            with block_signals(self._pixel_height_spinbox):
-                self._pixel_height_spinbox.setValue(height)
-
+        self._sync_pixel_height_for_aspect_ratio(self._pixel_width_spinbox.value(), mode)
         self._on_update_layer_property()
 
     @Slot()
@@ -2563,10 +2513,9 @@ class MainWindow(QMainWindow):
             if item.data(Qt.UserRole) == layer.uuid:
                 break
         if index != -1:
-            # Triggers "_on_layer_current_item_changed"
             self._layer_list.takeItem(index)
         else:
-            logger.warning(f"Failed to delete layer from list {layer.name}")
+            logger.warning("Failed to delete layer from list %s", layer.name)
 
         # _partition_list should get auto-populated
         # by _on_layer_current_item_changed
@@ -2694,17 +2643,20 @@ class MainWindow(QMainWindow):
 
     @property
     def active_document(self) -> Document | None:
+        """Currently selected `Document` tab, or `None` when no document is open."""
         if self._tab_widget.count() == 0:
             return None
         return self._tab_widget.currentWidget()
 
     @property
     def state(self) -> State | None:
+        """Active document `State`, or `None` when no document is open."""
         doc = self.active_document
         return doc.state if doc else None
 
     @property
     def canvas(self) -> Canvas | None:
+        """Active document `Canvas` widget, or `None` when no document is open."""
         doc = self.active_document
         return doc.canvas if doc else None
 
@@ -2724,31 +2676,25 @@ class MainWindow(QMainWindow):
 
     def _parse_layer_asynchronously(
         self,
-        layer,
-        background_color,
-        callback,
+        layer: Layer,
+        background_color: QColor | None,
+        callback: Callable[[Layer], None],
         error_callback: Callable[[str], None] | None = None,
-    ):
-        """
-        Parses a layer's image in a background thread to generate partitions,
-        keeping the UI responsive.
-        """
-        from PySide6.QtCore import Qt, QThreadPool
-
+    ) -> None:
         self.statusBar().showMessage(self.tr("Analyzing image..."))
         self.setEnabled(False)
 
         worker = ParseImageWorker(layer.image, background_color)
         self._active_workers.add(worker)
 
-        def on_finished(partitions):
+        def on_finished(partitions: dict[str, Partition]) -> None:
             self._active_workers.discard(worker)
             layer._partitions = partitions
             self.statusBar().clearMessage()
             self.setEnabled(True)
             callback(layer)
 
-        def on_error(err):
+        def on_error(err: str) -> None:
             self._active_workers.discard(worker)
             self.statusBar().showMessage(self.tr("Error analyzing image: ") + str(err), 5000)
             self.setEnabled(True)
@@ -2850,7 +2796,8 @@ class MainWindow(QMainWindow):
         # Update properties dock state
         self._update_qactions()
 
-    def setup_mcp_bridge(self, bridge):
+    def setup_mcp_bridge(self, bridge: McpBridge) -> None:
+        """Connects main-thread UI slots to signals emitted by the MCP bridge."""
         self._mcp_bridge = bridge
         bridge.get_project_info_requested.connect(self._on_mcp_get_project_info)
         bridge.get_layer_details_requested.connect(self._on_mcp_get_layer_details)
@@ -2875,24 +2822,63 @@ class MainWindow(QMainWindow):
         bridge.export_embroidery_requested.connect(self._on_mcp_export_embroidery)
         bridge.render_stitch_preview_requested.connect(self._on_mcp_render_stitch_preview)
 
-    @Slot(Future)
-    def _on_mcp_get_project_info(self, future: Future):
+    def _dispatch_mcp_future(
+        self,
+        future: Future,
+        handler: Callable[[], dict[str, object] | None],
+    ) -> None:
+        """Runs a main-thread MCP handler and forwards return values or exceptions to `future`."""
         try:
-            if self.state is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
+            result = handler()
+            if result is not None and not future.done():
+                future.set_result(result)
+        except Exception as exc:  # noqa: BLE001
+            # Cross-thread Future must receive any main-thread handler exception.
+            if not future.done():
+                future.set_exception(exc)
 
-            layers = []
-            for layer in self.state.layers:
-                layers.append(
-                    {
-                        "uuid": layer.uuid,
-                        "name": layer.name,
-                        "type": "text" if isinstance(layer, TextLayer) else "image",
-                        "visible": layer.visible,
-                    }
-                )
-            res = {
+    def _require_layer_for_mcp(
+        self, layer_uuid: str
+    ) -> tuple[Layer | None, dict[str, object] | None]:
+        if self.state is None:
+            return None, {"success": False, "error": "No project loaded"}
+        layer = self.state.get_layer_for_uuid(layer_uuid)
+        if layer is None:
+            return None, {"success": False, "error": f"Layer {layer_uuid} not found"}
+        return layer, None
+
+    def _require_partition_for_mcp(
+        self, layer_uuid: str, partition_uuid: str
+    ) -> tuple[Layer | None, Partition | None, dict[str, object] | None]:
+        layer, err = self._require_layer_for_mcp(layer_uuid)
+        if err is not None or layer is None:
+            return None, None, err
+        if partition_uuid not in layer.partitions:
+            return (
+                None,
+                None,
+                {
+                    "success": False,
+                    "error": f"Partition {partition_uuid} not found in layer {layer_uuid}",
+                },
+            )
+        return layer, layer.partitions[partition_uuid], None
+
+    @Slot(Future)
+    def _on_mcp_get_project_info(self, future: Future) -> None:
+        def run() -> dict[str, object]:
+            if self.state is None:
+                return {"success": False, "error": "No project loaded"}
+            layers = [
+                {
+                    "uuid": layer.uuid,
+                    "name": layer.name,
+                    "type": "text" if isinstance(layer, TextLayer) else "image",
+                    "visible": layer.visible,
+                }
+                for layer in self.state.layers
+            ]
+            return {
                 "success": True,
                 "project_filename": self.state.project_filename,
                 "hoop_size": self.state.hoop_size,
@@ -2905,32 +2891,20 @@ class MainWindow(QMainWindow):
                 "selected_layer_uuid": self.state.selected_layer_uuid,
                 "layers": layers,
             }
-            future.set_result(res)
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+
+        self._dispatch_mcp_future(future, run)
 
     @Slot(str, Future)
-    def _on_mcp_get_layer_details(self, layer_uuid: str, future: Future):
-        try:
-            if self.state is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
-            layer = self.state.get_layer_for_uuid(layer_uuid)
-            if layer is None:
-                future.set_result({"success": False, "error": f"Layer {layer_uuid} not found"})
-                return
-
-            partitions = []
-            for p_uuid, partition in layer.partitions.items():
-                partitions.append(
-                    {
-                        "uuid": p_uuid,
-                        "name": partition.name,
-                        "color": partition.color,
-                    }
-                )
-
-            res = {
+    def _on_mcp_get_layer_details(self, layer_uuid: str, future: Future) -> None:
+        def run() -> dict[str, object]:
+            layer, err = self._require_layer_for_mcp(layer_uuid)
+            if err is not None or layer is None:
+                return err or {"success": False, "error": "No project loaded"}
+            partitions = [
+                {"uuid": p_uuid, "name": partition.name, "color": partition.color}
+                for p_uuid, partition in layer.partitions.items()
+            ]
+            res: dict[str, object] = {
                 "success": True,
                 "uuid": layer.uuid,
                 "name": layer.name,
@@ -2948,72 +2922,45 @@ class MainWindow(QMainWindow):
                 res["text"] = layer.text
                 res["font_name"] = layer.font_name
                 res["color_name"] = layer.color_name
-            future.set_result(res)
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+            return res
+
+        self._dispatch_mcp_future(future, run)
 
     @Slot(str, Future)
-    def _on_mcp_get_layer_image(self, layer_uuid: str, future: Future):
-        try:
-            if self.state is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
-            layer = self.state.get_layer_for_uuid(layer_uuid)
-            if layer is None:
-                future.set_result({"success": False, "error": f"Layer {layer_uuid} not found"})
-                return
-
-            # TextLayers might not have a raw image in the same way, but they still render to an image.
-            # We can serialize layer.image for both ImageLayer and TextLayer.
-            base64_data = qimage_to_base64_string(layer.image, "PNG") or ""
-
-            res = {
+    def _on_mcp_get_layer_image(self, layer_uuid: str, future: Future) -> None:
+        def run() -> dict[str, object]:
+            layer, err = self._require_layer_for_mcp(layer_uuid)
+            if err is not None or layer is None:
+                return err or {"success": False, "error": "No project loaded"}
+            return {
                 "success": True,
-                "image_base64": base64_data,
+                "image_base64": qimage_to_base64_string(layer.image, "PNG") or "",
                 "width": layer.image.width(),
                 "height": layer.image.height(),
             }
-            future.set_result(res)
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+
+        self._dispatch_mcp_future(future, run)
 
     @Slot(str, str, Future)
-    def _on_mcp_get_partition_route(self, layer_uuid: str, partition_uuid: str, future: Future):
-        try:
-            if self.state is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
-            layer = self.state.get_layer_for_uuid(layer_uuid)
-            if layer is None:
-                future.set_result({"success": False, "error": f"Layer {layer_uuid} not found"})
-                return
-            if partition_uuid not in layer.partitions:
-                future.set_result(
-                    {
-                        "success": False,
-                        "error": f"Partition {partition_uuid} not found in layer {layer_uuid}",
-                    }
-                )
-                return
+    def _on_mcp_get_partition_route(
+        self, layer_uuid: str, partition_uuid: str, future: Future
+    ) -> None:
+        def run() -> dict[str, object]:
+            _layer, partition, err = self._require_partition_for_mcp(layer_uuid, partition_uuid)
+            if err is not None or partition is None:
+                return err or {"success": False, "error": "No project loaded"}
 
-            partition = layer.partitions[partition_uuid]
-            shapes = []
+            shapes: list[dict[str, object]] = []
             for shape in partition.route:
-                from shape import Path, Rect
-
                 if isinstance(shape, Rect):
                     shapes.append({"type": "rect", "x": shape.x, "y": shape.y})
                 elif isinstance(shape, Path):
-                    points = [{"x": p.x, "y": p.y} for p in shape.path]
-                    shapes.append({"type": "path", "points": points})
+                    shapes.append(
+                        {"type": "path", "points": [{"x": p.x, "y": p.y} for p in shape.path]}
+                    )
+            return {"success": True, "shapes": shapes}
 
-            res = {
-                "success": True,
-                "shapes": shapes,
-            }
-            future.set_result(res)
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+        self._dispatch_mcp_future(future, run)
 
     @Slot(str, str, int, int, int, int, bool, bool, Future)
     def _on_mcp_find_auto_path(
@@ -3027,67 +2974,73 @@ class MainWindow(QMainWindow):
         use_weights: bool,
         simplify: bool,
         future: Future,
-    ):
-        try:
-            if self.state is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
-            layer = self.state.get_layer_for_uuid(layer_uuid)
-            if layer is None:
-                future.set_result({"success": False, "error": f"Layer {layer_uuid} not found"})
-                return
-            if partition_uuid not in layer.partitions:
-                future.set_result(
-                    {
-                        "success": False,
-                        "error": f"Partition {partition_uuid} not found in layer {layer_uuid}",
-                    }
-                )
-                return
-            partition = layer.partitions[partition_uuid]
+    ) -> None:
+        def run() -> dict[str, object]:
+            layer, partition, err = self._require_partition_for_mcp(layer_uuid, partition_uuid)
+            if err is not None or layer is None or partition is None:
+                return err or {"success": False, "error": "No project loaded"}
 
-            # Convert hex color (e.g., "#ff0000") to integer
-            color_str = partition.color.lstrip("#")
-            color_int = int(color_str, 16)
-
-            from path_finder import PathFinder
-            from shape import Point
-
+            color_int = int(partition.color.lstrip("#"), 16)
             path_finder = PathFinder(layer.image)
             path_nodes = path_finder.find_shortest_pixel_path(
                 color_int, (start_x, start_y), (end_x, end_y), use_weights=use_weights
             )
-
             if not path_nodes:
-                future.set_result({"success": False, "error": "No path found"})
-                return
+                return {"success": False, "error": "No path found"}
 
-            path_nodes = path_finder.remove_redundant_points_from_start_and_end_nodes(path_nodes)
+            trimmed = path_finder.remove_redundant_points_from_start_and_end_nodes(path_nodes)
             if simplify:
-                points = path_finder.simplify_path_to_points(path_nodes)
+                points = path_finder.simplify_path_to_points(trimmed)
             else:
-                points = [Point(n[0], n[1]) for n in path_nodes]
+                points = [Point(n[0], n[1]) for n in trimmed]
 
-            res = {
-                "success": True,
-                "points": [{"x": p.x, "y": p.y} for p in points],
-            }
-            future.set_result(res)
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+            return {"success": True, "points": [{"x": p.x, "y": p.y} for p in points]}
+
+        self._dispatch_mcp_future(future, run)
+
+    def _build_mcp_layer(
+        self, args: dict[str, object]
+    ) -> tuple[Layer | None, dict[str, object] | None]:
+        filepath = args.get("filepath")
+        text = args.get("text")
+
+        if filepath is not None:
+            if not isinstance(filepath, str) or not filepath.strip():
+                return None, {"success": False, "error": "Invalid image file path"}
+            if QImage(filepath).isNull():
+                return None, {"success": False, "error": f"Failed to load image from {filepath}"}
+            layer = ImageLayer(filepath)
+            layer.name = os.path.basename(filepath) or "Image Layer"
+            return layer, None
+
+        if text is None:
+            return None, {"success": False, "error": "Must provide either 'filepath' or 'text'"}
+
+        if not isinstance(text, str) or not text:
+            return None, {"success": False, "error": "text must be a non-empty string"}
+        font_name = args.get("font_name") or ":/fonts/petscii-charset.bin"
+        color_name = args.get("color_name") or "#000000"
+        if not isinstance(font_name, str) or not font_name.strip():
+            return None, {"success": False, "error": "Invalid font_name"}
+        if not isinstance(color_name, str) or not QColor(color_name).isValid():
+            return None, {"success": False, "error": f"Invalid color {color_name!r}"}
+        try:
+            return TextLayer(text, font_name, color_name), None
+        except (OSError, TypeError, ValueError) as exc:
+            return None, {"success": False, "error": str(exc)}
 
     @Slot(dict, Future)
-    def _on_mcp_add_layer(self, args: dict, future: Future):
-        try:
+    def _on_mcp_add_layer(self, args: dict, future: Future) -> None:
+        def run() -> dict[str, object] | None:
             target_state = self.state
             if target_state is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
+                return {"success": False, "error": "No project loaded"}
 
-            filepath = args.get("filepath")
-            text = args.get("text")
+            layer, err = self._build_mcp_layer(args)
+            if err is not None or layer is None:
+                return err
 
-            def on_added(layer_obj):
+            def on_added(layer_obj: Layer) -> None:
                 if future.done():
                     return
                 if self.state is not target_state:
@@ -3101,365 +3054,228 @@ class MainWindow(QMainWindow):
                 target_state.add_layer(layer_obj)
                 future.set_result({"success": True, "layer_uuid": layer_obj.uuid})
 
-            def on_parse_error(err: str) -> None:
+            def on_parse_error(parse_err: str) -> None:
                 if not future.done():
-                    future.set_result({"success": False, "error": f"Failed to parse layer: {err}"})
+                    future.set_result(
+                        {"success": False, "error": f"Failed to parse layer: {parse_err}"}
+                    )
 
-            if filepath is not None:
-                if not isinstance(filepath, str) or not filepath.strip():
-                    future.set_result({"success": False, "error": "Invalid image file path"})
-                    return
-                image = QImage(filepath)
-                if image.isNull():
-                    future.set_result(
-                        {"success": False, "error": f"Failed to load image from {filepath}"}
-                    )
-                    return
-                layer = ImageLayer(filepath)
-                layer.name = os.path.basename(filepath) or "Image Layer"
-                self._parse_layer_asynchronously(
-                    layer,
-                    QColor(target_state.canvas_background_color),
-                    on_added,
-                    error_callback=on_parse_error,
-                )
-            elif text is not None:
-                if not isinstance(text, str) or not text:
-                    future.set_result(
-                        {"success": False, "error": "text must be a non-empty string"}
-                    )
-                    return
-                font_name = args.get("font_name") or ":/fonts/petscii-charset.bin"
-                color_name = args.get("color_name") or "#000000"
-                if not isinstance(font_name, str) or not font_name.strip():
-                    future.set_result({"success": False, "error": "Invalid font_name"})
-                    return
-                if not isinstance(color_name, str) or not QColor(color_name).isValid():
-                    future.set_result({"success": False, "error": f"Invalid color {color_name!r}"})
-                    return
-                try:
-                    layer = TextLayer(text, font_name, color_name)
-                except (OSError, TypeError, ValueError) as exc:
-                    future.set_result({"success": False, "error": str(exc)})
-                    return
-                self._parse_layer_asynchronously(
-                    layer,
-                    QColor(target_state.canvas_background_color),
-                    on_added,
-                    error_callback=on_parse_error,
-                )
-            else:
-                future.set_result(
-                    {"success": False, "error": "Must provide either 'filepath' or 'text'"}
-                )
-        except Exception as e:  # noqa: BLE001
-            if not future.done():
-                future.set_exception(e)
+            self._parse_layer_asynchronously(
+                layer,
+                QColor(target_state.canvas_background_color),
+                on_added,
+                error_callback=on_parse_error,
+            )
+            return None
+
+        self._dispatch_mcp_future(future, run)
 
     @Slot(str, Future)
-    def _on_mcp_delete_layer(self, layer_uuid: str, future: Future):
-        try:
-            if self.state is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
-            layer = self.state.get_layer_for_uuid(layer_uuid)
-            if layer is None:
-                future.set_result({"success": False, "error": f"Layer {layer_uuid} not found"})
-                return
+    def _on_mcp_delete_layer(self, layer_uuid: str, future: Future) -> None:
+        def run() -> dict[str, object]:
+            layer, err = self._require_layer_for_mcp(layer_uuid)
+            if err is not None or layer is None or self.state is None:
+                return err or {"success": False, "error": "No project loaded"}
             self.state.delete_layer(layer)
-            future.set_result({"success": True})
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+            return {"success": True}
+
+        self._dispatch_mcp_future(future, run)
 
     @Slot(str, Future)
-    def _on_mcp_duplicate_layer(self, layer_uuid: str, future: Future):
-        try:
-            if self.state is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
-            layer = self.state.get_layer_for_uuid(layer_uuid)
-            if layer is None:
-                future.set_result({"success": False, "error": f"Layer {layer_uuid} not found"})
-                return
+    def _on_mcp_duplicate_layer(self, layer_uuid: str, future: Future) -> None:
+        def run() -> dict[str, object]:
+            layer, err = self._require_layer_for_mcp(layer_uuid)
+            if err is not None or layer is None or self.state is None:
+                return err or {"success": False, "error": "No project loaded"}
             self.state.duplicate_layer(layer)
-            new_layer_uuid = self.state.selected_layer_uuid
-            future.set_result({"success": True, "layer_uuid": new_layer_uuid})
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+            return {"success": True, "layer_uuid": self.state.selected_layer_uuid}
+
+        self._dispatch_mcp_future(future, run)
 
     @Slot(str, Future)
-    def _on_mcp_fit_layer_to_hoop(self, layer_uuid: str, future: Future):
-        try:
-            if self.state is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
-            layer = self.state.get_layer_for_uuid(layer_uuid)
-            if layer is None:
-                future.set_result({"success": False, "error": f"Layer {layer_uuid} not found"})
-                return
+    def _on_mcp_fit_layer_to_hoop(self, layer_uuid: str, future: Future) -> None:
+        def run() -> dict[str, object]:
+            layer, err = self._require_layer_for_mcp(layer_uuid)
+            if err is not None or layer is None or self.state is None:
+                return err or {"success": False, "error": "No project loaded"}
             self.state.fit_layer_to_hoop(layer)
-            future.set_result({"success": True})
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+            return {"success": True}
+
+        self._dispatch_mcp_future(future, run)
+
+    def _validate_mcp_layer_properties(
+        self, layer: Layer, props: dict[str, object]
+    ) -> tuple[LayerProperties | None, str | None]:
+        new_props = copy.deepcopy(layer.properties)
+
+        if "position" in props:
+            pos = props["position"]
+            if (
+                not isinstance(pos, (list, tuple))
+                or len(pos) != 2
+                or not all(_is_finite_number(v) for v in pos)
+            ):
+                return None, "position must be a 2-tuple of finite numbers"
+            new_props.position = (float(pos[0]), float(pos[1]))
+        if "rotation" in props:
+            rot = props["rotation"]
+            if not _is_strict_int(rot) or not (0 <= rot <= 360):
+                return None, "rotation must be an integer in [0, 360]"
+            new_props.rotation = int(rot)
+        if "opacity" in props:
+            opacity = props["opacity"]
+            if not _is_finite_number(opacity) or not (0.0 <= float(opacity) <= 1.0):
+                return None, "opacity must be a finite number in [0.0, 1.0]"
+            new_props.opacity = float(opacity)
+        if "visible" in props:
+            vis = props["visible"]
+            if not isinstance(vis, bool):
+                return None, "visible must be a boolean"
+            new_props.visible = vis
+        if "name" in props:
+            name = props["name"]
+            if not isinstance(name, str):
+                return None, "name must be a string"
+            new_props.name = name
+        if "pixel_size" in props:
+            ps = props["pixel_size"]
+            if (
+                not isinstance(ps, (list, tuple))
+                or len(ps) != 2
+                or not all(_is_finite_number(v) and float(v) > 0.0 for v in ps)
+            ):
+                return None, "pixel_size must be a 2-tuple of finite numbers > 0.0"
+            new_props.pixel_size = (float(ps[0]), float(ps[1]))
+        if "pixel_aspect_ratio_mode" in props:
+            mode = props["pixel_aspect_ratio_mode"]
+            if not isinstance(mode, str) or mode not in VALID_PIXEL_ASPECT_RATIO_MODES:
+                allowed = ", ".join(sorted(VALID_PIXEL_ASPECT_RATIO_MODES))
+                return None, f"pixel_aspect_ratio_mode must be one of: {allowed}"
+            new_props.pixel_aspect_ratio_mode = mode
+
+        return new_props, None
 
     @Slot(str, dict, Future)
-    def _on_mcp_set_layer_properties(self, layer_uuid: str, props: dict, future: Future):
-        try:
-            if self.state is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
-            layer = self.state.get_layer_for_uuid(layer_uuid)
-            if layer is None:
-                future.set_result({"success": False, "error": f"Layer {layer_uuid} not found"})
-                return
-
-            new_props = copy.deepcopy(layer.properties)
-
-            if "position" in props:
-                pos = props["position"]
-                if (
-                    not isinstance(pos, (list, tuple))
-                    or len(pos) != 2
-                    or not all(_is_finite_number(v) for v in pos)
-                ):
-                    future.set_result(
-                        {
-                            "success": False,
-                            "error": "position must be a 2-tuple of finite numbers",
-                        }
-                    )
-                    return
-                new_props.position = (float(pos[0]), float(pos[1]))
-            if "rotation" in props:
-                rot = props["rotation"]
-                if not _is_strict_int(rot) or not (0 <= rot <= 360):
-                    future.set_result(
-                        {"success": False, "error": "rotation must be an integer in [0, 360]"}
-                    )
-                    return
-                new_props.rotation = rot
-            if "opacity" in props:
-                op = props["opacity"]
-                if not _is_finite_number(op) or not (0.0 <= float(op) <= 1.0):
-                    future.set_result(
-                        {"success": False, "error": "opacity must be a finite number in [0.0, 1.0]"}
-                    )
-                    return
-                new_props.opacity = float(op)
-            if "visible" in props:
-                vis = props["visible"]
-                if not isinstance(vis, bool):
-                    future.set_result({"success": False, "error": "visible must be a boolean"})
-                    return
-                new_props.visible = vis
-            if "name" in props:
-                name = props["name"]
-                if not isinstance(name, str):
-                    future.set_result({"success": False, "error": "name must be a string"})
-                    return
-                new_props.name = name
-            if "pixel_size" in props:
-                ps = props["pixel_size"]
-                if (
-                    not isinstance(ps, (list, tuple))
-                    or len(ps) != 2
-                    or not all(_is_finite_number(v) and float(v) > 0.0 for v in ps)
-                ):
-                    future.set_result(
-                        {
-                            "success": False,
-                            "error": "pixel_size must be a 2-tuple of finite numbers > 0.0",
-                        }
-                    )
-                    return
-                new_props.pixel_size = (float(ps[0]), float(ps[1]))
-            if "pixel_aspect_ratio_mode" in props:
-                mode = props["pixel_aspect_ratio_mode"]
-                if not isinstance(mode, str) or mode not in VALID_PIXEL_ASPECT_RATIO_MODES:
-                    allowed = ", ".join(sorted(VALID_PIXEL_ASPECT_RATIO_MODES))
-                    future.set_result(
-                        {
-                            "success": False,
-                            "error": f"pixel_aspect_ratio_mode must be one of: {allowed}",
-                        }
-                    )
-                    return
-                new_props.pixel_aspect_ratio_mode = mode
-
+    def _on_mcp_set_layer_properties(self, layer_uuid: str, props: dict, future: Future) -> None:
+        def run() -> dict[str, object]:
+            layer, err = self._require_layer_for_mcp(layer_uuid)
+            if err is not None or layer is None or self.state is None:
+                return err or {"success": False, "error": "No project loaded"}
+            new_props, error_msg = self._validate_mcp_layer_properties(layer, props)
+            if error_msg is not None or new_props is None:
+                return {"success": False, "error": error_msg or "Invalid properties"}
             self.state.set_layer_properties(layer, new_props)
-            future.set_result({"success": True})
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+            return {"success": True}
+
+        self._dispatch_mcp_future(future, run)
+
+    def _parse_mcp_route_shapes(
+        self, route_list: object
+    ) -> tuple[list[Rect | Path] | None, str | None]:
+        if not isinstance(route_list, list):
+            return None, "route must be a list"
+
+        shapes: list[Rect | Path] = []
+        for idx, shape_dict in enumerate(route_list):
+            if not isinstance(shape_dict, dict):
+                return None, f"Route item at index {idx} must be a dict"
+            shape_type = shape_dict.get("type")
+            if shape_type == "rect":
+                rx = shape_dict.get("x")
+                ry = shape_dict.get("y")
+                if not (_is_strict_int(rx) and _is_strict_int(ry)):
+                    return None, f"Rect at index {idx} must have integer 'x' and 'y' coordinates"
+                shapes.append(Rect(int(rx), int(ry)))
+            elif shape_type == "path":
+                raw_points = shape_dict.get("points")
+                if not isinstance(raw_points, list) or len(raw_points) < 1:
+                    return None, f"Path at index {idx} must contain a non-empty 'points' list"
+                points: list[Point] = []
+                for pt_idx, pt in enumerate(raw_points):
+                    if not isinstance(pt, dict):
+                        return None, f"Path point {pt_idx} at index {idx} must be a dict"
+                    px = pt.get("x")
+                    py = pt.get("y")
+                    if not (_is_finite_number(px) and _is_finite_number(py)):
+                        return (
+                            None,
+                            f"Path point {pt_idx} at index {idx} must have finite 'x' and 'y' coordinates",
+                        )
+                    points.append(Point(float(px), float(py)))
+                shapes.append(Path(points))
+            else:
+                return None, f"Unknown shape type: {shape_type}"
+        return shapes, None
 
     @Slot(str, str, list, Future)
     def _on_mcp_set_partition_route(
         self, layer_uuid: str, partition_uuid: str, route_list: list, future: Future
-    ):
-        try:
-            if self.state is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
-            layer = self.state.get_layer_for_uuid(layer_uuid)
-            if layer is None:
-                future.set_result({"success": False, "error": f"Layer {layer_uuid} not found"})
-                return
-            if partition_uuid not in layer.partitions:
-                future.set_result(
-                    {
-                        "success": False,
-                        "error": f"Partition {partition_uuid} not found in layer {layer_uuid}",
-                    }
-                )
-                return
-            partition = layer.partitions[partition_uuid]
-            if not isinstance(route_list, list):
-                future.set_result({"success": False, "error": "route must be a list"})
-                return
-
-            from shape import Path, Point, Rect
-
-            shapes = []
-            for idx, shape_dict in enumerate(route_list):
-                if not isinstance(shape_dict, dict):
-                    future.set_result(
-                        {"success": False, "error": f"Route item at index {idx} must be a dict"}
-                    )
-                    return
-                t = shape_dict.get("type")
-                if t == "rect":
-                    rx = shape_dict.get("x")
-                    ry = shape_dict.get("y")
-                    if not (_is_strict_int(rx) and _is_strict_int(ry)):
-                        future.set_result(
-                            {
-                                "success": False,
-                                "error": (
-                                    f"Rect at index {idx} must have integer 'x' and 'y' coordinates"
-                                ),
-                            }
-                        )
-                        return
-                    shapes.append(Rect(rx, ry))
-                elif t == "path":
-                    raw_points = shape_dict.get("points")
-                    if not isinstance(raw_points, list) or len(raw_points) < 1:
-                        future.set_result(
-                            {
-                                "success": False,
-                                "error": (
-                                    f"Path at index {idx} must contain a non-empty 'points' list"
-                                ),
-                            }
-                        )
-                        return
-                    points = []
-                    for pt_idx, pt in enumerate(raw_points):
-                        if not isinstance(pt, dict):
-                            future.set_result(
-                                {
-                                    "success": False,
-                                    "error": f"Path point {pt_idx} at index {idx} must be a dict",
-                                }
-                            )
-                            return
-                        px = pt.get("x")
-                        py = pt.get("y")
-                        if not (_is_finite_number(px) and _is_finite_number(py)):
-                            future.set_result(
-                                {
-                                    "success": False,
-                                    "error": (
-                                        f"Path point {pt_idx} at index {idx} must have finite "
-                                        "'x' and 'y' coordinates"
-                                    ),
-                                }
-                            )
-                            return
-                        points.append(Point(px, py))
-                    shapes.append(Path(points))
-                else:
-                    future.set_result({"success": False, "error": f"Unknown shape type: {t}"})
-                    return
-
+    ) -> None:
+        def run() -> dict[str, object]:
+            layer, partition, err = self._require_partition_for_mcp(layer_uuid, partition_uuid)
+            if err is not None or layer is None or partition is None or self.state is None:
+                return err or {"success": False, "error": "No project loaded"}
+            shapes, error_msg = self._parse_mcp_route_shapes(route_list)
+            if error_msg is not None or shapes is None:
+                return {"success": False, "error": error_msg or "Invalid route"}
             self.state.update_partition_route(layer, partition, shapes)
-            future.set_result({"success": True})
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+            return {"success": True}
+
+        self._dispatch_mcp_future(future, run)
 
     @Slot(str, str, Future)
-    def _on_mcp_delete_partition(self, layer_uuid: str, partition_uuid: str, future: Future):
-        try:
-            if self.state is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
-            layer = self.state.get_layer_for_uuid(layer_uuid)
-            if layer is None:
-                future.set_result({"success": False, "error": f"Layer {layer_uuid} not found"})
-                return
-            if partition_uuid not in layer.partitions:
-                future.set_result(
-                    {"success": False, "error": f"Partition {partition_uuid} not found"}
-                )
-                return
-            partition = layer.partitions[partition_uuid]
+    def _on_mcp_delete_partition(
+        self, layer_uuid: str, partition_uuid: str, future: Future
+    ) -> None:
+        def run() -> dict[str, object]:
+            layer, partition, err = self._require_partition_for_mcp(layer_uuid, partition_uuid)
+            if err is not None or layer is None or partition is None or self.state is None:
+                return err or {"success": False, "error": "No project loaded"}
             self.state.delete_partition(layer, partition)
-            future.set_result({"success": True})
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+            return {"success": True}
+
+        self._dispatch_mcp_future(future, run)
 
     @Slot(str, list, Future)
     def _on_mcp_update_layer_partitions(
         self, layer_uuid: str, partition_uuids: list, future: Future
-    ):
-        try:
-            if self.state is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
-            layer = self.state.get_layer_for_uuid(layer_uuid)
-            if layer is None:
-                future.set_result({"success": False, "error": f"Layer {layer_uuid} not found"})
-                return
-
-            new_partitions = {}
+    ) -> None:
+        def run() -> dict[str, object]:
+            layer, err = self._require_layer_for_mcp(layer_uuid)
+            if err is not None or layer is None or self.state is None:
+                return err or {"success": False, "error": "No project loaded"}
+            new_partitions: dict[str, Partition] = {}
             for p_uuid in partition_uuids:
                 if p_uuid not in layer.partitions:
-                    future.set_result(
-                        {"success": False, "error": f"Partition {p_uuid} not found in layer"}
-                    )
-                    return
+                    return {"success": False, "error": f"Partition {p_uuid} not found in layer"}
                 new_partitions[p_uuid] = layer.partitions[p_uuid]
-
             self.state.update_layer_partitions(layer, new_partitions)
-            future.set_result({"success": True})
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+            return {"success": True}
+
+        self._dispatch_mcp_future(future, run)
 
     @Slot(Future)
-    def _on_mcp_undo(self, future: Future):
-        try:
+    def _on_mcp_undo(self, future: Future) -> None:
+        def run() -> dict[str, object]:
             if self.state is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
+                return {"success": False, "error": "No project loaded"}
             self.state.undo_stack.undo()
-            future.set_result({"success": True})
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+            return {"success": True}
+
+        self._dispatch_mcp_future(future, run)
 
     @Slot(Future)
-    def _on_mcp_redo(self, future: Future):
-        try:
+    def _on_mcp_redo(self, future: Future) -> None:
+        def run() -> dict[str, object]:
             if self.state is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
+                return {"success": False, "error": "No project loaded"}
             self.state.undo_stack.redo()
-            future.set_result({"success": True})
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+            return {"success": True}
+
+        self._dispatch_mcp_future(future, run)
 
     @Slot(int)
-    def _on_undo_stack_index_changed(self, index: int):
-        from PySide6.QtGui import QUndoStack
-
+    def _on_undo_stack_index_changed(self, index: int) -> None:
         stack = self.sender()
         if not isinstance(stack, QUndoStack):
             return
@@ -3467,7 +3283,6 @@ class MainWindow(QMainWindow):
         last_index = self._last_stack_indexes.get(stack, 0)
         self._last_stack_indexes[stack] = index
 
-        # Only show if it's the active stack
         if stack != self._undo_group.activeStack():
             return
 
@@ -3480,133 +3295,89 @@ class MainWindow(QMainWindow):
             if command:
                 self.statusBar().showMessage(self.tr("Undone: ") + command.text(), 5000)
 
-    @Slot(dict, Future)
-    def _on_mcp_set_project_properties(self, props: dict, future: Future):
-        try:
-            if self.state is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
-
-            validated: dict[str, object] = {}
-            if "hoop_size" in props:
-                hs = props["hoop_size"]
-                if (
-                    not isinstance(hs, (list, tuple))
-                    or len(hs) != 2
-                    or not all(_is_finite_number(v) and 0.1 < float(v) <= 5000.0 for v in hs)
-                ):
-                    future.set_result(
-                        {
-                            "success": False,
-                            "error": "hoop_size must be a 2-tuple of finite numbers in (0.1, 5000.0]",
-                        }
-                    )
-                    return
-                validated["hoop_size"] = (float(hs[0]), float(hs[1]))
-            if "hoop_visible" in props:
-                hv = props["hoop_visible"]
-                if not isinstance(hv, bool):
-                    future.set_result({"success": False, "error": "hoop_visible must be a boolean"})
-                    return
-                validated["hoop_visible"] = hv
-            for color_key in (
-                "hoop_color",
-                "canvas_background_color",
-                "partition_foreground_color",
-                "partition_background_color",
+    def _validate_mcp_project_properties(
+        self, props: dict[str, object]
+    ) -> tuple[dict[str, object] | None, str | None]:
+        validated: dict[str, object] = {}
+        if "hoop_size" in props:
+            hs = props["hoop_size"]
+            if (
+                not isinstance(hs, (list, tuple))
+                or len(hs) != 2
+                or not all(_is_finite_number(v) and 0.1 < float(v) <= 5000.0 for v in hs)
             ):
-                if color_key in props:
-                    cval = props[color_key]
-                    if not isinstance(cval, str) or not cval.strip() or not QColor(cval).isValid():
-                        future.set_result(
-                            {
-                                "success": False,
-                                "error": f"{color_key} must be a valid color string",
-                            }
-                        )
-                        return
-                    validated[color_key] = cval
-            if "zoom_factor" in props:
-                zf = props["zoom_factor"]
-                if not _is_finite_number(zf) or not (0.05 <= float(zf) <= 64.0):
-                    future.set_result(
-                        {
-                            "success": False,
-                            "error": "zoom_factor must be a finite number in [0.05, 64.0]",
-                        }
-                    )
-                    return
-                validated["zoom_factor"] = float(zf)
+                return None, "hoop_size must be a 2-tuple of finite numbers in (0.1, 5000.0]"
+            validated["hoop_size"] = (float(hs[0]), float(hs[1]))
+        if "hoop_visible" in props:
+            hv = props["hoop_visible"]
+            if not isinstance(hv, bool):
+                return None, "hoop_visible must be a boolean"
+            validated["hoop_visible"] = hv
+        for color_key in (
+            "hoop_color",
+            "canvas_background_color",
+            "partition_foreground_color",
+            "partition_background_color",
+        ):
+            if color_key in props:
+                cval = props[color_key]
+                if not isinstance(cval, str) or not cval.strip() or not QColor(cval).isValid():
+                    return None, f"{color_key} must be a valid color string"
+                validated[color_key] = cval
+        if "zoom_factor" in props:
+            zf = props["zoom_factor"]
+            if not _is_finite_number(zf) or not (0.05 <= float(zf) <= 64.0):
+                return None, "zoom_factor must be a finite number in [0.05, 64.0]"
+            validated["zoom_factor"] = float(zf)
+        return validated, None
 
-            if "hoop_size" in validated:
-                self.state.hoop_size = validated["hoop_size"]
-            if "hoop_visible" in validated:
-                self.state.hoop_visible = validated["hoop_visible"]
-            if "hoop_color" in validated:
-                self.state.hoop_color = validated["hoop_color"]
-            if "canvas_background_color" in validated:
-                self.state.canvas_background_color = validated["canvas_background_color"]
-            if "partition_foreground_color" in validated:
-                self.state.partition_foreground_color = validated["partition_foreground_color"]
-            if "partition_background_color" in validated:
-                self.state.partition_background_color = validated["partition_background_color"]
-            if "zoom_factor" in validated:
-                self.state.zoom_factor = validated["zoom_factor"]
+    @Slot(dict, Future)
+    def _on_mcp_set_project_properties(self, props: dict, future: Future) -> None:
+        def run() -> dict[str, object]:
+            if self.state is None:
+                return {"success": False, "error": "No project loaded"}
+            validated, error_msg = self._validate_mcp_project_properties(props)
+            if error_msg is not None or validated is None:
+                return {"success": False, "error": error_msg or "Invalid properties"}
 
-            future.set_result({"success": True})
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+            for key, value in validated.items():
+                setattr(self.state, key, value)
+            return {"success": True}
+
+        self._dispatch_mcp_future(future, run)
 
     @Slot(str, dict, Future)
     def _on_mcp_set_layer_embroidery_params(
         self, layer_uuid: str, params: dict, future: Future
     ) -> None:
-        """Validate and apply an MCP embroidery parameter update onto the undo stack.
+        """Validates and applies an MCP embroidery parameter update onto the undo stack."""
 
-        Args:
-            layer_uuid: Target layer UUID string.
-            params: Partial dict of validated embroidery parameter overrides.
-            future: Concurrent future resolved with the updated parameters or error.
-        """
-        try:
-            if self.state is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
-            layer = self.state.get_layer_for_uuid(layer_uuid)
-            if layer is None:
-                future.set_result({"success": False, "error": f"Layer {layer_uuid} not found"})
-                return
-
+        def run() -> dict[str, object]:
+            layer, err = self._require_layer_for_mcp(layer_uuid)
+            if err is not None or layer is None or self.state is None:
+                return err or {"success": False, "error": "No project loaded"}
             try:
                 updated = _validate_embroidery_param_updates(layer.embroidery_params, params)
             except ValueError as exc:
-                future.set_result({"success": False, "error": str(exc)})
-                return
+                return {"success": False, "error": str(exc)}
 
             self.state.set_layer_embroidery_params(layer, updated)
-            future.set_result(
-                {"success": True, "embroidery_params": asdict(layer.embroidery_params)}
-            )
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+            return {"success": True, "embroidery_params": asdict(layer.embroidery_params)}
+
+        self._dispatch_mcp_future(future, run)
 
     @Slot(Future)
     def _on_mcp_get_stitch_plan_summary(self, future: Future) -> None:
-        """Flush digitization and return stitch statistics, warnings, and color blocks.
+        """Flushes digitization and returns stitch statistics, warnings, and color blocks."""
 
-        Args:
-            future: Concurrent future resolved with the serialized plan summary dict.
-        """
-        try:
+        def run() -> dict[str, object]:
             doc = self.active_document
             if self.state is None or doc is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
+                return {"success": False, "error": "No project loaded"}
 
             plan = self._flush_active_stitch_plan()
             if plan is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
+                return {"success": False, "error": "No project loaded"}
             stats = plan.compute_stats()
             coalesced = plan.coalesced_export_blocks()
             warnings = collect_stitch_plan_warnings(
@@ -3621,75 +3392,57 @@ class MainWindow(QMainWindow):
                 }
                 for idx, blk in enumerate(coalesced)
             ]
-            future.set_result(
-                {
-                    "success": True,
-                    "total_stitches": stats.total_stitches,
-                    "total_trims": stats.total_trims,
-                    "total_jumps": stats.total_jumps,
-                    "color_changes": stats.color_changes,
-                    "color_stops": len(coalesced),
-                    "total_thread_length_mm": round(stats.total_thread_length_mm, 3),
-                    "estimated_duration_sec": round(stats.estimated_duration_sec, 3),
-                    "bounds_mm": list(stats.bounds_mm) if stats.bounds_mm is not None else None,
-                    "exceeds_hoop": stats.exceeds_hoop,
-                    "hoop_size_mm": list(plan.hoop_size_mm),
-                    "warnings": warnings,
-                    "blocks": blocks,
-                }
-            )
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+            return {
+                "success": True,
+                "total_stitches": stats.total_stitches,
+                "total_trims": stats.total_trims,
+                "total_jumps": stats.total_jumps,
+                "color_changes": stats.color_changes,
+                "color_stops": len(coalesced),
+                "total_thread_length_mm": round(stats.total_thread_length_mm, 3),
+                "estimated_duration_sec": round(stats.estimated_duration_sec, 3),
+                "bounds_mm": list(stats.bounds_mm) if stats.bounds_mm is not None else None,
+                "exceeds_hoop": stats.exceeds_hoop,
+                "hoop_size_mm": list(plan.hoop_size_mm),
+                "warnings": warnings,
+                "blocks": blocks,
+            }
+
+        self._dispatch_mcp_future(future, run)
 
     @Slot(str, str, bool, Future)
     def _on_mcp_export_embroidery(
         self, filepath: str, origin_mode: str, snap_to_pec: bool, future: Future
     ) -> None:
-        """Validate MCP export arguments, flush digitization, and write a stitch file.
+        """Validates MCP export arguments, flushes digitization, and writes a stitch file."""
 
-        Args:
-            filepath: Destination stitch file path with a supported extension.
-            origin_mode: Export origin convention (``"design_center"`` or ``"hoop_center"``).
-            snap_to_pec: Whether to quantize exported thread colors to the Brother PEC palette.
-            future: Concurrent future resolved with export summary metadata or error.
-        """
-        try:
+        def run() -> dict[str, object]:
             doc = self.active_document
             if self.state is None or doc is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
-
-            # Validate path safety, extension, and parent directory via shared exporter guard.
+                return {"success": False, "error": "No project loaded"}
             if not isinstance(filepath, str):
-                future.set_result({"success": False, "error": "Invalid export file path"})
-                return
+                return {"success": False, "error": "Invalid export file path"}
             try:
                 _, ext = _validate_output_path(filepath)
             except EmbroideryExportError as exc:
-                future.set_result({"success": False, "error": str(exc)})
-                return
-            abs_path = os.path.abspath(filepath)
+                return {"success": False, "error": str(exc)}
 
             if not isinstance(origin_mode, str) or origin_mode not in VALID_ORIGIN_MODES:
-                future.set_result(
-                    {
-                        "success": False,
-                        "error": (
-                            f"Invalid origin_mode {origin_mode!r}; expected 'design_center' or "
-                            "'hoop_center'"
-                        ),
-                    }
-                )
-                return
-
+                return {
+                    "success": False,
+                    "error": (
+                        f"Invalid origin_mode {origin_mode!r}; expected 'design_center' or "
+                        "'hoop_center'"
+                    ),
+                }
             if not isinstance(snap_to_pec, bool):
-                future.set_result({"success": False, "error": "snap_to_pec must be a boolean"})
-                return
+                return {"success": False, "error": "snap_to_pec must be a boolean"}
 
             plan = self._flush_active_stitch_plan()
             if plan is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
+                return {"success": False, "error": "No project loaded"}
+
+            abs_path = os.path.abspath(filepath)
             try:
                 self.state.export_to_embroidery(
                     abs_path,
@@ -3699,8 +3452,7 @@ class MainWindow(QMainWindow):
                     remember_settings=False,
                 )
             except (EmbroideryExportError, OSError, ValueError) as exc:
-                future.set_result({"success": False, "error": str(exc)})
-                return
+                return {"success": False, "error": str(exc)}
 
             resolved_plan = EmbroideryExporter().resolve_export_plan(plan, snap_to_pec=snap_to_pec)
             stats = resolved_plan.compute_stats()
@@ -3709,39 +3461,30 @@ class MainWindow(QMainWindow):
                 stats=stats,
                 hoop_size_mm=resolved_plan.hoop_size_mm,
             )
-            future.set_result(
-                {
-                    "success": True,
-                    "filepath": abs_path,
-                    "format": ext,
-                    "origin_mode": origin_mode,
-                    "snap_to_pec": snap_to_pec,
-                    "total_stitches": stats.total_stitches,
-                    "color_changes": stats.color_changes,
-                    "exceeds_hoop": stats.exceeds_hoop,
-                    "warnings": warnings,
-                }
-            )
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+            return {
+                "success": True,
+                "filepath": abs_path,
+                "format": ext,
+                "origin_mode": origin_mode,
+                "snap_to_pec": snap_to_pec,
+                "total_stitches": stats.total_stitches,
+                "color_changes": stats.color_changes,
+                "exceeds_hoop": stats.exceeds_hoop,
+                "warnings": warnings,
+            }
+
+        self._dispatch_mcp_future(future, run)
 
     @Slot(str, object, bool, Future)
     def _on_mcp_render_stitch_preview(
         self, view_mode: str, max_stitches: object, show_hoop: bool, future: Future
     ) -> None:
-        """Render the active project in the requested view mode to a Base64 PNG.
+        """Renders the active project in the requested view mode to a Base64 PNG."""
 
-        Args:
-            view_mode: Render mode string (``"pixel"``, ``"realistic"``, or ``"technical"``).
-            max_stitches: Optional non-negative stitch limit for partial playback preview.
-            show_hoop: Whether to draw the embroidery hoop outline in the preview.
-            future: Concurrent future resolved with PNG dimensions and Base64 payload.
-        """
-        try:
+        def run() -> dict[str, object]:
             doc = self.active_document
             if self.state is None or doc is None:
-                future.set_result({"success": False, "error": "No project loaded"})
-                return
+                return {"success": False, "error": "No project loaded"}
 
             mode_map = {
                 "pixel": ViewMode.PIXEL,
@@ -3749,23 +3492,14 @@ class MainWindow(QMainWindow):
                 "technical": ViewMode.TECHNICAL_STITCH,
             }
             if not isinstance(view_mode, str) or view_mode not in mode_map:
-                future.set_result(
-                    {
-                        "success": False,
-                        "error": "view_mode must be one of 'pixel', 'realistic', 'technical'",
-                    }
-                )
-                return
-
+                return {
+                    "success": False,
+                    "error": "view_mode must be one of 'pixel', 'realistic', 'technical'",
+                }
             if max_stitches is not None and (not _is_strict_int(max_stitches) or max_stitches < 0):
-                future.set_result(
-                    {"success": False, "error": "max_stitches must be None or an integer >= 0"}
-                )
-                return
-
+                return {"success": False, "error": "max_stitches must be None or an integer >= 0"}
             if not isinstance(show_hoop, bool):
-                future.set_result({"success": False, "error": "show_hoop must be a boolean"})
-                return
+                return {"success": False, "error": "show_hoop must be a boolean"}
 
             target_mode = mode_map[view_mode]
             # Flush background stitch computation synchronously before offscreen render
@@ -3779,46 +3513,53 @@ class MainWindow(QMainWindow):
                 show_hoop=show_hoop,
             )
             if qimage is None or qimage.isNull():
-                future.set_result({"success": False, "error": "Failed to render preview image"})
-                return
+                return {"success": False, "error": "Failed to render preview image"}
 
-            future.set_result(
-                {
-                    "success": True,
-                    "view_mode": view_mode,
-                    "max_stitches": max_stitches,
-                    "width": qimage.width(),
-                    "height": qimage.height(),
-                    "image_base64": qimage_to_base64_string(qimage, "PNG") or "",
-                }
-            )
-        except Exception as e:  # noqa: BLE001
-            future.set_exception(e)
+            return {
+                "success": True,
+                "view_mode": view_mode,
+                "max_stitches": max_stitches,
+                "width": qimage.width(),
+                "height": qimage.height(),
+                "image_base64": qimage_to_base64_string(qimage, "PNG") or "",
+            }
+
+        self._dispatch_mcp_future(future, run)
 
 
 class ParseImageWorkerSignals(QObject):
+    """Qt signals emitted when background image parsing succeeds or fails."""
+
     finished = Signal(dict)
     error = Signal(str)
 
 
 class ParseImageWorker(QRunnable):
-    def __init__(self, image: QImage, bg_color: QColor | None):
+    """Background runnable that segments a layer QImage into color partitions."""
+
+    def __init__(self, image: QImage, bg_color: QColor | None) -> None:
+        """Initializes the instance.
+
+        Args:
+            image: Layer bitmap image to partition.
+            bg_color: Canvas background color treated as transparent, or `None`.
+        """
         super().__init__()
         self.image = image
         self.bg_color = bg_color
         self.signals = ParseImageWorkerSignals()
 
-    def run(self):
+    @override
+    def run(self) -> None:
         try:
-            from image_parser import ImageParser
-
             parser = ImageParser(self.image, self.bg_color)
             self.signals.finished.emit(parser.partitions)
-        except Exception as e:  # noqa: BLE001
-            self.signals.error.emit(str(e))
+        except Exception as exc:  # noqa: BLE001 - worker runnable must emit errors across threads
+            self.signals.error.emit(str(exc))
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Launches the Pixem main window standalone."""
     app = QApplication(sys.argv)
     app.setApplicationName("Pixem")
     app.setOrganizationName("Retro Moe")
@@ -3826,3 +3567,7 @@ if __name__ == "__main__":
     window = MainWindow()
     window.show()
     sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

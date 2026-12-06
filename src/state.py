@@ -1,11 +1,14 @@
 # Pixem
 # Copyright 2025 - Ricardo Quesada
 
+"""Central project state model, persistence, export orchestration, and undo stack."""
+
 import copy
 import logging
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, fields
 from pathlib import Path
-from typing import Self
+from typing import Any, Self
 
 import toml
 from PySide6.QtCore import QByteArray, QObject, Signal
@@ -49,29 +52,26 @@ logger = logging.getLogger(__name__)
 
 
 class State(QObject):
-    # Triggered when a layer is added.
+    """Single source of truth for an open Pixem project and its undo stack.
+
+    Signals notify connected views and caches when layers, layer properties,
+    partitions, embroidery parameters, or project-level settings change.
+    """
+
     layer_added = Signal(Layer)
-    # Triggered when a layer is removed.
     layer_removed = Signal(Layer)
-    # Triggered when LayerProperties (e.g: pixel_size) changes.
     layer_property_changed = Signal(Layer)
-    # Triggered when a Layer changes its pixels.
     layer_pixels_changed = Signal(Layer)
-    # Triggered when StateProperties (e.g: hoop_size) changes.
-    # FIXME: Should pass State as parameter? but failed using forward refs, including "State"
     state_property_changed = Signal(StatePropertyFlags, StateProperties)
-    # Triggered when a partition'path gets updated.
     partition_route_updated = Signal(Layer, Partition)
-    # Triggered when a layer's partitions are reordered.
     layer_partitions_changed = Signal(Layer)
-    # Triggered when layers are reordered.
     layers_reordered = Signal()
-    # Triggered when a layer's machine embroidery parameters change.
     layer_embroidery_params_changed = Signal(Layer)
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """Initializes the instance with preference defaults and an empty undo stack."""
         super().__init__()
-        self._project_filename = None
+        self._project_filename: str | None = None
         prefs = get_global_preferences()
         self._properties = StateProperties(
             hoop_size=prefs.get_hoop_size(),
@@ -88,56 +88,72 @@ class State(QObject):
             embroidery_snap_to_pec=False,
         )
         self._layers: dict[str, Layer] = {}
-
         self._undo_stack = QUndoStack()
 
     @classmethod
-    def from_dict(cls, d: dict) -> Self:
-        state = State()
-        dict_layers = d["layers"]
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
+        """Deserializes a ``State`` instance from a TOML project mapping.
+
+        Args:
+            data: Parsed project dictionary containing ``layers`` and optional
+                ``properties``.
+
+        Returns:
+            Populated ``State`` instance.
+        """
+        state = cls()
+        dict_layers = data["layers"]
         for key, value in dict_layers.items():
             layer = Layer.from_dict(value)
             state._layers[layer.uuid] = layer
             if key != layer.uuid:
-                logger.error(f"Dictionary key {key} does not match layer UUID {layer.uuid}")
-        if "properties" in d:
-            # Handle backward and forward compatibility:
-            # Old files might miss newer fields; future files might contain unknown keys.
-            valid_prop_fields = {f.name for f in fields(StateProperties)}
+                logger.error("Dictionary key %s does not match layer UUID %s", key, layer.uuid)
+        if "properties" in data:
+            # Filter to known dataclass fields so older or newer files load safely.
+            valid_prop_fields = {field.name for field in fields(StateProperties)}
             props_data = asdict(state._properties)
-            props_data.update({k: v for k, v in d["properties"].items() if k in valid_prop_fields})
+            props_data.update(
+                {k: v for k, v in data["properties"].items() if k in valid_prop_fields}
+            )
 
             state._properties = StateProperties(**props_data)
-            # Convert to tuple, not list since it is being compared.
-            state._properties.hoop_size = tuple(state._properties.hoop_size)
+            # Normalize TOML list to tuple for equality comparisons.
+            state._properties.hoop_size = (
+                state._properties.hoop_size[0],
+                state._properties.hoop_size[1],
+            )
             if state._properties.embroidery_origin_mode not in ("design_center", "hoop_center"):
                 state._properties.embroidery_origin_mode = "design_center"
             if not isinstance(state._properties.embroidery_snap_to_pec, bool):
                 state._properties.embroidery_snap_to_pec = False
         return state
 
-    def to_dict(self) -> dict:
-        project = {
+    def to_dict(self) -> dict[str, Any]:
+        """Serializes the project properties and layers to a TOML-safe dict."""
+        return {
             "properties": asdict(self._properties),
-            "layers": {},
+            "layers": {uuid: layer.to_dict() for uuid, layer in self._layers.items()},
         }
-
-        for uuid, layer in self._layers.items():
-            layer_dict = layer.to_dict()
-            project["layers"][uuid] = layer_dict
-
-        return project
 
     @classmethod
     def load_from_filename(cls, filename: str) -> Self | None:
-        logger.info(f"Loading project from filename {filename}")
+        """Loads a ``.pixemproj`` TOML file into a new ``State``.
+
+        Args:
+            filename: Path to the project file.
+
+        Returns:
+            Loaded ``State`` instance, or None if the file could not be read or
+            parsed.
+        """
+        logger.info("Loading project from filename %s", filename)
         try:
-            with open(filename, "r", encoding="utf-8") as f:
-                d = toml.load(f)
-                if not isinstance(d, dict) or not d:
-                    logger.error(f"Failed to load project from {filename}")
+            with open(filename, encoding="utf-8") as file:
+                data = toml.load(file)
+                if not isinstance(data, dict) or not data:
+                    logger.error("Failed to load project from %s", filename)
                     return None
-                state = cls.from_dict(d)
+                state = cls.from_dict(data)
                 state._project_filename = filename
                 return state
         except (
@@ -147,37 +163,46 @@ class State(QObject):
             KeyError,
             TypeError,
             ValueError,
-        ) as e:
-            logger.error(f"Could not load file from {filename}, error: {e}")
+        ) as exc:
+            logger.error("Could not load file from %s, error: %s", filename, exc)
             return None
 
-    def save_to_filename(self, filename: str) -> None:
-        logger.info(f"Saving project to filename {filename}")
+    def save_to_filename(self, filename: str | None) -> None:
+        """Serializes and writes the project to ``filename`` and marks clean.
+
+        Args:
+            filename: Destination file path, or None (no-op).
+        """
+        logger.info("Saving project to filename %s", filename)
         if filename is None:
             return
         self._project_filename = filename
-
-        d = self.to_dict()
+        data = self.to_dict()
 
         try:
-            with open(filename, "w", encoding="utf-8") as f:
-                toml.dump(d, f)
+            with open(filename, "w", encoding="utf-8") as file:
+                toml.dump(data, file)
                 self._undo_stack.setClean()
-        except FileNotFoundError as e:
-            logger.error(f"Could not save file to {filename}, error: {e}")
+        except FileNotFoundError as exc:
+            logger.error("Could not save file to %s, error: %s", filename, exc)
         except Exception:
-            logger.exception("An unexpected error occurred:")
+            # Boundary catch so unexpected TOML/Qt serialization errors never crash the UI.
+            logger.exception("Unexpected error saving project to %s", filename)
 
     def export_to_svg(self, filename: str) -> None:
-        if len(self._layers) == 0:
+        """Exports all project layers to an Ink/Stitch-compatible SVG file.
+
+        Args:
+            filename: Destination SVG file path.
+        """
+        if not self._layers:
             logger.warning("No layers found. Cannot export file")
             return
 
-        export = ExportToSvg(filename, self._properties.hoop_size)
-
-        for i, layer in enumerate(self._layers.values()):
-            export.add_layer(layer)
-        export.write_to_svg()
+        exporter = ExportToSvg(filename, self._properties.hoop_size)
+        for layer in self._layers.values():
+            exporter.add_layer(layer)
+        exporter.write_to_svg()
         self._properties.export_filename = filename
 
     def export_to_embroidery(
@@ -188,11 +213,12 @@ class State(QObject):
         snap_to_pec: bool = False,
         remember_settings: bool = True,
     ) -> StitchPlan:
-        """Digitize the project if needed and export to a machine embroidery file.
+        """Digitizes the project if needed and exports to a machine embroidery file.
 
         Args:
             filename: Destination machine file path (extension selects format).
-            stitch_plan: Optional precomputed ``StitchPlan`` to avoid re-planning.
+            stitch_plan: Optional precomputed ``StitchPlan`` to avoid re-planning,
+                or None to compute a fresh plan from current layers.
             origin_mode: Coordinate origin (``"design_center"`` or ``"hoop_center"``).
             snap_to_pec: If True, quantize thread colors to the Brother PEC palette.
             remember_settings: If True, push changed export defaults onto the undo stack.
@@ -230,55 +256,54 @@ class State(QObject):
         return plan
 
     def export_to_png(self, filename: str, image: QImage) -> None:
-        # FIXME: Ideally the state should be able to create the QImage itself.
-        # But easier if it gets passed since, Canvas creates one easily.
-        writer = QImageWriter(filename)
-        writer.setFormat(QByteArray("PNG"))
-        success = writer.write(image)
+        """Writes a pre-rendered ``QImage`` to a PNG file.
 
-        if success:
-            logger.info(f"QImage saved successfully to {filename}")
+        Args:
+            filename: Destination PNG path.
+            image: Rendered image to save.
+        """
+        writer = QImageWriter(filename)
+        writer.setFormat(QByteArray(b"PNG"))
+        if writer.write(image):
+            logger.info("QImage saved successfully to %s", filename)
         else:
-            error_string = writer.errorString()
-            logger.error(f"Failed to save QImage to {filename}. Error: {error_string}")
+            logger.error("Failed to save QImage to %s. Error: %s", filename, writer.errorString())
 
     def add_layer(self, layer: Layer) -> None:
+        """Pushes an undoable command to append ``layer``."""
         self._undo_stack.push(AddLayerCommand(self, layer, None))
 
     def delete_layer(self, layer: Layer) -> None:
+        """Pushes an undoable command to remove ``layer``."""
         self._undo_stack.push(DeleteLayerCommand(self, layer, None))
 
     def duplicate_layer(self, layer: Layer) -> None:
+        """Clones ``layer`` with a 2 mm offset and pushes an undoable add command.
+
+        Args:
+            layer: Existing layer owned by this state.
+        """
         if layer.uuid not in self._layers:
             logger.error(
-                f"Cannot duplicate layer. Layer {layer.name} does not belong to this state"
+                "Cannot duplicate layer. Layer %s does not belong to this state", layer.name
             )
             return
 
         new_layer = layer.clone()
-        # Offset slightly so the user sees the new layer
-        # 10mm offset seems reasonable? Or maybe 2mm?
-        # Let's use 2mm to be safe
-        new_pos = (layer.position.x() + 2.0, layer.position.y() + 2.0)
-        new_layer.properties.position = new_pos
-
-        # We need to ensure the UUID is unique, which is handled by the constructor.
-        # But clone() might have copied 'properties' which doesn't contain UUID.
-        # Wait, Layer constructor generates a new UUID.
-        # And my clone() implementation creates a new Layer() which calls __init__, so new UUID.
-        # Then it copies properties. Properties dataclass doesn't have UUID.
-        # So UUID should be unique.
-
-        # Add "copy" to the name
+        new_layer.properties.position = (layer.position.x() + 2.0, layer.position.y() + 2.0)
         if new_layer.name:
             new_layer.name = f"{new_layer.name} copy"
-
         self._undo_stack.push(AddLayerCommand(self, new_layer, None))
 
     def fit_layer_to_hoop(self, layer: Layer) -> None:
+        """Scales and centers ``layer`` inside the current hoop via undoable command.
+
+        Args:
+            layer: Existing layer owned by this state.
+        """
         if layer.uuid not in self._layers:
             logger.error(
-                f"Cannot fit layer to hoop. Layer {layer.name} does not belong to this state"
+                "Cannot fit layer to hoop. Layer %s does not belong to this state", layer.name
             )
             return
 
@@ -286,71 +311,55 @@ class State(QObject):
         self.set_layer_properties(layer, new_props)
 
     def get_layer_for_uuid(self, layer_uuid: str) -> Layer | None:
-        if layer_uuid in self._layers:
-            return self._layers[layer_uuid]
-        return None
+        """Returns the layer matching ``layer_uuid``, or None if absent."""
+        return self._layers.get(layer_uuid)
 
-    def set_layer_properties(self, layer: Layer, properties: LayerProperties):
+    def set_layer_properties(self, layer: Layer, properties: LayerProperties) -> None:
+        """Pushes one or a macro-grouped set of property-update undo commands.
+
+        Args:
+            layer: Target layer owned by this state.
+            properties: Replacement ``LayerProperties`` values.
+        """
         if layer.uuid not in self._layers:
             logger.error(
-                f"Cannot set layer properties. Layer {layer.name} does not belong to this state"
+                "Cannot set layer properties. Layer %s does not belong to this state", layer.name
             )
             return
 
         if properties == layer.properties:
             return
 
-        # To make it easier for the user, we split the Undo Commands in multiple ones.
-        # Easier to create "mergeables"
-        changes_count = 0
-        if properties.rotation != layer.properties.rotation:
-            changes_count += 1
-        if properties.position != layer.properties.position:
-            changes_count += 1
-        if properties.pixel_size != layer.properties.pixel_size:
-            changes_count += 1
-        if properties.visible != layer.properties.visible:
-            changes_count += 1
-        if properties.opacity != layer.properties.opacity:
-            changes_count += 1
-        if properties.name != layer.properties.name:
-            changes_count += 1
-        if properties.pixel_aspect_ratio_mode != layer.properties.pixel_aspect_ratio_mode:
-            changes_count += 1
+        current = layer.properties
+        command_specs: list[tuple[type[Any], Any]] = []
+        if properties.rotation != current.rotation:
+            command_specs.append((UpdateLayerRotationCommand, properties.rotation))
+        if properties.position != current.position:
+            command_specs.append((UpdateLayerPositionCommand, properties.position))
+        if properties.pixel_size != current.pixel_size:
+            command_specs.append((UpdateLayerPixelSizeCommand, properties.pixel_size))
+        if properties.visible != current.visible:
+            command_specs.append((UpdateLayerVisibleCommand, properties.visible))
+        if properties.opacity != current.opacity:
+            command_specs.append((UpdateLayerOpacityCommand, properties.opacity))
+        if properties.name != current.name:
+            command_specs.append((UpdateLayerNameCommand, properties.name))
+        if properties.pixel_aspect_ratio_mode != current.pixel_aspect_ratio_mode:
+            command_specs.append(
+                (UpdateLayerPixelAspectRatioModeCommand, properties.pixel_aspect_ratio_mode)
+            )
 
-        if changes_count > 1:
+        if len(command_specs) > 1:
             self._undo_stack.beginMacro("Update Layer Properties")
-
-        if properties.rotation != layer.properties.rotation:
-            self._undo_stack.push(
-                UpdateLayerRotationCommand(self, layer, properties.rotation, None)
-            )
-        if properties.position != layer.properties.position:
-            self._undo_stack.push(
-                UpdateLayerPositionCommand(self, layer, properties.position, None)
-            )
-        if properties.pixel_size != layer.properties.pixel_size:
-            self._undo_stack.push(
-                UpdateLayerPixelSizeCommand(self, layer, properties.pixel_size, None)
-            )
-        if properties.visible != layer.properties.visible:
-            self._undo_stack.push(UpdateLayerVisibleCommand(self, layer, properties.visible, None))
-        if properties.opacity != layer.properties.opacity:
-            self._undo_stack.push(UpdateLayerOpacityCommand(self, layer, properties.opacity, None))
-        if properties.name != layer.properties.name:
-            self._undo_stack.push(UpdateLayerNameCommand(self, layer, properties.name, None))
-        if properties.pixel_aspect_ratio_mode != layer.properties.pixel_aspect_ratio_mode:
-            self._undo_stack.push(
-                UpdateLayerPixelAspectRatioModeCommand(
-                    self, layer, properties.pixel_aspect_ratio_mode, None
-                )
-            )
-
-        if changes_count > 1:
+        # Construct each command immediately before push() because each constructor
+        # snapshots layer.properties mutated by the preceding command's redo().
+        for command_cls, value in command_specs:
+            self._undo_stack.push(command_cls(self, layer, value, None))
+        if len(command_specs) > 1:
             self._undo_stack.endMacro()
 
     def set_layer_embroidery_params(self, layer: Layer, params: EmbroideryParameters) -> None:
-        """Push an undoable command to update ``layer.embroidery_params``.
+        """Pushes an undoable command to update ``layer.embroidery_params``.
 
         Args:
             layer: Target layer owned by this state.
@@ -358,7 +367,8 @@ class State(QObject):
         """
         if layer.uuid not in self._layers:
             logger.error(
-                f"Cannot set embroidery params. Layer {layer.name} does not belong to this state"
+                "Cannot set embroidery params. Layer %s does not belong to this state",
+                layer.name,
             )
             return
 
@@ -367,53 +377,65 @@ class State(QObject):
 
         self._undo_stack.push(UpdateLayerEmbroideryParamsCommand(self, layer, params, None))
 
-    def update_partition_route(self, layer: Layer, partition: Partition, route: list[Shape]):
+    def update_partition_route(
+        self, layer: Layer, partition: Partition, route: Sequence[Shape]
+    ) -> None:
+        """Pushes an undoable command replacing ``partition.route``.
+
+        Args:
+            layer: Owning layer.
+            partition: Target partition inside ``layer``.
+            route: Replacement sequence of shapes.
+        """
         if layer.uuid not in self._layers:
             logger.error(
-                f"Cannot update partition route. Layer {layer.name} does not belong to this state"
+                "Cannot update partition route. Layer %s does not belong to this state",
+                layer.name,
             )
             return
 
         if partition not in layer.partitions.values():
-            logger.error(f"Partition {partition.name} does not belong to layer {layer.name}")
+            logger.error("Partition %s does not belong to layer %s", partition.name, layer.name)
             return
 
         self._undo_stack.push(UpdatePartitionRouteCommand(self, layer, partition, route, None))
 
-    def update_layer_partitions(self, layer: Layer, partitions: dict[str, Partition]):
+    def update_layer_partitions(self, layer: Layer, partitions: Mapping[str, Partition]) -> None:
+        """Pushes an undoable command replacing or reordering ``layer.partitions``."""
         if layer.uuid not in self._layers:
             logger.error(
-                f"Cannot update layer partitions. Layer {layer.name} does not belong to this state"
+                "Cannot update layer partitions. Layer %s does not belong to this state",
+                layer.name,
             )
             return
 
         self._undo_stack.push(UpdateLayerPartitionsCommand(self, layer, partitions, None))
 
-    def delete_partition(self, layer: Layer, partition: Partition):
+    def delete_partition(self, layer: Layer, partition: Partition) -> None:
+        """Pushes an undoable command removing ``partition`` from ``layer``."""
         if layer.uuid not in self._layers:
             logger.error(
-                f"Cannot delete partition. Layer {layer.name} does not belong to this state"
+                "Cannot delete partition. Layer %s does not belong to this state", layer.name
             )
             return
 
-        partition_uuid = None
-        for uuid, part in layer.partitions.items():
-            if part == partition:
-                partition_uuid = uuid
-                break
-
+        partition_uuid = next(
+            (uid for uid, part in layer.partitions.items() if part == partition),
+            None,
+        )
         if partition_uuid is None:
-            logger.error(f"Partition {partition.name} does not belong to layer {layer.name}")
+            logger.error("Partition %s does not belong to layer %s", partition.name, layer.name)
             return
 
         new_partitions = copy.copy(layer.partitions)
         del new_partitions[partition_uuid]
         self._undo_stack.push(DeletePartitionCommand(self, layer, partition, new_partitions, None))
 
-    def update_text_layer(self, layer: Layer, text: str, font_name: str, color_name: str):
+    def update_text_layer(self, layer: Layer, text: str, font_name: str, color_name: str) -> None:
+        """Pushes an undoable command regenerating a ``TextLayer``."""
         if layer.uuid not in self._layers:
             logger.error(
-                f"Cannot update text layer. Layer {layer.name} does not belong to this state"
+                "Cannot update text layer. Layer %s does not belong to this state", layer.name
             )
             return
         self._undo_stack.push(
@@ -421,93 +443,100 @@ class State(QObject):
         )
 
     def update_layer_image_and_partitions(
-        self, layer: Layer, new_image: QImage, new_partitions: dict[str, Partition]
-    ):
+        self, layer: Layer, new_image: QImage, new_partitions: Mapping[str, Partition]
+    ) -> None:
+        """Pushes an undoable command updating a layer's bitmap and partitions."""
         if layer.uuid not in self._layers:
             logger.error(
-                f"Cannot update layer image/partitions. Layer {layer.name} does not belong to this state"
+                "Cannot update layer image/partitions. Layer %s does not belong to this state",
+                layer.name,
             )
             return
         self._undo_stack.push(UpdateLayerImageCommand(self, layer, new_image, new_partitions, None))
 
     @property
     def undo_stack(self) -> QUndoStack:
+        """``QUndoStack`` tracking all reversible edits for this project."""
         return self._undo_stack
 
     @property
     def selected_layer(self) -> Layer | None:
+        """Currently selected ``Layer``, or None if unselected or missing."""
         if self._properties.selected_layer_uuid is None:
             return None
-        if self._properties.selected_layer_uuid in self._layers:
-            return self._layers[self._properties.selected_layer_uuid]
-        logger.warning(f"selected_layer. Layer '{self._properties.selected_layer_uuid}' not found")
-        # Should it return a valid one? No, Let it fail, and fix the root cause
-        # return self._layers[0]
+        layer = self._layers.get(self._properties.selected_layer_uuid)
+        if layer is not None:
+            return layer
+        logger.warning("selected_layer: Layer '%s' not found", self._properties.selected_layer_uuid)
         return None
 
     @property
-    def selected_layer_uuid(self) -> str:
+    def selected_layer_uuid(self) -> str | None:
+        """UUID of the currently selected layer, or None if none is selected."""
         return self._properties.selected_layer_uuid
 
     @selected_layer_uuid.setter
-    def selected_layer_uuid(self, uuid: str | None):
-        if uuid is None:
+    def selected_layer_uuid(self, layer_uuid: str | None) -> None:
+        if layer_uuid is None:
             if self._properties.selected_layer_uuid is not None:
-                self._properties.selected_layer_uuid = uuid
+                self._properties.selected_layer_uuid = None
                 self.state_property_changed.emit(
                     StatePropertyFlags.SELECTED_LAYER_UUID, self.properties
                 )
             return
-        if uuid not in self._layers:
+        if layer_uuid not in self._layers:
             logger.error(
-                f"Failed to change selected_layer_uuid. Layer UUID '{uuid}' not found in state layers: {self._layers}"
+                "Failed to change selected_layer_uuid. Layer UUID '%s' not found in %s",
+                layer_uuid,
+                self._layers,
             )
             return
-        if self._properties.selected_layer_uuid != uuid:
-            self._properties.selected_layer_uuid = uuid
+        if self._properties.selected_layer_uuid != layer_uuid:
+            self._properties.selected_layer_uuid = layer_uuid
             self.state_property_changed.emit(
                 StatePropertyFlags.SELECTED_LAYER_UUID, self.properties
             )
 
-    def _set_layers(self, layers: list[Layer]) -> None:
-        self._layers = {}
-        for layer in layers:
-            self._layers[layer.uuid] = layer
+    def _set_layers(self, layers: Sequence[Layer]) -> None:
+        self._layers = {layer.uuid: layer for layer in layers}
         self.layers_reordered.emit()
 
-    def reorder_layers(self, layers: list[Layer]) -> None:
-        # Must be a re-order of the existing list
+    def reorder_layers(self, layers: Sequence[Layer]) -> None:
+        """Pushes an undoable command reordering the project's layer stack."""
         self._undo_stack.push(UpdateStateLayersCommand(self, layers, None))
 
     @property
     def layers(self) -> list[Layer]:
+        """Ordered list of ``Layer`` objects from bottom to top."""
         return list(self._layers.values())
-
-    # Removed setter to enforce usage of reorder_layers or add/delete
 
     @property
     def properties(self) -> StateProperties:
+        """Project-wide ``StateProperties`` container."""
         return self._properties
 
     @properties.setter
-    def properties(self, properties: StateProperties):
+    def properties(self, properties: StateProperties) -> None:
         self._properties = properties
 
     @property
     def zoom_factor(self) -> float:
+        """Canvas zoom multiplier (1.0 equals 100%)."""
         return self._properties.zoom_factor
 
     @zoom_factor.setter
-    def zoom_factor(self, zoom_factor: float):
+    def zoom_factor(self, zoom_factor: float) -> None:
         if self._properties.zoom_factor != zoom_factor:
             self._undo_stack.push(UpdateStateZoomFactorCommand(self, zoom_factor, None))
 
     @property
-    def project_filename(self) -> str:
+    def project_filename(self) -> str | None:
+        """Backing ``.pixemproj`` file path, or None if never saved or loaded."""
         return self._project_filename
 
     @property
     def hoop_size(self) -> tuple[float, float]:
+        """Hoop width and height in inches."""
         return self._properties.hoop_size
 
     @hoop_size.setter
@@ -517,6 +546,7 @@ class State(QObject):
 
     @property
     def hoop_visible(self) -> bool:
+        """Whether the hoop boundary overlay is visible."""
         return self._properties.hoop_visible
 
     @hoop_visible.setter
@@ -526,6 +556,7 @@ class State(QObject):
 
     @property
     def hoop_color(self) -> str:
+        """Hex color string for the hoop boundary overlay."""
         return self._properties.hoop_color
 
     @hoop_color.setter
@@ -535,6 +566,7 @@ class State(QObject):
 
     @property
     def canvas_background_color(self) -> str:
+        """Hex color string for the canvas background."""
         return self._properties.canvas_background_color
 
     @canvas_background_color.setter
@@ -544,6 +576,7 @@ class State(QObject):
 
     @property
     def partition_foreground_color(self) -> str:
+        """Hex color string for selected partition highlights."""
         return self._properties.partition_foreground_color
 
     @partition_foreground_color.setter
@@ -553,6 +586,7 @@ class State(QObject):
 
     @property
     def partition_background_color(self) -> str:
+        """Hex color string for unselected partition overlays."""
         return self._properties.partition_background_color
 
     @partition_background_color.setter
@@ -561,22 +595,23 @@ class State(QObject):
             self._undo_stack.push(UpdateStatePartitionBackgroundColorCommand(self, color, None))
 
     #
-    # Private methods, mostly to be called by Undo Commands
+    # Private methods called by Undo Commands
     #
-    def _set_layer_properties(self, layer: Layer, properties: LayerProperties):
+    def _set_layer_properties(self, layer: Layer, properties: LayerProperties) -> None:
         if layer.uuid not in self._layers:
             logger.error(
-                f"Cannot set layer properties. Layer {layer.name} does not belong to this state"
+                "Cannot set layer properties. Layer %s does not belong to this state", layer.name
             )
             return
         layer.properties = properties
         self.layer_property_changed.emit(layer)
 
     def _set_layer_embroidery_params(self, layer: Layer, params: EmbroideryParameters) -> None:
-        """Apply deep-copied embroidery parameters and emit ``layer_embroidery_params_changed``."""
+        """Applies deep-copied embroidery parameters and emits ``layer_embroidery_params_changed``."""
         if layer.uuid not in self._layers:
             logger.error(
-                f"Cannot set embroidery params. Layer {layer.name} does not belong to this state"
+                "Cannot set embroidery params. Layer %s does not belong to this state",
+                layer.name,
             )
             return
         target_layer = self._layers[layer.uuid]
@@ -584,25 +619,29 @@ class State(QObject):
         target_layer.embroidery_params = copy.deepcopy(params)
         self.layer_embroidery_params_changed.emit(target_layer)
 
-    def _update_partition_route(self, layer: Layer, partition: Partition, route: list[Shape]):
+    def _update_partition_route(
+        self, layer: Layer, partition: Partition, route: Sequence[Shape]
+    ) -> None:
         if layer.uuid not in self._layers:
             logger.error(
-                f"Cannot update partition route. Layer {layer.name} does not belong to this state"
+                "Cannot update partition route. Layer %s does not belong to this state",
+                layer.name,
             )
             return
         if partition not in layer.partitions.values():
-            logger.error(f"Partition {partition.name} does not belong to layer {layer.name}")
+            logger.error("Partition %s does not belong to layer %s", partition.name, layer.name)
             return
-        partition.route = route
+        partition.route = list(route)
         self.partition_route_updated.emit(layer, partition)
 
-    def _update_layer_partitions(self, layer: Layer, partitions: dict[str, Partition]):
+    def _update_layer_partitions(self, layer: Layer, partitions: Mapping[str, Partition]) -> None:
         if layer.uuid not in self._layers:
             logger.error(
-                f"Cannot update layer partitions. Layer {layer.name} does not belong to this state"
+                "Cannot update layer partitions. Layer %s does not belong to this state",
+                layer.name,
             )
             return
-        layer.partitions = partitions
+        layer.partitions = dict(partitions)
         self.layer_partitions_changed.emit(layer)
 
     def _add_layer(self, layer: Layer) -> None:
@@ -613,16 +652,16 @@ class State(QObject):
     def _delete_layer(self, layer: Layer) -> None:
         try:
             del self._layers[layer.uuid]
+        except KeyError:
+            logger.warning("Failed to remove layer, not found: %s", layer.name)
+            return
 
-            # if there are no elements left, idx = -1
-            if len(self._layers) > 0:
-                self.selected_layer_uuid = list(self._layers.keys())[-1]
-            else:
-                self.selected_layer_uuid = None
+        if self._layers:
+            self.selected_layer_uuid = list(self._layers.keys())[-1]
+        else:
+            self.selected_layer_uuid = None
 
-            self.layer_removed.emit(layer)
-        except ValueError:
-            logger.warning(f"Failed to remove layer, not  found {layer.name}")
+        self.layer_removed.emit(layer)
 
     def _set_hoop_size(self, hoop_size: tuple[float, float]) -> None:
         self._properties.hoop_size = hoop_size
@@ -672,58 +711,72 @@ class State(QObject):
     # Compatibility methods for PreferenceDialog
     #
     def get_hoop_size(self) -> tuple[float, float]:
+        """Returns the hoop size in inches (``PreferenceDialog`` compatibility)."""
         return self.hoop_size
 
     def set_hoop_size(self, size: tuple[float, float]) -> None:
+        """Sets the hoop size in inches (``PreferenceDialog`` compatibility)."""
         self.hoop_size = size
 
     def get_hoop_visible(self) -> bool:
+        """Returns hoop visibility (``PreferenceDialog`` compatibility)."""
         return self.hoop_visible
 
     def set_hoop_visible(self, visible: bool) -> None:
+        """Sets hoop visibility (``PreferenceDialog`` compatibility)."""
         self.hoop_visible = visible
 
     def get_hoop_color_name(self) -> str:
+        """Returns the hoop hex color (``PreferenceDialog`` compatibility)."""
         return self.hoop_color
 
     def set_hoop_color_name(self, color: str) -> None:
+        """Sets the hoop hex color (``PreferenceDialog`` compatibility)."""
         self.hoop_color = color
 
     def get_canvas_background_color_name(self) -> str:
+        """Returns canvas background hex color (``PreferenceDialog`` compatibility)."""
         return self.canvas_background_color
 
     def set_canvas_background_color_name(self, color: str) -> None:
+        """Sets canvas background hex color (``PreferenceDialog`` compatibility)."""
         self.canvas_background_color = color
 
     def get_partition_foreground_color_name(self) -> str:
+        """Returns selected partition hex color (``PreferenceDialog`` compatibility)."""
         return self.partition_foreground_color
 
     def set_partition_foreground_color_name(self, color: str) -> None:
+        """Sets selected partition hex color (``PreferenceDialog`` compatibility)."""
         self.partition_foreground_color = color
 
     def get_partition_background_color_name(self) -> str:
+        """Returns unselected partition hex color (``PreferenceDialog`` compatibility)."""
         return self.partition_background_color
 
     def set_partition_background_color_name(self, color: str) -> None:
+        """Sets unselected partition hex color (``PreferenceDialog`` compatibility)."""
         self.partition_background_color = color
 
-    def _update_text_layer(self, new_layer: Layer):
+    def _update_text_layer(self, new_layer: Layer) -> None:
         if new_layer.uuid not in self._layers:
             logger.error(
-                f"Cannot update text layer. Layer {new_layer.name} does not belong to this state"
+                "Cannot update text layer. Layer %s does not belong to this state",
+                new_layer.name,
             )
             return
         self._layers[new_layer.uuid] = new_layer
         self.layer_pixels_changed.emit(new_layer)
 
     def _update_layer_image_and_partitions(
-        self, layer: Layer, image: QImage, partitions: dict[str, Partition]
-    ):
+        self, layer: Layer, image: QImage, partitions: Mapping[str, Partition]
+    ) -> None:
         if layer.uuid not in self._layers:
             logger.error(
-                f"Cannot update layer image/partitions. Layer {layer.name} does not belong to this state"
+                "Cannot update layer image/partitions. Layer %s does not belong to this state",
+                layer.name,
             )
             return
         layer.image = image
-        layer.partitions = partitions
+        layer.partitions = dict(partitions)
         self.layer_pixels_changed.emit(layer)

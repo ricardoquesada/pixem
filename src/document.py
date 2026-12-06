@@ -1,9 +1,12 @@
 # Pixem
 # Copyright 2025 - Ricardo Quesada
 
+"""Document tab widget owning project state, canvas, stitch cache, and player."""
+
 import logging
 
 from PySide6.QtCore import Signal
+from PySide6.QtGui import QUndoStack
 from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
 
 from canvas import Canvas, ViewMode
@@ -16,15 +19,22 @@ logger = logging.getLogger(__name__)
 
 
 class Document(QWidget):
-    """Represents a single open document tab in the application.
+    """Single open document tab in the application.
 
-    Owns the document's State, per-tab StitchPlanCache, Canvas view,
-    QScrollArea wrapper, and StitchPlayerWidget simulation controls.
+    Owns the document's ``State``, per-tab ``StitchPlanCache``, ``Canvas`` view,
+    ``QScrollArea`` wrapper, and ``StitchPlayerWidget`` simulation controls.
     """
 
     stitch_player_visibility_changed = Signal(bool)
 
     def __init__(self, state: State | None = None, filename: str | None = None):
+        """Initializes the instance.
+
+        Args:
+            state: Optional existing ``State`` to display, or None to create a
+                blank document state.
+            filename: Optional backing project file path, or None if untitled.
+        """
         super().__init__()
 
         self._state = state if state else State()
@@ -38,26 +48,32 @@ class Document(QWidget):
 
     @property
     def state(self) -> State:
+        """Project ``State`` owned by this document."""
         return self._state
 
     @property
     def canvas(self) -> Canvas:
+        """Workspace ``Canvas`` widget rendering this document."""
         return self._canvas
 
     @property
     def stitch_cache(self) -> StitchPlanCache:
+        """Two-tier stitch plan and tile cache for this document."""
         return self._stitch_cache
 
     @property
     def stitch_player(self) -> StitchPlayerWidget:
+        """Embedded ``StitchPlayerWidget`` playback controller."""
         return self._stitch_player
 
     @property
     def stitch_player_visible(self) -> bool:
+        """Whether the stitch playback bar is currently visible."""
         return self._stitch_player_visible
 
     @property
     def view_mode(self) -> ViewMode:
+        """Active canvas visualization mode."""
         return self._canvas.view_mode
 
     @view_mode.setter
@@ -66,6 +82,7 @@ class Document(QWidget):
 
     @property
     def show_jump_stitches(self) -> bool:
+        """Whether jump stitches are shown in stitch view."""
         return self._canvas.show_jump_stitches
 
     @show_jump_stitches.setter
@@ -74,6 +91,7 @@ class Document(QWidget):
 
     @property
     def show_pixel_underlay_in_stitch_view(self) -> bool:
+        """Whether the translucent pixel underlay is drawn in stitch view."""
         return self._canvas.show_pixel_underlay_in_stitch_view
 
     @show_pixel_underlay_in_stitch_view.setter
@@ -82,13 +100,14 @@ class Document(QWidget):
 
     @property
     def filename(self) -> str | None:
+        """Backing project file path, or None if the document is untitled."""
         return self._filename
 
     @filename.setter
-    def filename(self, value: str | None):
+    def filename(self, value: str | None) -> None:
         self._filename = value
 
-    def _setup_ui(self):
+    def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -110,31 +129,32 @@ class Document(QWidget):
         self._canvas.view_mode_changed.connect(self._on_canvas_view_mode_changed)
 
     def _on_stitch_plan_updated(self, plan: StitchPlan | None) -> None:
-        """Push updated stitch plan to the player and keep canvas ``stitch_limit`` synced."""
+        """Pushes updated stitch plan to the player and keeps ``stitch_limit`` synced."""
         self._stitch_player.set_plan(plan)
         if self._stitch_player_visible:
             self._canvas.stitch_limit = self._stitch_player.current_stitch
 
     def _on_player_stitch_limit_changed(self, limit: object) -> None:
-        """Forward playback cursor limits to ``Canvas`` only while player is visible."""
+        """Forwards playback cursor limits to ``Canvas`` only while player is visible."""
         if not self._stitch_player_visible:
             self._canvas.stitch_limit = None
             return
         self._canvas.stitch_limit = None if limit is None else int(limit)
 
     def _on_canvas_view_mode_changed(self, view_mode: object) -> None:
-        """Pause stitch playback automatically when returning to Pixel View."""
+        """Pauses stitch playback automatically when returning to Pixel View."""
         if view_mode == ViewMode.PIXEL:
             self._stitch_player.pause()
 
     def set_stitch_player_visible(self, visible: bool) -> None:
-        """Show or hide the embedded ``StitchPlayerWidget`` and sync ``stitch_limit``.
+        """Shows or hides the ``StitchPlayerWidget`` and syncs ``stitch_limit``.
 
         Flushes any dirty stitch layers before showing the player so controls
         display accurate stitch totals immediately.
 
         Args:
-            visible: True to show the playback bar, False to hide it and show all stitches.
+            visible: True to show the playback bar, False to hide it and show
+                all stitches.
         """
         target = bool(visible)
         if target == self._stitch_player_visible:
@@ -153,12 +173,16 @@ class Document(QWidget):
 
         self.stitch_player_visibility_changed.emit(target)
 
-    def undo_stack(self):
-        """Returns the undo stack associated with this document's state."""
+    def undo_stack(self) -> QUndoStack:
+        """Returns the ``QUndoStack`` associated with this document's state."""
         return self._state.undo_stack
 
-    def set_active(self, active: bool):
-        """Called when the document becomes active or inactive across tabs."""
+    def set_active(self, active: bool) -> None:
+        """Handles tab activation and deactivation.
+
+        Args:
+            active: True when the tab becomes active, False when deactivated.
+        """
         if not active:
             self._stitch_player.pause()
             return
@@ -166,7 +190,7 @@ class Document(QWidget):
             self._stitch_cache.request_plan(self._state)
 
     def cleanup(self) -> None:
-        """Pause playback and cancel background digitization cleanly on document close."""
+        """Pauses playback and cancels background digitization on document close."""
         if self._cleaned_up:
             return
         self._cleaned_up = True

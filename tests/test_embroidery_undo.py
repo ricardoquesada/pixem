@@ -20,8 +20,12 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 
+import canvas as canvas_mod
+import main_window as main_window_mod
+import state as state_mod
 from embroidery import StitchPlanner
 from layer import EmbroideryParameters, Layer, LayerProperties, TextLayer
+from main_window import MainWindow
 from res import rc_resources  # noqa: F401
 from state import State
 
@@ -143,7 +147,9 @@ class TestEmbroideryUndo(unittest.TestCase):
 
     def setUp(self) -> None:
         self._fake_prefs = _FakePreferences()
-        self._pref_patch = patch("state.get_global_preferences", return_value=self._fake_prefs)
+        self._pref_patch = patch.object(
+            state_mod, "get_global_preferences", return_value=self._fake_prefs, autospec=True
+        )
         self._pref_patch.start()
         self.addCleanup(self._pref_patch.stop)
 
@@ -158,7 +164,7 @@ class TestEmbroideryUndo(unittest.TestCase):
         for filename in example_names:
             with self.subTest(filename=filename):
                 filepath = str(EXAMPLES_DIR / filename)
-                with open(filepath, "r", encoding="utf-8") as f:
+                with open(filepath, encoding="utf-8") as f:
                     raw_toml = toml.load(f)
                 state = State.load_from_filename(filepath)
                 self.assertIsNotNone(state)
@@ -393,11 +399,19 @@ class TestEmbroideryUndo(unittest.TestCase):
 
     def test_eu06_main_window_embroidery_ui_sync_and_undo(self) -> None:
         """EU-06: MainWindow dock controls push undoable updates and sync via signals cleanly."""
-        from main_window import MainWindow
-
         with (
-            patch("main_window.get_global_preferences", return_value=self._fake_prefs),
-            patch("canvas.get_global_preferences", return_value=self._fake_prefs),
+            patch.object(
+                main_window_mod,
+                "get_global_preferences",
+                return_value=self._fake_prefs,
+                autospec=True,
+            ),
+            patch.object(
+                canvas_mod,
+                "get_global_preferences",
+                return_value=self._fake_prefs,
+                autospec=True,
+            ),
         ):
             window = MainWindow()
             try:

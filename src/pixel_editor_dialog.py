@@ -1,8 +1,10 @@
 # Pixem
 # Copyright 2026 - Ricardo Quesada
+"""Pixel-level image editor dialog for modifying layer artwork."""
 
 import logging
 from enum import IntEnum, auto
+from typing import override
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal, Slot
 from PySide6.QtGui import (
@@ -15,6 +17,7 @@ from PySide6.QtGui import (
     QKeySequence,
     QMouseEvent,
     QPainter,
+    QPaintEvent,
     QPalette,
     QPen,
     QPixmap,
@@ -45,19 +48,46 @@ logger = logging.getLogger(__name__)
 ICON_SIZE = 22
 
 
+def _extract_unique_colors(image: QImage) -> list[QColor]:
+    """Returns sorted non-transparent unique colors found in an image."""
+    colors: set[int] = set()
+    for y in range(image.height()):
+        for x in range(image.width()):
+            color = image.pixelColor(x, y)
+            if color.alpha() > 0:
+                colors.add(color.rgba())
+    return [QColor.fromRgba(c) for c in sorted(colors)]
+
+
 class EditImageCommand(QUndoCommand):
     """Local undo command for drawing strokes on the image."""
 
-    def __init__(self, widget, old_image: QImage, new_image: QImage, description: str = "Draw"):
+    def __init__(
+        self,
+        widget: "PixelImageWidget",
+        old_image: QImage,
+        new_image: QImage,
+        description: str = "Draw",
+    ) -> None:
+        """Initializes the instance.
+
+        Args:
+            widget: Pixel image widget whose canvas is modified.
+            old_image: Snapshot of the image before the stroke.
+            new_image: Snapshot of the image after the stroke.
+            description: Undo stack entry text.
+        """
         super().__init__(description)
         self._widget = widget
         self._old_image = old_image.copy()
         self._new_image = new_image.copy()
 
-    def undo(self):
+    @override
+    def undo(self) -> None:
         self._widget.set_image(self._old_image)
 
-    def redo(self):
+    @override
+    def redo(self) -> None:
         self._widget.set_image(self._new_image)
 
 
@@ -67,11 +97,19 @@ class PixelImageWidget(QWidget):
     color_picked = Signal(QColor)
 
     class Tool(IntEnum):
+        """Interactive drawing and sampling tools for the pixel canvas."""
+
         PENCIL = auto()
         ERASER = auto()
         COLOR_PICKER = auto()
 
-    def __init__(self, image: QImage, parent=None):
+    def __init__(self, image: QImage, parent: QWidget | None = None) -> None:
+        """Initializes the instance.
+
+        Args:
+            image: Initial raster image to display and edit.
+            parent: Optional parent widget.
+        """
         super().__init__(parent)
         self._image = image.copy()
         self._zoom_factor = 16.0
@@ -79,56 +117,66 @@ class PixelImageWidget(QWidget):
         self._active_color = QColor(Qt.GlobalColor.black)
         self._show_grid = False
         self._is_drawing = False
-        self._image_before_stroke = None
-        self._pan_last_pos = None
-        self._hover_pos = None  # QPoint in image coordinates
+        self._image_before_stroke: QImage | None = None
+        self._pan_last_pos: QPointF | None = None
+        self._hover_pos: QPoint | None = None
 
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._update_widget_size()
 
     def get_image(self) -> QImage:
+        """Returns the current edited QImage."""
         return self._image
 
-    def set_image(self, image: QImage):
+    def set_image(self, image: QImage) -> None:
+        """Replaces the displayed image with a copy of `image`."""
         self._image = image.copy()
         self.update()
 
-    def set_tool(self, tool: Tool):
+    def set_tool(self, tool: Tool) -> None:
+        """Sets the active pixel editing tool."""
         self._tool = tool
         self.update()
 
-    def set_active_color(self, color: QColor):
+    def set_active_color(self, color: QColor) -> None:
+        """Sets the active drawing color for the pencil tool."""
         self._active_color = color
 
-    def set_show_grid(self, show: bool):
+    def set_show_grid(self, show: bool) -> None:
+        """Shows or hides the pixel grid overlay."""
         self._show_grid = show
         self.update()
 
-    def zoom_in(self):
+    def zoom_in(self) -> None:
+        """Increases zoom factor by 25%, clamped at 64x."""
         self._zoom_factor = min(64.0, self._zoom_factor * 1.25)
         self._update_widget_size()
 
-    def zoom_out(self):
+    def zoom_out(self) -> None:
+        """Decreases zoom factor by 20%, clamped at 1x."""
         self._zoom_factor = max(1.0, self._zoom_factor / 1.25)
         self._update_widget_size()
 
-    def zoom_reset(self):
+    def zoom_reset(self) -> None:
+        """Resets the zoom factor back to the default 16x magnification."""
         self._zoom_factor = 16.0
         self._update_widget_size()
 
-    def _update_widget_size(self):
+    def _update_widget_size(self) -> None:
         self.resize(self.sizeHint())
         self.updateGeometry()
         self.update()
 
+    @override
     def sizeHint(self) -> QSize:
         return QSize(
             int(self._image.width() * self._zoom_factor),
             int(self._image.height() * self._zoom_factor),
         )
 
-    def paintEvent(self, event):
+    @override
+    def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
 
         # 1. Draw Checkerboard Background
@@ -137,7 +185,6 @@ class PixelImageWidget(QWidget):
         # 2. Draw Image
         painter.save()
         painter.scale(self._zoom_factor, self._zoom_factor)
-        # Use FastTransformation to keep pixels sharp when scaling
         pixmap = QPixmap.fromImage(self._image)
         painter.drawPixmap(0, 0, pixmap)
         painter.restore()
@@ -152,7 +199,7 @@ class PixelImageWidget(QWidget):
 
         painter.end()
 
-    def _draw_checkerboard(self, painter: QPainter, rect: QRect, size: int = 8):
+    def _draw_checkerboard(self, painter: QPainter, rect: QRect, size: int = 8) -> None:
         painter.save()
         painter.setPen(Qt.PenStyle.NoPen)
         pm = QPixmap(size * 2, size * 2)
@@ -164,12 +211,11 @@ class PixelImageWidget(QWidget):
         p.fillRect(size, 0, size, size, c2)
         p.fillRect(0, size, size, size, c2)
         p.end()
-        brush = QBrush(pm)
-        painter.setBrush(brush)
+        painter.setBrush(QBrush(pm))
         painter.drawRect(rect)
         painter.restore()
 
-    def _draw_grid(self, painter: QPainter):
+    def _draw_grid(self, painter: QPainter) -> None:
         painter.save()
         pen = QPen(QColor(100, 100, 100, 80), 1)
         pen.setCosmetic(True)
@@ -188,7 +234,9 @@ class PixelImageWidget(QWidget):
             )
         painter.restore()
 
-    def _draw_hover_cursor(self, painter: QPainter):
+    def _draw_hover_cursor(self, painter: QPainter) -> None:
+        if self._hover_pos is None:
+            return
         painter.save()
         x = self._hover_pos.x() * self._zoom_factor
         y = self._hover_pos.y() * self._zoom_factor
@@ -206,7 +254,7 @@ class PixelImageWidget(QWidget):
         painter.drawRect(rect)
         painter.restore()
 
-    def _apply_tool(self, pos: QPoint):
+    def _apply_tool(self, pos: QPoint) -> None:
         x, y = pos.x(), pos.y()
         if x < 0 or x >= self._image.width() or y < 0 or y >= self._image.height():
             return
@@ -220,14 +268,15 @@ class PixelImageWidget(QWidget):
             self.color_picked.emit(color)
         self.update()
 
-    def mousePressEvent(self, event: QMouseEvent):
+    @override
+    def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.MiddleButton:
             self._pan_last_pos = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
 
-        # Right click acts as quick color picker!
+        # Right click acts as quick color picker
         if event.button() == Qt.MouseButton.RightButton:
             pos = event.position()
             x = int(pos.x() / self._zoom_factor)
@@ -247,15 +296,13 @@ class PixelImageWidget(QWidget):
             y = int(pos.y() / self._zoom_factor)
             self._apply_tool(QPoint(x, y))
 
-    def mouseMoveEvent(self, event: QMouseEvent):
-        # Handle Panning
+    @override
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if event.buttons() & Qt.MouseButton.MiddleButton and self._pan_last_pos is not None:
             scroll_area = self
-            from PySide6.QtWidgets import QScrollArea
-
             while scroll_area and not isinstance(scroll_area, QScrollArea):
                 scroll_area = scroll_area.parent()
-            if scroll_area:
+            if isinstance(scroll_area, QScrollArea):
                 delta = event.position() - self._pan_last_pos
                 h_bar = scroll_area.horizontalScrollBar()
                 v_bar = scroll_area.verticalScrollBar()
@@ -269,7 +316,6 @@ class PixelImageWidget(QWidget):
         x = int(pos.x() / self._zoom_factor)
         y = int(pos.y() / self._zoom_factor)
 
-        # Update hover position
         if 0 <= x < self._image.width() and 0 <= y < self._image.height():
             self._hover_pos = QPoint(x, y)
         else:
@@ -280,7 +326,8 @@ class PixelImageWidget(QWidget):
             self._apply_tool(QPoint(x, y))
             event.accept()
 
-    def mouseReleaseEvent(self, event: QMouseEvent):
+    @override
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.MiddleButton:
             self._pan_last_pos = None
             self.unsetCursor()
@@ -289,16 +336,16 @@ class PixelImageWidget(QWidget):
 
         if event.button() == Qt.MouseButton.LeftButton and self._is_drawing:
             self._is_drawing = False
-            # Check if image changed, if so, push command to parent dialog's undo stack
-            if self._image != self._image_before_stroke:
+            if self._image_before_stroke is not None and self._image != self._image_before_stroke:
                 dialog = self.window()
-                if hasattr(dialog, "undo_stack"):
+                if isinstance(dialog, PixelEditorDialog):
                     command = EditImageCommand(self, self._image_before_stroke, self._image)
                     dialog.undo_stack.push(command)
             self._image_before_stroke = None
             event.accept()
 
-    def wheelEvent(self, event: QWheelEvent):
+    @override
+    def wheelEvent(self, event: QWheelEvent) -> None:
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             angle = event.angleDelta().y()
             if angle > 0:
@@ -313,23 +360,36 @@ class PixelImageWidget(QWidget):
 class PixelEditorDialog(QDialog):
     """A dialog for editing the pixel art of a layer."""
 
-    def __init__(self, image: QImage, parent=None):
+    def __init__(self, image: QImage, parent: QWidget | None = None) -> None:
+        """Initializes the instance.
+
+        Args:
+            image: Source layer image to edit.
+            parent: Optional parent widget.
+        """
         super().__init__(parent)
         self.setWindowTitle(self.tr("Pixel Editor"))
 
         self._original_image = image
         self._undo_stack = QUndoStack(self)
-
-        # Create Image Widget
         self._image_widget = PixelImageWidget(image, self)
 
-        # Wrap ImageWidget in a QScrollArea to handle zooming
         self._scroll_area = QScrollArea()
         self._scroll_area.setWidget(self._image_widget)
         self._scroll_area.setWidgetResizable(False)
         self._scroll_area.setBackgroundRole(QPalette.ColorRole.Dark)
 
-        # Palette Panel
+        self._mode_actions: dict[PixelImageWidget.Tool, QAction] = {}
+        palette_group = self._build_palette_group()
+        toolbar = self._build_toolbar()
+        self._setup_layout(toolbar, palette_group)
+
+        self._image_widget.color_picked.connect(self._on_color_picked)
+        # Populate palette after toolbar actions exist so initial selection triggers pencil.
+        self._populate_palette()
+        self._resize_dialog()
+
+    def _build_palette_group(self) -> QGroupBox:
         palette_group = QGroupBox(self.tr("Color Palette"))
         palette_layout = QVBoxLayout()
         self._palette_list = QListWidget()
@@ -345,35 +405,23 @@ class PixelEditorDialog(QDialog):
         palette_layout.addWidget(self._palette_list)
         palette_layout.addWidget(self._add_color_button)
         palette_group.setLayout(palette_layout)
-        # Toolbar
-        toolbar = QToolBar()
-        self._mode_actions = {}
+        return palette_group
 
-        # Tools
-        tools = [
-            (
-                PixelImageWidget.Tool.PENCIL,
-                self.tr("Pencil"),
-                "draw-freehand-symbolic.svg",
-                "P",
-            ),
-            (
-                PixelImageWidget.Tool.ERASER,
-                self.tr("Eraser"),
-                "draw-eraser-symbolic.svg",
-                "E",
-            ),
+    def _build_toolbar(self) -> QToolBar:
+        toolbar = QToolBar()
+        tools = (
+            (PixelImageWidget.Tool.PENCIL, self.tr("Pencil"), "draw-freehand-symbolic.svg", "P"),
+            (PixelImageWidget.Tool.ERASER, self.tr("Eraser"), "draw-eraser-symbolic.svg", "E"),
             (
                 PixelImageWidget.Tool.COLOR_PICKER,
                 self.tr("Eyedropper"),
                 "color-picker-symbolic.svg",
                 "I",
             ),
-        ]
+        )
 
         for tool_type, name, icon_name, shortcut in tools:
-            path = f":/icons/svg/actions/{icon_name}"
-            icon = create_icon_from_svg(path, ICON_SIZE)
+            icon = create_icon_from_svg(f":/icons/svg/actions/{icon_name}", ICON_SIZE)
             action = QAction(icon, name, self)
             action.setShortcut(QKeySequence(shortcut))
             action.setToolTip(f"{name} ({shortcut})")
@@ -384,10 +432,8 @@ class PixelEditorDialog(QDialog):
             self._mode_actions[tool_type] = action
 
         self._mode_actions[PixelImageWidget.Tool.PENCIL].setChecked(True)
-
         toolbar.addSeparator()
 
-        # Zoom & Grid
         zoom_in_action = QAction(
             create_icon_from_svg(":/icons/svg/actions/zoom-in-symbolic.svg", ICON_SIZE),
             self.tr("Zoom In"),
@@ -414,10 +460,8 @@ class PixelEditorDialog(QDialog):
         show_grid_action.setCheckable(True)
         show_grid_action.toggled.connect(self._image_widget.set_show_grid)
         toolbar.addAction(show_grid_action)
-
         toolbar.addSeparator()
 
-        # Undo/Redo
         undo_action = self._undo_stack.createUndoAction(self, self.tr("Undo"))
         undo_action.setShortcut(QKeySequence.StandardKey.Undo)
         undo_action.setIcon(QIcon.fromTheme("edit-undo"))
@@ -427,13 +471,13 @@ class PixelEditorDialog(QDialog):
         redo_action.setShortcut(QKeySequence.StandardKey.Redo)
         redo_action.setIcon(QIcon.fromTheme("edit-redo"))
         toolbar.addAction(redo_action)
+        return toolbar
 
-        # Buttons
+    def _setup_layout(self, toolbar: QToolBar, palette_group: QGroupBox) -> None:
         button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         button_box.accepted.connect(self.accept)
         button_box.rejected.connect(self.reject)
 
-        # Layouts
         image_palette_layout = QHBoxLayout()
         image_palette_layout.addWidget(self._scroll_area, 1)
         image_palette_layout.addWidget(palette_group, 0)
@@ -445,50 +489,29 @@ class PixelEditorDialog(QDialog):
         main_layout.addWidget(button_box)
         self.setLayout(main_layout)
 
-        # Connect image widget signals
-        self._image_widget.color_picked.connect(self._on_color_picked)
-
-        # Populate palette from image (must be done after toolbar actions are initialized)
-        self._populate_palette()
-
-        self._resize_dialog()
-
     @property
     def undo_stack(self) -> QUndoStack:
+        """The local undo stack for pixel drawing operations."""
         return self._undo_stack
 
     def get_image(self) -> QImage:
+        """Returns the current edited QImage from the canvas widget."""
         return self._image_widget.get_image()
 
-    def _populate_palette(self):
+    def _populate_palette(self) -> None:
         self._palette_list.clear()
-        image = self._image_widget.get_image()
-        unique_colors = self._get_unique_colors(image)
-
-        for color in unique_colors:
+        for color in _extract_unique_colors(self._image_widget.get_image()):
             self._add_color_to_palette_widget(color)
 
         if self._palette_list.count() > 0:
             self._palette_list.setCurrentRow(0)
 
-    def _get_unique_colors(self, image: QImage) -> list[QColor]:
-        colors = set()
-        for y in range(image.height()):
-            for x in range(image.width()):
-                color = image.pixelColor(x, y)
-                if color.alpha() > 0:
-                    colors.add(color.rgba())
-        return [QColor.fromRgba(c) for c in sorted(colors)]
-
     def _add_color_to_palette_widget(self, color: QColor) -> QListWidgetItem:
-        # Check if already exists
         for i in range(self._palette_list.count()):
             item = self._palette_list.item(i)
-            item_color = item.data(Qt.UserRole)
-            if item_color == color:
+            if item.data(Qt.UserRole) == color:
                 return item
 
-        # Create a small color icon
         pixmap = QPixmap(16, 16)
         pixmap.fill(color)
         icon = QIcon(pixmap)
@@ -500,43 +523,43 @@ class PixelEditorDialog(QDialog):
         return item
 
     @Slot()
-    def _on_palette_selection_changed(self):
+    def _on_palette_selection_changed(self) -> None:
         item = self._palette_list.currentItem()
         if item:
             color = item.data(Qt.UserRole)
             self._image_widget.set_active_color(color)
-            # Switch back to Pencil tool when selecting a color
             self._mode_actions[PixelImageWidget.Tool.PENCIL].trigger()
 
     @Slot()
-    def _on_add_color_clicked(self):
+    def _on_add_color_clicked(self) -> None:
         color = QColorDialog.getColor(parent=self)
         if color.isValid():
             item = self._add_color_to_palette_widget(color)
             self._palette_list.setCurrentItem(item)
 
     @Slot(QColor)
-    def _on_color_picked(self, color: QColor):
+    def _on_color_picked(self, color: QColor) -> None:
         if color.alpha() == 0:
-            # Eyedropped a transparent pixel -> switch to Eraser tool!
+            # Eyedropping a transparent pixel activates the eraser.
             self._mode_actions[PixelImageWidget.Tool.ERASER].trigger()
         else:
-            # Eyedropped a color -> add/select it, and switch to Pencil tool
             item = self._add_color_to_palette_widget(color)
             self._palette_list.setCurrentItem(item)
             self._mode_actions[PixelImageWidget.Tool.PENCIL].trigger()
 
     @Slot()
-    def _on_tool_action_triggered(self):
-        sender: QAction = self.sender()
+    def _on_tool_action_triggered(self) -> None:
+        sender = self.sender()
+        if not isinstance(sender, QAction):
+            return
         for action in self._mode_actions.values():
             action.setChecked(False)
         sender.setChecked(True)
         tool: PixelImageWidget.Tool = sender.data()
         self._image_widget.set_tool(tool)
 
-    def accept(self):
-        # Check if image was modified
+    @override
+    def accept(self) -> None:
         if self._image_widget.get_image() != self._original_image:
             ret = QMessageBox.warning(
                 self,
@@ -554,7 +577,8 @@ class PixelEditorDialog(QDialog):
 
         super().accept()
 
-    def reject(self):
+    @override
+    def reject(self) -> None:
         if not self._undo_stack.isClean():
             ret = QMessageBox.question(
                 self,
@@ -568,17 +592,16 @@ class PixelEditorDialog(QDialog):
 
         super().reject()
 
-    def _resize_dialog(self):
+    def _resize_dialog(self) -> None:
         screen_geometry = QGuiApplication.primaryScreen().availableGeometry()
         max_width = int(screen_geometry.width() * 0.9)
         max_height = int(screen_geometry.height() * 0.9)
 
-        width = self._image_widget.sizeHint().width() + 180  # Image + Palette + margins
-        height = self._image_widget.sizeHint().height() + 120  # Image + Toolbar + Buttons + margins
+        width = self._image_widget.sizeHint().width() + 180
+        height = self._image_widget.sizeHint().height() + 120
 
         width = min(width, max_width)
         height = min(height, max_height)
 
-        # Set a sensible minimum size
         self.setMinimumSize(400, 300)
         self.resize(width, height)

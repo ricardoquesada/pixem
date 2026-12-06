@@ -1,16 +1,21 @@
 # Pixem
 # Copyright 2025 - Ricardo Quesada
 
+"""Geometric shape primitives representing pixel stitches and connecting paths."""
+
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import override
 
 
 @dataclass(frozen=True)
 class Point:
-    """Represents a point in 2D space.
+    """Immutable 2D integer point in pixel-grid space.
 
-    Using a frozen dataclass makes instances immutable, hashable, and
-    provides an __eq__ method automatically.
+    Attributes:
+        x: Horizontal grid coordinate.
+        y: Vertical grid coordinate.
     """
 
     x: int
@@ -18,64 +23,70 @@ class Point:
 
 
 class Shape(ABC):
-    """An abstract base class for all shape types.
+    """Abstract base class for all shape types.
 
-    It defines the common interface that all concrete shapes must implement.
-    By setting __hash__ = None, we make all subclasses unhashable by default.
-    This is the correct behavior for mutable objects. Subclasses that are
-    immutable can override this and implement their own __hash__.
+    Setting ``__hash__ = None`` makes mutable subclasses unhashable by default.
+    Immutable subclasses can override this by implementing their own hash.
     """
 
     __hash__ = None
 
     @abstractmethod
-    def __eq__(self, other):
-        """All subclasses must implement equality comparison."""
+    def __eq__(self, other: object) -> bool:
+        """Compares this shape with another object for equality."""
         raise NotImplementedError
 
 
 @dataclass(frozen=True)
 class Rect(Shape):
-    """Represents an immutable point defined by its position in the grid.
-    This point represents a Rect when exported to Ink/Stitch. That's why it is
-    called a Rect.
+    """Immutable pixel cell defined by its integer grid coordinates.
 
-    As a frozen dataclass, it automatically gets __init__, __repr__, __eq__,
-    and __hash__ methods. It's hashable because it's immutable.
+    This point represents a ``<rect>`` element when exported to Ink/Stitch.
+
+    Attributes:
+        x: Horizontal pixel-grid coordinate.
+        y: Vertical pixel-grid coordinate.
     """
 
     x: int
     y: int
-    # The dataclass automatically provides __eq__ and __hash__
-    # which satisfy the abstract methods from Shape.
 
 
 class Path(Shape):
-    """Represents a mutable path composed of a sequence of points."""
+    """Mutable running-stitch path composed of a sequence of grid points."""
 
-    def __init__(self, path: list[Point]):
-        """Initializes the Path with a list of points.
+    def __init__(self, path: Sequence[Point]):
+        """Initializes the instance with a defensive copy of ``path``.
 
-        A defensive copy of the path is made to prevent external
-        modifications to the list from affecting the Path's state.
+        Args:
+            path: Ordered points defining the path vertices.
         """
         super().__init__()
-        self._path = list(path)  # Defensive copy
+        self._path: list[Point] = list(path)
 
-    def __eq__(self, other):
-        """Overrides the default '==' behavior."""
+    @override
+    def __eq__(self, other: object) -> bool:
         if not isinstance(other, Path):
             return NotImplemented
         return self._path == other.path
 
-    def append_point(self, point: Point):
-        """Appends a point to the end of the path."""
+    def append_point(self, point: Point) -> None:
+        """Appends a point to the end of the path.
+
+        Args:
+            point: Grid vertex to append.
+        """
         self._path.append(point)
 
-    def delete_point(self, point: Point):
-        """Deletes the first occurrence of a point from the path."""
+    def delete_point(self, point: Point) -> None:
+        """Deletes the first occurrence of ``point`` from the path.
+
+        Args:
+            point: Grid vertex to remove.
+        """
         self._path.remove(point)
 
     @property
-    def path(self) -> list[Point]:
+    def path(self) -> Sequence[Point]:
+        """Ordered sequence of grid vertices along this path."""
         return self._path

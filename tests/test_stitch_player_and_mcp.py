@@ -19,10 +19,14 @@ from unittest.mock import patch
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
+import pystitch
 from PySide6.QtCore import QCoreApplication, QObject, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QKeyEvent
-from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QFileDialog, QMessageBox
 
+import canvas as canvas_mod
+import main_window as main_window_mod
+import state as state_mod
 from canvas import ViewMode
 from document import Document
 from embroidery.model import (
@@ -35,7 +39,7 @@ from embroidery.model import (
 )
 from embroidery.threads import hex_to_rgb
 from embroidery_export_dialog import PES_MAX_COLOR_STOPS, EmbroideryExportOptionsDialog
-from layer import Layer, LayerProperties
+from layer import ImageLayer, Layer, LayerProperties, TextLayer
 from main_window import MainWindow
 from mcp_server import McpBridge, McpServerThread
 from res import rc_resources  # noqa: F401
@@ -167,9 +171,7 @@ def _make_synthetic_plan(
     blocks: list[ColorBlock] = []
     x_cursor = 0.0
     for color_hex, name, count in block_specs:
-        stitches = []
-        for idx in range(count):
-            stitches.append(Stitch(x_cursor + idx * 0.5, 0.0, StitchCommand.STITCH))
+        stitches = [Stitch(x_cursor + idx * 0.5, 0.0, StitchCommand.STITCH) for idx in range(count)]
         x_cursor += count * 0.5
         blocks.append(
             ColorBlock(
@@ -179,6 +181,15 @@ def _make_synthetic_plan(
             )
         )
     return StitchPlan(hoop_size_mm=hoop_size_mm, blocks=blocks)
+
+
+def _cleanup_window(win: MainWindow) -> None:
+    """Marks all open document tabs clean and closes a MainWindow headlessly."""
+    for idx in range(win._tab_widget.count()):
+        w = win._tab_widget.widget(idx)
+        if isinstance(w, Document):
+            w.state.undo_stack.setClean()
+    win.close()
 
 
 class TestStitchPlayerAndMcp(unittest.TestCase):
@@ -191,9 +202,15 @@ class TestStitchPlayerAndMcp(unittest.TestCase):
     def setUp(self) -> None:
         self._prefs = _HermeticPrefs()
         self._patches = [
-            patch("main_window.get_global_preferences", return_value=self._prefs),
-            patch("state.get_global_preferences", return_value=self._prefs),
-            patch("canvas.get_global_preferences", return_value=self._prefs),
+            patch.object(
+                main_window_mod, "get_global_preferences", return_value=self._prefs, autospec=True
+            ),
+            patch.object(
+                state_mod, "get_global_preferences", return_value=self._prefs, autospec=True
+            ),
+            patch.object(
+                canvas_mod, "get_global_preferences", return_value=self._prefs, autospec=True
+            ),
         ]
         for p in self._patches:
             p.start()
@@ -201,16 +218,8 @@ class TestStitchPlayerAndMcp(unittest.TestCase):
 
     def _new_window(self) -> MainWindow:
         win = MainWindow()
-        self.addCleanup(lambda: self._cleanup_window(win))
+        self.addCleanup(lambda: _cleanup_window(win))
         return win
-
-    @staticmethod
-    def _cleanup_window(win: MainWindow) -> None:
-        for idx in range(win._tab_widget.count()):
-            w = win._tab_widget.widget(idx)
-            if isinstance(w, Document):
-                w.state.undo_stack.setClean()
-        win.close()
 
     def _run_mcp_tool(
         self,
@@ -229,7 +238,7 @@ class TestStitchPlayerAndMcp(unittest.TestCase):
                     server_thread.mcp.call_tool(tool_name, arguments=args)
                 )
                 result_future.set_result(res)
-            except Exception as exc:  # noqa: BLE001  # pragma: no cover
+            except Exception as exc:  # noqa: BLE001 - surface loop exceptions on test Future
                 result_future.set_exception(exc)
             finally:
                 loop.close()
@@ -605,8 +614,6 @@ class TestStitchPlayerAndMcp(unittest.TestCase):
             self.assertTrue(os.path.exists(pes_out))
             self.assertTrue(os.path.exists(dst_out))
 
-            import pystitch
-
             readback = pystitch.read(pes_out)
             self.assertGreater(len(readback.stitches), 0)
 
@@ -802,10 +809,6 @@ class TestStitchPlayerAndMcp(unittest.TestCase):
 
     def test_mcp_schemas_bounds_dialog_empty_and_hardening(self) -> None:
         """Verify MCP numeric schemas, aligned bounds, validation, and empty export dialog."""
-        from PySide6.QtWidgets import QDialogButtonBox
-
-        from layer import ImageLayer, TextLayer
-
         # 1. Tool schemas omit "boolean" while runtime rejects True/False and out-of-range inputs.
         bridge = McpBridge()
         server = McpServerThread(bridge, port=8799)

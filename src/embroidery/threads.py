@@ -8,6 +8,7 @@ thread chart. Uses CIEDE2000 perceptual color distance with bounded caching.
 """
 
 import re
+from collections.abc import Sequence
 from functools import lru_cache
 
 from coloraide import Color
@@ -166,23 +167,23 @@ class ThreadMatcher:
         'Brother'
     """
 
-    def __init__(self, chart: tuple[ThreadSpec, ...] = BROTHER_PEC_THREADS) -> None:
-        """Initialize the matcher with a non-empty thread chart.
+    def __init__(self, chart: Sequence[ThreadSpec] = BROTHER_PEC_THREADS) -> None:
+        """Initializes the matcher with a non-empty thread chart.
 
         Args:
-            chart: Ordered tuple of candidate ``ThreadSpec`` entries.
+            chart: Ordered sequence of candidate ``ThreadSpec`` entries.
 
         Raises:
             ValueError: If ``chart`` is empty.
         """
         if not chart:
             raise ValueError("chart must contain at least one ThreadSpec")
-        self._chart = chart
         self._is_default_pec = chart is BROTHER_PEC_THREADS
+        self._chart = BROTHER_PEC_THREADS if self._is_default_pec else tuple(chart)
         self._chart_colors = (
             _PEC_CHART_COLORS
             if self._is_default_pec
-            else tuple((spec, Color(spec.hex_color)) for spec in chart)
+            else tuple((spec, Color(spec.hex_color)) for spec in self._chart)
         )
         self._custom_cache: dict[str, ThreadSpec] = {}
 

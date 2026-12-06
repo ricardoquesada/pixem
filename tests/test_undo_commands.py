@@ -1,7 +1,7 @@
 import os
 import sys
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import create_autospec
 
 # Ensure src is in path
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
@@ -10,7 +10,7 @@ from PySide6.QtGui import QColor, QImage
 
 from layer import Layer, LayerProperties
 from partition import Partition
-from partition_dialog import UpdateShapesCommand
+from partition_dialog import ImageWidget, PartitionDialog, UpdateShapesCommand
 from shape import Rect
 from state import State
 from undo_commands import (
@@ -104,7 +104,8 @@ class TestUndoCommands(unittest.TestCase):
 
 class TestPartitionDialogUndo(unittest.TestCase):
     def test_update_shapes_command(self):
-        dialog = MagicMock()
+        dialog = create_autospec(PartitionDialog, instance=True)
+        dialog._image_widget = create_autospec(ImageWidget, instance=True)
 
         old_selected = [Rect(1, 1)]
         old_original = [Rect(1, 1), Rect(2, 2)]

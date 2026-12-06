@@ -1,21 +1,19 @@
 # Pixem
 # Copyright 2024 Ricardo Quesada
-
 """The main canvas widget for the application."""
 
+import contextlib
 import copy
 import logging
 import math
+from dataclasses import dataclass
 from enum import IntEnum, auto
+from typing import override
 
-try:
-    from typing import override
-except ImportError:
-    from typing_extensions import override
-
-from PySide6.QtCore import QLineF, QPointF, QRectF, QSize, QSizeF, Qt, Signal, Slot
+from PySide6.QtCore import QEvent, QLineF, QPointF, QRectF, QSize, QSizeF, Qt, Signal, Slot
 from PySide6.QtGui import (
     QColor,
+    QFocusEvent,
     QImage,
     QKeyEvent,
     QMouseEvent,
@@ -32,7 +30,7 @@ from PySide6.QtWidgets import QScrollArea, QWidget
 import image_utils
 from embroidery import ColorBlock, StitchCommand, StitchPlan
 from layer import Layer
-from preferences import get_global_preferences
+from preferences import Preferences, get_global_preferences
 from shape import Path, Rect
 from state import State
 from state_properties import StatePropertyFlags
@@ -70,7 +68,7 @@ def _make_tile_image_and_painter(
     scale: float,
     bounds_mm: QRectF,
 ) -> tuple[QImage, QPainter] | None:
-    """Allocate a transparent premultiplied tile and world-mapped QPainter, or None."""
+    """Allocates a transparent premultiplied tile and world-mapped QPainter, or None if invalid."""
     if img_w <= 0 or img_h <= 0 or max(img_w, img_h) > MAX_TIER2_TILE_DIM:
         return None
     img = QImage(img_w, img_h, QImage.Format.Format_ARGB32_Premultiplied)
@@ -279,7 +277,7 @@ def _compute_layer_world_bounds(
     blocks: list[ColorBlock],
     include_underlay: bool,
 ) -> tuple[float, float, float, float] | None:
-    """Compute world-mm bounding box across a layer's stitches and optional underlay."""
+    """Computes world-mm bounding box `(min_x, min_y, max_x, max_y)`, or None when empty."""
     xs: list[float] = []
     ys: list[float] = []
     for block in blocks:
@@ -306,7 +304,7 @@ def _compute_layer_world_bounds(
 def _block_endpoints(
     block: ColorBlock,
 ) -> tuple[tuple[float, float] | None, tuple[float, float] | None]:
-    """Return (first_stitch_pt, last_needle_stitch_pt) for a ColorBlock."""
+    """Returns `(first_stitch_pt, last_needle_stitch_pt)`, with `None` if absent."""
     first_pt: tuple[float, float] | None = None
     last_pt: tuple[float, float] | None = None
     for run in block.runs:
@@ -318,53 +316,42 @@ def _block_endpoints(
     return first_pt, last_pt
 
 
-def _draw_realistic_segments(
+def _draw_realistic_single_pass(
     painter: QPainter,
     segments: list[tuple[tuple[float, float], tuple[float, float]]],
     color: QColor,
     scale: float,
 ) -> None:
-    """Draw thread segments using the 3-pass Realistic Thread Shader.
-
-    Falls back to a single 1-pass stroke when the rendered thread width is
-    below ``THREE_PASS_MIN_WIDTH_PX`` (2.2 px) to preserve anti-aliased clarity
-    at low zoom levels.
-
-    Args:
-        painter: Active world-coordinate painter.
-        segments: List of ``((x1_mm, y1_mm), (x2_mm, y2_mm))`` stitch strokes.
-        color: Base thread color.
-        scale: Effective device pixels per millimeter.
-    """
-    if not segments:
+    """Renders segments as single anti-aliased strokes at low zoom levels."""
+    single_lines = [
+        QLineF(x1, y1, x2, y2)
+        for (x1, y1), (x2, y2) in segments
+        if math.hypot(x2 - x1, y2 - y1) * scale >= 0.05
+    ]
+    if not single_lines:
         return
-
-    w_mm = THREAD_WIDTH_MM
-    w_px = w_mm * scale
-    if w_px < THREE_PASS_MIN_WIDTH_PX:
-        single_lines: list[QLineF] = []
-        for (x1, y1), (x2, y2) in segments:
-            if math.hypot(x2 - x1, y2 - y1) * scale < 0.05:
-                continue
-            single_lines.append(QLineF(x1, y1, x2, y2))
-        if not single_lines:
-            return
-        pen_w_mm = max(1.0 / scale, w_mm)
-        painter.setPen(
-            QPen(
-                color,
-                pen_w_mm,
-                Qt.PenStyle.SolidLine,
-                Qt.PenCapStyle.RoundCap,
-                Qt.PenJoinStyle.RoundJoin,
-            )
+    pen_w_mm = max(1.0 / scale, THREAD_WIDTH_MM)
+    painter.setPen(
+        QPen(
+            color,
+            pen_w_mm,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
         )
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawLines(single_lines)
-        return
+    )
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawLines(single_lines)
 
+
+def _build_realistic_thread_lines(
+    segments: list[tuple[tuple[float, float], tuple[float, float]]],
+    scale: float,
+) -> tuple[list[QLineF], list[QLineF]]:
+    """Builds inset thread-body segments and offset specular highlight segments."""
     body_lines: list[QLineF] = []
     highlight_lines: list[QLineF] = []
+    w_mm = THREAD_WIDTH_MM
     offset_mm = 0.14 * w_mm
 
     for (x1, y1), (x2, y2) in segments:
@@ -374,7 +361,7 @@ def _draw_realistic_segments(
         ux = (x2 - x1) / seg_len
         uy = (y2 - y1) / seg_len
         # Perpendicular unit normal biased toward top-left (nx + ny <= 0).
-        # Break exact 45-degree ties (nx + ny == 0) consistently toward upper (-y).
+        # Break exact 45-degree ties consistently toward upper (-y).
         nx = -uy
         ny = ux
         if nx + ny > 1e-12 or (abs(nx + ny) <= 1e-12 and ny > 0.0):
@@ -398,6 +385,36 @@ def _draw_realistic_segments(
         hy1 = ay + (by - ay) * 0.85 + oy
         highlight_lines.append(QLineF(hx0, hy0, hx1, hy1))
 
+    return body_lines, highlight_lines
+
+
+def _draw_realistic_segments(
+    painter: QPainter,
+    segments: list[tuple[tuple[float, float], tuple[float, float]]],
+    color: QColor,
+    scale: float,
+) -> None:
+    """Draws thread segments using the 3-pass Realistic Thread Shader.
+
+    Falls back to a single 1-pass stroke when the rendered thread width is
+    below `THREE_PASS_MIN_WIDTH_PX` (2.2 px) to preserve anti-aliased clarity
+    at low zoom levels.
+
+    Args:
+        painter: Active world-coordinate painter.
+        segments: List of `((x1_mm, y1_mm), (x2_mm, y2_mm))` stitch strokes.
+        color: Base thread color.
+        scale: Effective device pixels per millimeter.
+    """
+    if not segments:
+        return
+
+    w_mm = THREAD_WIDTH_MM
+    if w_mm * scale < THREE_PASS_MIN_WIDTH_PX:
+        _draw_realistic_single_pass(painter, segments, color, scale)
+        return
+
+    body_lines, highlight_lines = _build_realistic_thread_lines(segments, scale)
     if not body_lines:
         return
 
@@ -405,38 +422,22 @@ def _draw_realistic_segments(
     highlight_color = _mix_color(color, QColor("#ffffff"), 0.45)
 
     painter.setBrush(Qt.BrushStyle.NoBrush)
-    painter.setPen(
-        QPen(
-            shadow_color,
-            w_mm,
-            Qt.PenStyle.SolidLine,
-            Qt.PenCapStyle.RoundCap,
-            Qt.PenJoinStyle.RoundJoin,
-        )
+    passes = (
+        (shadow_color, w_mm, body_lines),
+        (color, 0.72 * w_mm, body_lines),
+        (highlight_color, max(0.8 / scale, 0.22 * w_mm), highlight_lines),
     )
-    painter.drawLines(body_lines)
-
-    painter.setPen(
-        QPen(
-            color,
-            0.72 * w_mm,
-            Qt.PenStyle.SolidLine,
-            Qt.PenCapStyle.RoundCap,
-            Qt.PenJoinStyle.RoundJoin,
+    for stroke_color, pen_width, lines in passes:
+        painter.setPen(
+            QPen(
+                stroke_color,
+                pen_width,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+                Qt.PenJoinStyle.RoundJoin,
+            )
         )
-    )
-    painter.drawLines(body_lines)
-
-    painter.setPen(
-        QPen(
-            highlight_color,
-            max(0.8 / scale, 0.22 * w_mm),
-            Qt.PenStyle.SolidLine,
-            Qt.PenCapStyle.RoundCap,
-            Qt.PenJoinStyle.RoundJoin,
-        )
-    )
-    painter.drawLines(highlight_lines)
+        painter.drawLines(lines)
 
 
 def _draw_technical_segments(
@@ -542,11 +543,47 @@ class _PrimitiveBucket:
     __slots__ = ("dot_points", "intra_jumps", "segments", "start_points", "trim_points")
 
     def __init__(self) -> None:
+        """Initializes an empty vector primitive collector."""
         self.segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
         self.dot_points: list[tuple[float, float]] = []
         self.start_points: list[tuple[float, float]] = []
         self.trim_points: list[tuple[float, float]] = []
         self.intra_jumps: list[tuple[tuple[float, float], tuple[float, float]]] = []
+
+
+@dataclass
+class _SnapTracker:
+    """Tracks the closest horizontal and vertical snap deltas within a threshold.
+
+    Attributes:
+        threshold_mm: Maximum snap distance in world millimeters.
+        best_dx: Smallest X snap delta seen so far, or `None`.
+        best_dy: Smallest Y snap delta seen so far, or `None`.
+        guide_x: Target X guide line coordinate matching `best_dx`, or `None`.
+        guide_y: Target Y guide line coordinate matching `best_dy`, or `None`.
+    """
+
+    threshold_mm: float
+    best_dx: float | None = None
+    best_dy: float | None = None
+    guide_x: float | None = None
+    guide_y: float | None = None
+
+    def update_x(self, delta: float, target_val: float) -> None:
+        """Records `delta` and guide `target_val` if closer than any prior X snap."""
+        if abs(delta) <= self.threshold_mm and (
+            self.best_dx is None or abs(delta) < abs(self.best_dx)
+        ):
+            self.best_dx = delta
+            self.guide_x = target_val
+
+    def update_y(self, delta: float, target_val: float) -> None:
+        """Records `delta` and guide `target_val` if closer than any prior Y snap."""
+        if abs(delta) <= self.threshold_mm and (
+            self.best_dy is None or abs(delta) < abs(self.best_dy)
+        ):
+            self.best_dy = delta
+            self.guide_y = target_val
 
 
 def _extract_block_buckets(
@@ -686,6 +723,8 @@ class Canvas(QWidget):
         DRAWING = auto()
 
     class HandleType(IntEnum):
+        """Interactive selection handle identifiers around a layer."""
+
         NONE = 0
         TOP_LEFT = 1
         TOP_RIGHT = 2
@@ -694,20 +733,25 @@ class Canvas(QWidget):
         ROTATION = 5
 
     class ModeStatus(IntEnum):
-        """The status of the current mode."""
+        """Current interactive manipulation state of the canvas."""
 
         IDLE = auto()
         MOVING = auto()
         SCALING = auto()
         ROTATING = auto()
 
-    def __init__(self, state: State | None, stitch_cache: StitchPlanCache | None = None):
-        """
-        Initializes the Canvas.
+    def __init__(
+        self,
+        state: State | None,
+        stitch_cache: StitchPlanCache | None = None,
+    ) -> None:
+        """Initializes the instance.
 
         Args:
-            state: The application state.
-            stitch_cache: Optional shared StitchPlanCache instance.
+            state: Application state holding layers and project properties, or `None` when
+                no document is loaded.
+            stitch_cache: Optional shared `StitchPlanCache` instance; a canvas-owned cache
+                is created if `None`.
         """
         super().__init__()
         self._state = state
@@ -726,6 +770,37 @@ class Canvas(QWidget):
         self.setMouseTracking(True)
 
         preferences = get_global_preferences()
+        self._init_cached_appearance(preferences)
+        self.recalculate_fixed_size()
+
+        self._mouse_start_coords = QPointF(0.0, 0.0)
+        self._mouse_delta = QPointF(0.0, 0.0)
+        self._scale_preview = QSizeF(1.0, 1.0)
+        self._position_preview_delta = QPointF(0.0, 0.0)
+        self._rotation_preview = 0.0
+        self._active_handle = Canvas.HandleType.NONE
+        self._pan_last_pos: QPointF | None = None
+        self._space_held = False
+        self._start_rotation = 0.0
+        self._start_pixel_size = QSizeF(1.0, 1.0)
+        self._start_position = QPointF(0.0, 0.0)
+        self._scale_anchor_type = Canvas.HandleType.NONE
+        self._global_anchor = QPointF(0.0, 0.0)
+
+        self._cached_grid_visible = preferences.get_grid_visible()
+        self._cached_grid_size = preferences.get_grid_size_mm()
+        self._snap_guide_x: float | None = None
+        self._snap_guide_y: float | None = None
+
+        self._mode = Canvas.Mode.MOVE
+        self._mode_status = Canvas.ModeStatus.IDLE
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+        self._connect_state_signals(self._state)
+        self._connect_preference_signals(preferences)
+
+    def _init_cached_appearance(self, preferences: Preferences) -> None:
+        self._cached_handle_color = QColor(preferences.get_canvas_handle_color_name())
         if self._state is None:
             self._cached_hoop_size = preferences.get_hoop_size()
             self._cached_hoop_color = QColor(preferences.get_hoop_color_name())
@@ -736,38 +811,14 @@ class Canvas(QWidget):
             self._cached_canvas_background_color = QColor(
                 preferences.get_canvas_background_color_name()
             )
-        else:
-            self._cached_hoop_size = self._state.hoop_size
-            self._cached_hoop_color = QColor(self._state.hoop_color)
-            self._cached_hoop_visible = self._state.hoop_visible
-            self._cached_partition_background_color = QColor(self._state.partition_background_color)
-            self._cached_canvas_background_color = QColor(self._state.canvas_background_color)
+            return
+        self._cached_hoop_size = self._state.hoop_size
+        self._cached_hoop_color = QColor(self._state.hoop_color)
+        self._cached_hoop_visible = self._state.hoop_visible
+        self._cached_partition_background_color = QColor(self._state.partition_background_color)
+        self._cached_canvas_background_color = QColor(self._state.canvas_background_color)
 
-        self.recalculate_fixed_size()
-
-        self._mouse_start_coords = QPointF(0.0, 0.0)
-        self._mouse_delta = QPointF(0.0, 0.0)
-        self._scale_preview = QSizeF(1.0, 1.0)
-        self._position_preview_delta = QPointF(0.0, 0.0)
-        self._rotation_preview = 0.0
-        self._active_handle = Canvas.HandleType.NONE
-        self._cached_handle_color = QColor(preferences.get_canvas_handle_color_name())
-        self._pan_last_pos = None
-        self._space_held = False
-
-        self._cached_grid_visible = preferences.get_grid_visible()
-        self._cached_grid_size = preferences.get_grid_size_mm()
-        self._snap_guide_x = None
-        self._snap_guide_y = None
-
-        self._mode = Canvas.Mode.MOVE
-        self._mode_status = Canvas.ModeStatus.IDLE
-
-        self._pan_last_pos = None
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-
-        self._connect_state_signals(self._state)
-
+    def _connect_preference_signals(self, preferences: Preferences) -> None:
         preferences.partition_background_color_changed.connect(
             self._on_partition_background_color_changed
         )
@@ -781,43 +832,42 @@ class Canvas(QWidget):
         preferences.grid_visible_changed.connect(self._on_grid_visible_changed)
         preferences.grid_size_changed.connect(self._on_grid_size_changed)
 
-    def zoom_in(self):
-        """Increases the zoom factor."""
+    def _find_parent_scroll_area(self) -> QScrollArea | None:
+        widget: object = self
+        while widget is not None and not isinstance(widget, QScrollArea):
+            widget = widget.parent() if isinstance(widget, QWidget) else None
+        return widget
+
+    def zoom_in(self) -> None:
+        """Increases the canvas zoom factor by 25%, clamped at 2.5x."""
         if self._state:
-            # You might want to define max zoom in your state or preferences
             self._state.zoom_factor = min(2.5, self._state.zoom_factor * 1.25)
             self.recalculate_fixed_size()
 
-    def zoom_out(self):
-        """Decreases the zoom factor."""
+    def zoom_out(self) -> None:
+        """Decreases the canvas zoom factor by 20%, clamped at 0.25x."""
         if self._state:
-            # You might want to define min zoom in your state or preferences
             self._state.zoom_factor = max(0.25, self._state.zoom_factor / 1.25)
             self.recalculate_fixed_size()
 
-    def zoom_reset(self):
-        """Resets the zoom factor to 1."""
+    def zoom_reset(self) -> None:
+        """Resets the canvas zoom factor to 1.0."""
         if self._state:
             self._state.zoom_factor = 1
             self.recalculate_fixed_size()
 
-    def zoom_fit(self):
-        """Fits the canvas zoom to the parent viewport size."""
+    def zoom_fit(self) -> None:
+        """Fits the canvas zoom to the parent scroll area viewport size."""
         if not self._state:
             return
 
-        # Find the parent QScrollArea viewport
-        scroll_area = self
-        while scroll_area and not isinstance(scroll_area, QScrollArea):
-            scroll_area = scroll_area.parent()
-
+        scroll_area = self._find_parent_scroll_area()
         if not scroll_area:
             return
 
         viewport_w = scroll_area.viewport().width()
         viewport_h = scroll_area.viewport().height()
 
-        # Unzoomed dimensions
         max_w = self._cached_hoop_size[0] * INCHES_TO_MM
         max_h = self._cached_hoop_size[1] * INCHES_TO_MM
         margin = 5
@@ -836,18 +886,86 @@ class Canvas(QWidget):
         unzoomed_pixel_w = (max_w + margin) * DEFAULT_SCALE_FACTOR
         unzoomed_pixel_h = (max_h + margin) * DEFAULT_SCALE_FACTOR
 
-        # Let's add a small padding (e.g. 20 pixels) so it doesn't touch the borders
         padding = 20
         target_w = max(10, viewport_w - padding)
         target_h = max(10, viewport_h - padding)
 
-        ratio_w = target_w / unzoomed_pixel_w
-        ratio_h = target_h / unzoomed_pixel_h
-        target_zoom = min(ratio_w, ratio_h)
-
-        # Clamp the zoom factor to reasonable limits (e.g., between 0.1 and 4.0)
+        target_zoom = min(target_w / unzoomed_pixel_w, target_h / unzoomed_pixel_h)
         self._state.zoom_factor = max(0.1, min(4.0, target_zoom))
         self.recalculate_fixed_size()
+
+    def _draw_grid(self, painter: QPainter) -> None:
+        painter.save()
+        painter.setPen(QPen(QColor(200, 200, 200, 100), 0))  # 0 width = 1px cosmetic pen
+
+        hoop_w = self._cached_hoop_size[0] * INCHES_TO_MM
+        hoop_h = self._cached_hoop_size[1] * INCHES_TO_MM
+        grid_size = self._cached_grid_size
+
+        x = 0.0
+        while x <= hoop_w:
+            painter.drawLine(QPointF(x, 0), QPointF(x, hoop_h))
+            x += grid_size
+
+        y = 0.0
+        while y <= hoop_h:
+            painter.drawLine(QPointF(0, y), QPointF(hoop_w, y))
+            y += grid_size
+        painter.restore()
+
+    def _draw_hoop(self, painter: QPainter) -> None:
+        hoop_w = self._cached_hoop_size[0] * INCHES_TO_MM
+        hoop_h = self._cached_hoop_size[1] * INCHES_TO_MM
+        painter.save()
+        painter.setPen(QPen(self._cached_hoop_color, 1, Qt.PenStyle.DashDotDotLine))
+        path = QPainterPath()
+        path.moveTo(0.0, 0.0)
+        path.lineTo(0.0, hoop_h)
+        path.lineTo(hoop_w, hoop_h)
+        path.lineTo(hoop_w, 0.0)
+        path.lineTo(0.0, 0.0)
+        painter.drawPath(path)
+        painter.restore()
+
+    def _draw_snap_guides(self, painter: QPainter, scale: float) -> None:
+        painter.save()
+        painter.setPen(QPen(QColor(255, 69, 0, 180), 1.5 / scale, Qt.PenStyle.DashLine))
+
+        hoop_w = self._cached_hoop_size[0] * INCHES_TO_MM
+        hoop_h = self._cached_hoop_size[1] * INCHES_TO_MM
+        margin = 50.0
+
+        if self._snap_guide_x is not None:
+            painter.drawLine(
+                QPointF(self._snap_guide_x, -margin),
+                QPointF(self._snap_guide_x, hoop_h + margin),
+            )
+        if self._snap_guide_y is not None:
+            painter.drawLine(
+                QPointF(-margin, self._snap_guide_y),
+                QPointF(hoop_w + margin, self._snap_guide_y),
+            )
+        painter.restore()
+
+    def _compute_selected_layer_preview(
+        self, selected_layer: Layer | None
+    ) -> tuple[QPointF | None, QSizeF | None, float | None]:
+        if selected_layer is None:
+            return None, None, None
+        sel_offset = selected_layer.position
+        sel_pixel_size = selected_layer.pixel_size
+        sel_rotation = selected_layer.rotation
+        if self._mode_status == Canvas.ModeStatus.MOVING:
+            sel_offset = selected_layer.position + self._mouse_delta
+        elif self._mode_status == Canvas.ModeStatus.SCALING:
+            sel_offset = selected_layer.position + self._position_preview_delta
+            sel_pixel_size = QSizeF(
+                selected_layer.pixel_size.width() * self._scale_preview.width(),
+                selected_layer.pixel_size.height() * self._scale_preview.height(),
+            )
+        elif self._mode_status == Canvas.ModeStatus.ROTATING:
+            sel_rotation = selected_layer.rotation + self._rotation_preview
+        return sel_offset, sel_pixel_size, sel_rotation
 
     def _paint_to_qimage(
         self,
@@ -861,18 +979,18 @@ class Canvas(QWidget):
         show_reticle: bool = True,
         render_scale_factor: float = 1.0,
     ) -> None:
-        """
-        Renders the canvas to a QPaintDevice.
+        """Renders the canvas to a QPaintDevice.
 
         Args:
-            image: The QPaintDevice to render to.
-            show_background_color: Whether to show the background color.
+            image: Target QPaintDevice (`Canvas` widget or offscreen `QImage`).
+            show_background_color: Whether to fill the background before drawing layers.
             show_selected_partition: Whether to highlight the selected partition.
-            show_hoop: Whether to show the hoop.
+            show_hoop: Whether to render the hoop boundary outline.
             show_handles: Whether to render interactive layer selection handles.
-            view_mode_override: Optional stateless override for ViewMode.
-            stitch_limit_override: Optional stateless override for stitch_limit.
+            view_mode_override: Optional stateless override for `ViewMode`.
+            stitch_limit_override: Optional stateless override for `stitch_limit`.
             show_reticle: Whether to render the needle reticle during partial playback.
+            render_scale_factor: Downscale multiplier applied when exporting preview thumbnails.
         """
         active_view_mode = (
             self._view_mode if view_mode_override is None else ViewMode(view_mode_override)
@@ -898,48 +1016,13 @@ class Canvas(QWidget):
         scale = self._state.zoom_factor * DEFAULT_SCALE_FACTOR * render_scale_factor
         painter.scale(scale, scale)
 
-        # Draw grid
         if self._cached_grid_visible:
-            painter.save()
-            pen = QPen(QColor(200, 200, 200, 100), 0)  # 0 width is cosmetic (1px)
-            painter.setPen(pen)
+            self._draw_grid(painter)
 
-            hoop_w = self._cached_hoop_size[0] * INCHES_TO_MM
-            hoop_h = self._cached_hoop_size[1] * INCHES_TO_MM
-            grid_size = self._cached_grid_size
-
-            # Draw vertical lines
-            x = 0.0
-            while x <= hoop_w:
-                painter.drawLine(QPointF(x, 0), QPointF(x, hoop_h))
-                x += grid_size
-
-            # Draw horizontal lines
-            y = 0.0
-            while y <= hoop_h:
-                painter.drawLine(QPointF(0, y), QPointF(hoop_w, y))
-                y += grid_size
-            painter.restore()
-
-        # Get selected layer preview properties
         selected_layer = self._state.selected_layer
-        sel_offset = None
-        sel_pixel_size = None
-        sel_rotation = None
-        if selected_layer:
-            sel_offset = selected_layer.position
-            sel_pixel_size = selected_layer.pixel_size
-            sel_rotation = selected_layer.rotation
-            if self._mode_status == Canvas.ModeStatus.MOVING:
-                sel_offset = selected_layer.position + self._mouse_delta
-            elif self._mode_status == Canvas.ModeStatus.SCALING:
-                sel_offset = selected_layer.position + self._position_preview_delta
-                sel_pixel_size = QSizeF(
-                    selected_layer.pixel_size.width() * self._scale_preview.width(),
-                    selected_layer.pixel_size.height() * self._scale_preview.height(),
-                )
-            elif self._mode_status == Canvas.ModeStatus.ROTATING:
-                sel_rotation = selected_layer.rotation + self._rotation_preview
+        sel_offset, sel_pixel_size, sel_rotation = self._compute_selected_layer_preview(
+            selected_layer
+        )
 
         if active_view_mode == ViewMode.PIXEL:
             self._paint_pixel_view_layers(
@@ -968,46 +1051,67 @@ class Canvas(QWidget):
                 allow_async=(show_handles and show_reticle and view_mode_override is None),
             )
 
-        # 3. Draw hoop
         if show_hoop:
-            painter.save()
-            painter.setPen(QPen(self._cached_hoop_color, 1, Qt.PenStyle.DashDotDotLine))
-            path = QPainterPath()
-            path.moveTo(0, 0)
-            path.lineTo(0.0, 0.0)
-            path.lineTo(0.0, self._cached_hoop_size[1] * INCHES_TO_MM)
-            path.lineTo(
-                self._cached_hoop_size[0] * INCHES_TO_MM, self._cached_hoop_size[1] * INCHES_TO_MM
-            )
-            path.lineTo(self._cached_hoop_size[0] * INCHES_TO_MM, 0.0)
-            path.lineTo(0.0, 0.0)
+            self._draw_hoop(painter)
 
-            painter.drawPath(path)
-            painter.restore()
-
-        # Draw snap guides
         if self._snap_guide_x is not None or self._snap_guide_y is not None:
-            painter.save()
-            pen = QPen(QColor(255, 69, 0, 180), 1.5 / scale, Qt.PenStyle.DashLine)
-            painter.setPen(pen)
-
-            hoop_w = self._cached_hoop_size[0] * INCHES_TO_MM
-            hoop_h = self._cached_hoop_size[1] * INCHES_TO_MM
-            margin = 50.0
-
-            if self._snap_guide_x is not None:
-                painter.drawLine(
-                    QPointF(self._snap_guide_x, -margin),
-                    QPointF(self._snap_guide_x, hoop_h + margin),
-                )
-            if self._snap_guide_y is not None:
-                painter.drawLine(
-                    QPointF(-margin, self._snap_guide_y),
-                    QPointF(hoop_w + margin, self._snap_guide_y),
-                )
-            painter.restore()
+            self._draw_snap_guides(painter, scale)
 
         painter.end()
+
+    def _draw_selected_partition_overlay(self, painter: QPainter, layer: Layer) -> None:
+        offset = layer.position
+        painter.save()
+        scaled_x = layer.image.width() * layer.pixel_size.width()
+        scaled_y = layer.image.height() * layer.pixel_size.height()
+        painter.translate(scaled_x / 2 + offset.x(), scaled_y / 2 + offset.y())
+        painter.rotate(layer.rotation)
+        painter.translate(-(scaled_x / 2 + offset.x()), -(scaled_y / 2 + offset.y()))
+
+        painter.setPen(QPen(Qt.GlobalColor.gray, 0.2, Qt.PenStyle.SolidLine))
+        brush = painter.brush()
+        brush.setColor(self._cached_partition_background_color)
+        brush.setStyle(Qt.BrushStyle.SolidPattern)
+        painter.setBrush(brush)
+
+        pixel_w = layer.pixel_size.width()
+        pixel_h = layer.pixel_size.height()
+        if layer.selected_partition_uuid in layer.partitions:
+            partition = layer.partitions[layer.selected_partition_uuid]
+            for shape in partition.route:
+                if isinstance(shape, Rect):
+                    x, y = shape.x, shape.y
+                    polygon = [
+                        QPointF(offset.x() + x * pixel_w, offset.y() + y * pixel_h),
+                        QPointF(offset.x() + (x + 1) * pixel_w, offset.y() + y * pixel_h),
+                        QPointF(offset.x() + (x + 1) * pixel_w, offset.y() + (y + 1) * pixel_h),
+                        QPointF(offset.x() + x * pixel_w, offset.y() + (y + 1) * pixel_h),
+                    ]
+                    # drawPolygon supports floating-point coordinates cleanly.
+                    painter.drawPolygon(polygon)
+                elif isinstance(shape, Path) and shape.path:
+                    q_points = [
+                        QPointF(offset.x() + p.x * pixel_w, offset.y() + p.y * pixel_h)
+                        for p in shape.path
+                    ]
+                    painter.save()
+                    painter.setPen(
+                        QPen(
+                            self._cached_partition_background_color,
+                            0.3,
+                            Qt.PenStyle.DashLine,
+                        )
+                    )
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.drawPolyline(q_points)
+                    painter.restore()
+        else:
+            logger.warning(
+                "paintEvent: key %s not found in layer %s",
+                layer.selected_partition_uuid,
+                layer.uuid,
+            )
+        painter.restore()
 
     def _paint_pixel_view_layers(
         self,
@@ -1019,10 +1123,14 @@ class Canvas(QWidget):
         show_selected_partition: bool,
         show_handles: bool,
     ) -> None:
-        """Render pixel-art layer bitmaps, handles, and partition highlight overlay."""
-        # 1. Draw the layers. Use the cached image to draw them
+        """Renders pixel-art layer bitmaps, handles, and partition highlight overlay."""
         for layer in self._state.layers:
             if selected_layer and layer.uuid == selected_layer.uuid:
+                assert (
+                    sel_offset is not None
+                    and sel_pixel_size is not None
+                    and sel_rotation is not None
+                )
                 offset = sel_offset
                 pixel_size = sel_pixel_size
                 rotation = sel_rotation
@@ -1031,32 +1139,28 @@ class Canvas(QWidget):
                 pixel_size = layer.pixel_size
                 rotation = layer.rotation
 
-            if layer.visible:
-                painter.save()
-                painter.setOpacity(layer.opacity)
-                # Scale the image based on pixel size
-                scaled_x = layer.image.width() * pixel_size.width()
-                scaled_y = layer.image.height() * pixel_size.height()
-                transformed_image = layer.image.scaled(
-                    round(scaled_x),
-                    round(scaled_y),
-                    Qt.AspectRatioMode.IgnoreAspectRatio,
-                    Qt.TransformationMode.FastTransformation,
-                )
-                painter.translate(scaled_x / 2 + offset.x(), scaled_y / 2 + offset.y())
-                painter.rotate(rotation)
-                painter.translate(
-                    -(scaled_x / 2 + offset.x()),
-                    -(scaled_y / 2 + offset.y()),
-                )
-                painter.drawImage(offset, transformed_image)
-                painter.restore()
+            if not layer.visible:
+                continue
 
-                # Draw handles if selected
-                if show_handles and selected_layer and layer.uuid == selected_layer.uuid:
-                    self._draw_layer_handles(painter, offset, pixel_size, rotation)
+            painter.save()
+            painter.setOpacity(layer.opacity)
+            scaled_x = layer.image.width() * pixel_size.width()
+            scaled_y = layer.image.height() * pixel_size.height()
+            transformed_image = layer.image.scaled(
+                round(scaled_x),
+                round(scaled_y),
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.FastTransformation,
+            )
+            painter.translate(scaled_x / 2 + offset.x(), scaled_y / 2 + offset.y())
+            painter.rotate(rotation)
+            painter.translate(-(scaled_x / 2 + offset.x()), -(scaled_y / 2 + offset.y()))
+            painter.drawImage(offset, transformed_image)
+            painter.restore()
 
-        # 2. Draw selected partition pixels
+            if show_handles and selected_layer and layer.uuid == selected_layer.uuid:
+                self._draw_layer_handles(painter, offset, pixel_size, rotation)
+
         layer = self._state.selected_layer
         if (
             layer is not None
@@ -1065,72 +1169,7 @@ class Canvas(QWidget):
             and self._mode_status == Canvas.ModeStatus.IDLE
             and show_selected_partition
         ):
-            offset = layer.position
-            painter.save()
-            # Scale the image based on pixel size
-            scaled_x = layer.image.width() * layer.pixel_size.width()
-            scaled_y = layer.image.height() * layer.pixel_size.height()
-            painter.translate(scaled_x / 2 + offset.x(), scaled_y / 2 + offset.y())
-            painter.rotate(layer.rotation)
-            painter.translate(
-                -(scaled_x / 2 + offset.x()),
-                -(scaled_y / 2 + offset.y()),
-            )
-
-            painter.setPen(QPen(Qt.GlobalColor.gray, 0.2, Qt.PenStyle.SolidLine))
-
-            # Set the brush (fill)
-            brush = painter.brush()
-            brush.setColor(self._cached_partition_background_color)
-            brush.setStyle(Qt.BrushStyle.SolidPattern)  # Solid fill
-            painter.setBrush(brush)
-
-            W = layer.pixel_size.width()
-            H = layer.pixel_size.height()
-            if layer.selected_partition_uuid in layer.partitions:
-                partition = layer.partitions[layer.selected_partition_uuid]
-
-                for shape in partition.route:
-                    if isinstance(shape, Rect):
-                        x, y = shape.x, shape.y
-                        polygon = [
-                            QPointF(offset.x() + x * W, offset.y() + y * H),
-                            QPointF(offset.x() + (x + 1) * W, offset.y() + y * H),
-                            QPointF(offset.x() + (x + 1) * W, offset.y() + (y + 1) * H),
-                            QPointF(offset.x() + x * W, offset.y() + (y + 1) * H),
-                        ]
-                        # Use drawPolygon instead of drawRects because drawPolygon supports floats
-                        painter.drawPolygon(polygon)
-                    elif isinstance(shape, Path):
-                        if not shape.path:
-                            continue
-
-                        # Convert our Path of Points to a list of QPointF,
-                        # scaling them to the canvas coordinates.
-                        # The path should connect the center of the pixels.
-                        q_points = [
-                            QPointF(offset.x() + p.x * W, offset.y() + p.y * H) for p in shape.path
-                        ]
-
-                        # Save the current painter state to not affect
-                        # subsequent drawing of Rects.
-                        painter.save()
-
-                        # Use a different pen to represent the jump-stitch path
-                        pen = QPen(
-                            self._cached_partition_background_color, 0.3, Qt.PenStyle.DashLine
-                        )
-                        painter.setPen(pen)
-                        painter.setBrush(Qt.BrushStyle.NoBrush)
-
-                        painter.drawPolyline(q_points)
-
-                        painter.restore()
-            else:
-                logger.warning(
-                    f"paintEvent: key {layer.selected_partition_uuid} not found in layer {layer.uuid}"
-                )
-            painter.restore()
+            self._draw_selected_partition_overlay(painter, layer)
 
     def _get_or_build_tier2_entry(
         self,
@@ -1143,7 +1182,7 @@ class Canvas(QWidget):
         selected_partition_uuid: str | None,
         dpr: float = 1.0,
     ) -> Tier2Entry | None:
-        """Fetch or rasterize the Tier-2 cache tile for a single layer."""
+        """Fetches or rasterizes the Tier-2 cache tile for a single layer."""
         zoom = float(self._state.zoom_factor)
         show_underlay = bool(self._show_pixel_underlay_in_stitch_view)
         block_hash = self._stitch_cache.get_layer_block_hash(layer, plan, show_underlay)
@@ -1167,9 +1206,8 @@ class Canvas(QWidget):
             return None
 
         pad_mm = max(2.0, 6.0 / scale)
-        device_scale = scale * dpr
         bounds_mm, img_w, img_h = _snap_bounds_to_scale(
-            raw_bounds[0], raw_bounds[1], raw_bounds[2], raw_bounds[3], device_scale, pad_mm
+            raw_bounds[0], raw_bounds[1], raw_bounds[2], raw_bounds[3], scale * dpr, pad_mm
         )
         if max(img_w, img_h) > MAX_TIER2_TILE_DIM:
             return None
@@ -1181,6 +1219,44 @@ class Canvas(QWidget):
             )
             for block in layer_blocks
         ]
+        tiles = self._render_tier2_tiles(
+            layer=layer,
+            block_buckets=block_buckets,
+            bounds_mm=bounds_mm,
+            img_w=img_w,
+            img_h=img_h,
+            dpr=dpr,
+            scale=scale,
+            view_mode=view_mode,
+            bg_color=bg_color,
+            show_underlay=show_underlay,
+            selected_partition_uuid=selected_partition_uuid,
+        )
+        if tiles is None:
+            return None
+        stitch_image, jump_image = tiles
+        entry = Tier2Entry(
+            stitch_image=stitch_image,
+            jump_image=jump_image,
+            bounds_mm=bounds_mm,
+        )
+        self._stitch_cache.put_tier2(cache_key, entry)
+        return entry
+
+    def _render_tier2_tiles(
+        self,
+        layer: Layer,
+        block_buckets: list[tuple[ColorBlock, _PrimitiveBucket, _PrimitiveBucket]],
+        bounds_mm: QRectF,
+        img_w: int,
+        img_h: int,
+        dpr: float,
+        scale: float,
+        view_mode: ViewMode,
+        bg_color: QColor,
+        show_underlay: bool,
+        selected_partition_uuid: str | None,
+    ) -> tuple[QImage, QImage | None] | None:
         has_any_jumps = any(
             pri.intra_jumps or (selected_partition_uuid is not None and dim.intra_jumps)
             for _b, pri, dim in block_buckets
@@ -1218,9 +1294,8 @@ class Canvas(QWidget):
             )
 
         for block, primary, _dimmed in block_buckets:
-            thread_color = QColor(block.color_hex)
             _draw_primitive_bucket(
-                stitch_painter, primary, thread_color, bg_color, view_mode, scale
+                stitch_painter, primary, QColor(block.color_hex), bg_color, view_mode, scale
             )
             if jump_painter is not None:
                 _draw_dashed_jumps(jump_painter, primary.intra_jumps, scale)
@@ -1228,14 +1303,40 @@ class Canvas(QWidget):
         stitch_painter.end()
         if jump_painter is not None:
             jump_painter.end()
+        return stitch_image, jump_image
 
-        entry = Tier2Entry(
-            stitch_image=stitch_image,
-            jump_image=jump_image,
-            bounds_mm=bounds_mm,
+    def _paint_dimmed_pass(
+        self,
+        target_painter: QPainter,
+        opacity: float,
+        img_w: int,
+        img_h: int,
+        dpr: float,
+        scale: float,
+        bounds_mm: QRectF | None,
+        draw_fn: object,
+    ) -> None:
+        # Draw dimmed geometry at full opacity into a scratch buffer first so
+        # overlapping thread passes blend uniformly without seam darkening.
+        scratch_tile = (
+            _make_tile_image_and_painter(img_w, img_h, dpr, scale, bounds_mm)
+            if bounds_mm is not None and img_w > 0 and img_h > 0
+            else None
         )
-        self._stitch_cache.put_tier2(cache_key, entry)
-        return entry
+        if scratch_tile is not None and bounds_mm is not None:
+            scratch_img, scratch_painter = scratch_tile
+            draw_fn(scratch_painter)
+            scratch_painter.end()
+            target_painter.save()
+            target_painter.setOpacity(opacity)
+            target_painter.drawImage(bounds_mm, scratch_img)
+            target_painter.restore()
+            return
+
+        target_painter.save()
+        target_painter.setOpacity(opacity)
+        draw_fn(target_painter)
+        target_painter.restore()
 
     def _composite_dimmed_layer_buckets(
         self,
@@ -1250,72 +1351,47 @@ class Canvas(QWidget):
         bg_color: QColor,
         dpr: float = 1.0,
     ) -> None:
-        """Composite dimmed non-selected partition stitches without seam darkening.
-
-        Draws all dimmed stitches at full opacity into a transparent scratch
-        ``QImage``, then blits that buffer at 35% opacity so overlapping passes
-        do not double-darken at intersections.
-
-        Args:
-            stitch_painter: Layer offscreen stitch cache painter.
-            jump_painter: Layer offscreen jump overlay painter, or None when no jumps exist.
-            block_buckets: Per-block pairs of ``(primary_bucket, dimmed_bucket)``.
-            bounds_mm: Snapped world-space offscreen buffer bounds in millimeters.
-            img_w: Offscreen buffer width in device pixels.
-            img_h: Offscreen buffer height in device pixels.
-            scale: Effective device pixels per millimeter.
-            view_mode: Active canvas view mode (``REALISTIC`` or ``TECHNICAL``).
-            bg_color: Resolved canvas background color for adaptive ink styling.
-        """
+        """Composites dimmed non-selected partition stitches without seam darkening."""
         has_dimmed_stitches = any(
             dimmed.segments or dimmed.dot_points or dimmed.start_points or dimmed.trim_points
             for _blk, _pri, dimmed in block_buckets
         )
         if has_dimmed_stitches:
-            scratch_tile = _make_tile_image_and_painter(img_w, img_h, dpr, scale, bounds_mm)
-            if scratch_tile is not None:
-                scratch_stitch, sp = scratch_tile
+
+            def draw_dimmed_stitches(p: QPainter) -> None:
                 for block, _pri, dimmed in block_buckets:
                     _draw_primitive_bucket(
-                        sp, dimmed, QColor(block.color_hex), bg_color, view_mode, scale
+                        p, dimmed, QColor(block.color_hex), bg_color, view_mode, scale
                     )
-                sp.end()
-                stitch_painter.save()
-                stitch_painter.setOpacity(DIMMED_PARTITION_OPACITY)
-                stitch_painter.drawImage(bounds_mm, scratch_stitch)
-                stitch_painter.restore()
-            else:
-                stitch_painter.save()
-                stitch_painter.setOpacity(DIMMED_PARTITION_OPACITY)
-                for block, _pri, dimmed in block_buckets:
-                    _draw_primitive_bucket(
-                        stitch_painter,
-                        dimmed,
-                        QColor(block.color_hex),
-                        bg_color,
-                        view_mode,
-                        scale,
-                    )
-                stitch_painter.restore()
+
+            self._paint_dimmed_pass(
+                stitch_painter,
+                DIMMED_PARTITION_OPACITY,
+                img_w,
+                img_h,
+                dpr,
+                scale,
+                bounds_mm,
+                draw_dimmed_stitches,
+            )
 
         has_dimmed_jumps = any(dimmed.intra_jumps for _blk, _pri, dimmed in block_buckets)
         if has_dimmed_jumps and jump_painter is not None:
-            jump_tile = _make_tile_image_and_painter(img_w, img_h, dpr, scale, bounds_mm)
-            if jump_tile is not None:
-                scratch_jump, jp = jump_tile
+
+            def draw_dimmed_jumps(p: QPainter) -> None:
                 for _block, _pri, dimmed in block_buckets:
-                    _draw_dashed_jumps(jp, dimmed.intra_jumps, scale)
-                jp.end()
-                jump_painter.save()
-                jump_painter.setOpacity(DIMMED_PARTITION_OPACITY)
-                jump_painter.drawImage(bounds_mm, scratch_jump)
-                jump_painter.restore()
-            else:
-                jump_painter.save()
-                jump_painter.setOpacity(DIMMED_PARTITION_OPACITY)
-                for _block, _pri, dimmed in block_buckets:
-                    _draw_dashed_jumps(jump_painter, dimmed.intra_jumps, scale)
-                jump_painter.restore()
+                    _draw_dashed_jumps(p, dimmed.intra_jumps, scale)
+
+            self._paint_dimmed_pass(
+                jump_painter,
+                DIMMED_PARTITION_OPACITY,
+                img_w,
+                img_h,
+                dpr,
+                scale,
+                bounds_mm,
+                draw_dimmed_jumps,
+            )
 
     def _draw_partial_buckets(
         self,
@@ -1343,8 +1419,9 @@ class Canvas(QWidget):
                 raw_bounds = _compute_layer_world_bounds(
                     layer, [blk for _, blk in indexed_blocks], False
                 )
-                scratch_tile = None
-                bounds_mm = QRectF()
+                bounds_mm: QRectF | None = None
+                img_w = 0
+                img_h = 0
                 if raw_bounds is not None:
                     pad_mm = max(2.0, 6.0 / scale)
                     bounds_mm, img_w, img_h = _snap_bounds_to_scale(
@@ -1355,35 +1432,25 @@ class Canvas(QWidget):
                         scale * dpr,
                         pad_mm,
                     )
-                    scratch_tile = _make_tile_image_and_painter(img_w, img_h, dpr, scale, bounds_mm)
-                if scratch_tile is not None:
-                    scratch, sp = scratch_tile
+
+                def draw_partial_dimmed(p: QPainter) -> None:
                     for block, _pri, dimmed in sliced_buckets:
                         _draw_primitive_bucket(
-                            sp, dimmed, QColor(block.color_hex), bg_color, view_mode, scale
+                            p, dimmed, QColor(block.color_hex), bg_color, view_mode, scale
                         )
                         if show_jumps:
-                            _draw_dashed_jumps(sp, dimmed.intra_jumps, scale)
-                    sp.end()
-                    target_painter.save()
-                    target_painter.setOpacity(base_opacity * DIMMED_PARTITION_OPACITY)
-                    target_painter.drawImage(bounds_mm, scratch)
-                    target_painter.restore()
-                else:
-                    target_painter.save()
-                    target_painter.setOpacity(base_opacity * DIMMED_PARTITION_OPACITY)
-                    for block, _pri, dimmed in sliced_buckets:
-                        _draw_primitive_bucket(
-                            target_painter,
-                            dimmed,
-                            QColor(block.color_hex),
-                            bg_color,
-                            view_mode,
-                            scale,
-                        )
-                        if show_jumps:
-                            _draw_dashed_jumps(target_painter, dimmed.intra_jumps, scale)
-                    target_painter.restore()
+                            _draw_dashed_jumps(p, dimmed.intra_jumps, scale)
+
+                self._paint_dimmed_pass(
+                    target_painter,
+                    base_opacity * DIMMED_PARTITION_OPACITY,
+                    img_w,
+                    img_h,
+                    dpr,
+                    scale,
+                    bounds_mm,
+                    draw_partial_dimmed,
+                )
 
         for block, primary, _dimmed in sliced_buckets:
             _draw_primitive_bucket(
@@ -1405,7 +1472,7 @@ class Canvas(QWidget):
         layer_delta: QTransform | None,
         show_jumps: bool,
     ) -> tuple[tuple[float, float] | None, QColor | None, set[int]]:
-        """Render a partially stitched layer up to ``max_stitches`` without Tier-2 pollution."""
+        """Renders a partially stitched layer up to `max_stitches` without Tier-2 pollution."""
         remaining = max_stitches
         drawn_indices: set[int] = set()
         reticle_pt: tuple[float, float] | None = None
@@ -1487,6 +1554,78 @@ class Canvas(QWidget):
         painter.restore()
         return reticle_pt, reticle_color, drawn_indices
 
+    def _paint_underlay_with_transform(
+        self,
+        painter: QPainter,
+        layer: Layer,
+        delta_for_layer: QTransform | None,
+    ) -> None:
+        painter.save()
+        painter.setOpacity(layer.opacity)
+        if delta_for_layer is not None:
+            painter.setTransform(delta_for_layer, True)
+        _paint_layer_pixel_underlay(painter, layer)
+        painter.restore()
+
+    def _paint_full_layer_stitches(
+        self,
+        painter: QPainter,
+        layer: Layer,
+        plan: StitchPlan | None,
+        indexed_blocks: list[tuple[int, ColorBlock]],
+        layer_blocks: list[ColorBlock],
+        layer_total: int,
+        view_mode: ViewMode,
+        bg_color: QColor,
+        scale: float,
+        dpr: float,
+        effective_partition_uuid: str | None,
+        delta_for_layer: QTransform | None,
+        show_jumps: bool,
+        remaining: int | None,
+    ) -> None:
+        if plan is not None:
+            entry = self._get_or_build_tier2_entry(
+                layer=layer,
+                plan=plan,
+                layer_blocks=layer_blocks,
+                view_mode=view_mode,
+                bg_color=bg_color,
+                scale=scale,
+                selected_partition_uuid=effective_partition_uuid,
+                dpr=dpr,
+            )
+            if entry is not None:
+                painter.save()
+                painter.setOpacity(layer.opacity)
+                if delta_for_layer is not None:
+                    painter.setTransform(delta_for_layer, True)
+                painter.drawImage(entry.bounds_mm, entry.stitch_image)
+                if (
+                    show_jumps
+                    and entry.jump_image is not None
+                    and (remaining is None or remaining > 0)
+                ):
+                    painter.drawImage(entry.bounds_mm, entry.jump_image)
+                painter.restore()
+                return
+            if layer_total > 0:
+                self._paint_partial_layer_blocks(
+                    painter=painter,
+                    layer=layer,
+                    indexed_blocks=indexed_blocks,
+                    max_stitches=layer_total,
+                    view_mode=view_mode,
+                    bg_color=bg_color,
+                    scale=scale,
+                    selected_partition_uuid=effective_partition_uuid,
+                    layer_delta=delta_for_layer,
+                    show_jumps=show_jumps,
+                )
+                return
+            if self._show_pixel_underlay_in_stitch_view:
+                self._paint_underlay_with_transform(painter, layer, delta_for_layer)
+
     def _paint_stitch_view_layers(
         self,
         painter: QPainter,
@@ -1503,27 +1642,7 @@ class Canvas(QWidget):
         show_reticle: bool,
         allow_async: bool,
     ) -> None:
-        """Paint stitch-simulation layers via the two-tier cache and delta transforms.
-
-        Uses committed Tier-2 per-layer bitmap caches during interactive drags
-        and applies ``layer_delta`` to preview moves, scales, and rotations at
-        interactive frame rates.
-
-        Args:
-            painter: Active world-coordinate painter.
-            view_mode: Active view mode (``REALISTIC`` or ``TECHNICAL``).
-            bg_color: Resolved canvas background color.
-            scale: Effective device pixels per millimeter.
-            selected_layer: Currently selected layer, or ``None``.
-            sel_offset: Live drag offset position for ``selected_layer``.
-            sel_pixel_size: Live drag pixel size for ``selected_layer``.
-            sel_rotation: Live drag rotation angle for ``selected_layer``.
-            show_selected_partition: Whether non-selected partitions should dim.
-            show_handles: Whether selection handles are visible on canvas.
-            stitch_limit: Optional playback cutoff stitch count, or ``None``.
-            show_reticle: Whether to draw the needle reticle at ``stitch_limit``.
-            allow_async: Whether cache misses may schedule background digitization.
-        """
+        """Paints stitch-simulation layers via the two-tier cache and delta transforms."""
         plan = self._stitch_cache.request_plan(self._state, allow_async=allow_async)
         layer_delta: QTransform | None = None
         moving_layer_uuid: str | None = None
@@ -1570,60 +1689,26 @@ class Canvas(QWidget):
 
             if remaining is not None and remaining <= 0:
                 if self._show_pixel_underlay_in_stitch_view:
-                    painter.save()
-                    painter.setOpacity(layer.opacity)
-                    if delta_for_layer is not None:
-                        painter.setTransform(delta_for_layer, True)
-                    _paint_layer_pixel_underlay(painter, layer)
-                    painter.restore()
+                    self._paint_underlay_with_transform(painter, layer, delta_for_layer)
                 continue
 
             if remaining is None or remaining >= layer_total:
-                if plan is not None:
-                    entry = self._get_or_build_tier2_entry(
-                        layer=layer,
-                        plan=plan,
-                        layer_blocks=layer_blocks,
-                        view_mode=view_mode,
-                        bg_color=bg_color,
-                        scale=scale,
-                        selected_partition_uuid=effective_partition_uuid,
-                        dpr=dpr,
-                    )
-                    if entry is not None:
-                        painter.save()
-                        painter.setOpacity(layer.opacity)
-                        if delta_for_layer is not None:
-                            painter.setTransform(delta_for_layer, True)
-                        painter.drawImage(entry.bounds_mm, entry.stitch_image)
-                        if (
-                            show_jumps
-                            and entry.jump_image is not None
-                            and (remaining is None or remaining > 0)
-                        ):
-                            painter.drawImage(entry.bounds_mm, entry.jump_image)
-                        painter.restore()
-                    elif layer_total > 0:
-                        self._paint_partial_layer_blocks(
-                            painter=painter,
-                            layer=layer,
-                            indexed_blocks=indexed_blocks,
-                            max_stitches=layer_total,
-                            view_mode=view_mode,
-                            bg_color=bg_color,
-                            scale=scale,
-                            selected_partition_uuid=effective_partition_uuid,
-                            layer_delta=delta_for_layer,
-                            show_jumps=show_jumps,
-                        )
-                    elif self._show_pixel_underlay_in_stitch_view:
-                        painter.save()
-                        painter.setOpacity(layer.opacity)
-                        if delta_for_layer is not None:
-                            painter.setTransform(delta_for_layer, True)
-                        _paint_layer_pixel_underlay(painter, layer)
-                        painter.restore()
-
+                self._paint_full_layer_stitches(
+                    painter=painter,
+                    layer=layer,
+                    plan=plan,
+                    indexed_blocks=indexed_blocks,
+                    layer_blocks=layer_blocks,
+                    layer_total=layer_total,
+                    view_mode=view_mode,
+                    bg_color=bg_color,
+                    scale=scale,
+                    dpr=dpr,
+                    effective_partition_uuid=effective_partition_uuid,
+                    delta_for_layer=delta_for_layer,
+                    show_jumps=show_jumps,
+                    remaining=remaining,
+                )
                 for idx, blk in indexed_blocks:
                     if blk.needle_stitch_count > 0:
                         drawn_block_indices.add(idx)
@@ -1636,7 +1721,6 @@ class Canvas(QWidget):
                             reticle_info = (last_pt, QColor(last_blk.color_hex), layer.uuid)
                 continue
 
-            # Partial slice through the active layer
             cut_pt, cut_color, partial_indices = self._paint_partial_layer_blocks(
                 painter=painter,
                 layer=layer,
@@ -1742,88 +1826,50 @@ class Canvas(QWidget):
     # Slots
     #
     @Slot(str)
-    def _on_partition_background_color_changed(self, color: str):
-        """
-        Slot for when the partition background color preference changes.
-
-        Args:
-            color: The new color as a hex string.
-        """
+    def _on_partition_background_color_changed(self, color: str) -> None:
         if self._state is not None:
             return
         self._cached_partition_background_color = QColor(color)
         self.update()
 
     @Slot(str)
-    def _on_canvas_color_background_changed(self, color: str):
-        """
-        Slot for when the canvas background color preference changes.
-
-        Args:
-            color: The new color as a hex string.
-        """
+    def _on_canvas_color_background_changed(self, color: str) -> None:
         if self._state is not None:
             return
         self._cached_canvas_background_color = QColor(color)
         self.update()
 
     @Slot(bool)
-    def _on_grid_visible_changed(self, visible: bool):
-        """Slot for when the grid visibility preference changes."""
+    def _on_grid_visible_changed(self, visible: bool) -> None:
         self._cached_grid_visible = visible
         self.update()
 
     @Slot(float)
-    def _on_grid_size_changed(self, size: float):
-        """Slot for when the grid size preference changes."""
+    def _on_grid_size_changed(self, size: float) -> None:
         self._cached_grid_size = size
         self.update()
 
     @Slot(str)
-    def _on_hoop_color_changed(self, color: str):
-        """
-        Slot for when the hoop color preference changes.
-
-        Args:
-            color: The new color as a hex string.
-        """
+    def _on_hoop_color_changed(self, color: str) -> None:
         if self._state is not None:
             return
         self._cached_hoop_color = QColor(color)
         self.update()
 
     @Slot(str)
-    def _on_handle_color_changed(self, color: str):
-        """
-        Slot for when the canvas handle color preference changes.
-
-        Args:
-            color: The new color as a hex string.
-        """
+    def _on_handle_color_changed(self, color: str) -> None:
         self._cached_handle_color = QColor(color)
         self.update()
 
     @Slot(bool)
-    def _on_hoop_visible_changed(self, visible: bool):
-        """
-        Slot for when the hoop visibility preference changes.
-
-        Args:
-            visible: True if the hoop should be visible, False otherwise.
-        """
+    def _on_hoop_visible_changed(self, visible: bool) -> None:
         if self._state is not None:
             return
         self._cached_hoop_visible = visible
         self.update()
 
     @Slot(tuple)
-    def _on_hoop_size_changed(self, size: tuple[float, float]):
-        """
-        Slot for when the hoop size preference changes.
-
-        Args:
-            size: A tuple containing the new width and height of the hoop.
-        """
+    def _on_hoop_size_changed(self, size: tuple[float, float]) -> None:
         if self._state is not None:
             return
         self._cached_hoop_size = size
@@ -1858,10 +1904,9 @@ class Canvas(QWidget):
             (state.layers_reordered, self._on_state_layers_mutated),
         )
         for sig, slot in signal_slots:
-            try:
+            # Old state C++ signals may already be disconnected or destroyed on rebind.
+            with contextlib.suppress(RuntimeError, TypeError):
                 sig.disconnect(slot)
-            except (RuntimeError, TypeError):
-                pass
 
     @Slot(object, object)
     def _on_state_property_changed(self, flags: StatePropertyFlags, _props: object) -> None:
@@ -1880,17 +1925,8 @@ class Canvas(QWidget):
         if self._view_mode != ViewMode.PIXEL:
             self.update()
 
-    #
-    # Pyside6 events
-    #
     @override
     def paintEvent(self, event: QPaintEvent) -> None:
-        """
-        Handles the paint event.
-
-        Args:
-            event: The paint event.
-        """
         if not self._state:
             return
         self._paint_to_qimage(
@@ -1903,13 +1939,7 @@ class Canvas(QWidget):
         )
 
     @override
-    def keyPressEvent(self, event: QKeyEvent):
-        """
-        Handles key press events.
-
-        Args:
-            event: The key event.
-        """
+    def keyPressEvent(self, event: QKeyEvent) -> None:
         if not self._state:
             event.ignore()
             return
@@ -1942,10 +1972,7 @@ class Canvas(QWidget):
             super().keyPressEvent(event)
 
     @override
-    def keyReleaseEvent(self, event: QKeyEvent):
-        """
-        Handles key release events.
-        """
+    def keyReleaseEvent(self, event: QKeyEvent) -> None:
         if not self._state:
             event.ignore()
             return
@@ -1959,25 +1986,17 @@ class Canvas(QWidget):
             super().keyReleaseEvent(event)
 
     @override
-    def focusOutEvent(self, event):
-        """Resets the spacebar panning state when focus is lost."""
+    def focusOutEvent(self, event: QFocusEvent) -> None:
         self._space_held = False
         self.unsetCursor()
         super().focusOutEvent(event)
 
     @override
-    def wheelEvent(self, event: QWheelEvent):
-        """
-        Handles wheel events for zooming.
-
-        Args:
-            event: The wheel event.
-        """
+    def wheelEvent(self, event: QWheelEvent) -> None:
         if not self._state:
             event.ignore()
             return
 
-        # Use Ctrl+Wheel to zoom, otherwise allow normal scrolling
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             angle = event.angleDelta().y()
             if angle > 0:
@@ -1986,16 +2005,13 @@ class Canvas(QWidget):
                 self.zoom_out()
             event.accept()
         else:
-            # Pass to parent (QScrollArea) for scrolling
             super().wheelEvent(event)
 
     def _get_layer_handles(self, layer: Layer) -> dict[HandleType, QPointF]:
-        """Calculates the positions of the handles in canvas coordinates."""
         scale = self._state.zoom_factor * DEFAULT_SCALE_FACTOR
         orig_w = layer.image.width() * layer.pixel_size.width()
         orig_h = layer.image.height() * layer.pixel_size.height()
         rect = QRectF(layer.position.x(), layer.position.y(), orig_w, orig_h)
-
         transform = _center_rotation_transform(rect.center(), layer.rotation)
 
         handles = {
@@ -2005,17 +2021,14 @@ class Canvas(QWidget):
             Canvas.HandleType.BOTTOM_RIGHT: transform.map(rect.bottomRight()),
         }
 
-        # Rotation handle: extend from top-center
         rotation_extension_canvas = 20 / scale
         local_rot_point = QPointF(rect.center().x(), rect.top() - rotation_extension_canvas)
         handles[Canvas.HandleType.ROTATION] = transform.map(local_rot_point)
-
         return handles
 
     def _draw_layer_handles(
         self, painter: QPainter, position: QPointF, pixel_size: QSizeF, rotation: float
-    ):
-        """Draws the bounding box and interactive handles for the selected layer."""
+    ) -> None:
         scale = self._state.zoom_factor * DEFAULT_SCALE_FACTOR
         handle_size_canvas = 8 / scale
 
@@ -2026,7 +2039,6 @@ class Canvas(QWidget):
         orig_w = layer.image.width() * pixel_size.width()
         orig_h = layer.image.height() * pixel_size.height()
         rect = QRectF(position.x(), position.y(), orig_w, orig_h)
-
         transform = _center_rotation_transform(rect.center(), rotation)
 
         pts = [
@@ -2037,20 +2049,16 @@ class Canvas(QWidget):
         ]
 
         painter.save()
-
-        # Draw bounding box
         painter.setPen(QPen(self._cached_handle_color, 1 / scale, Qt.PenStyle.DashLine))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPolygon(pts)
 
-        # Draw rotation line
         top_center = (pts[0] + pts[1]) / 2
         rotation_extension_canvas = 20 / scale
         local_rot_point = QPointF(rect.center().x(), rect.top() - rotation_extension_canvas)
         rot_point = transform.map(local_rot_point)
         painter.drawLine(top_center, rot_point)
 
-        # Draw scale handles (squares)
         painter.setPen(QPen(self._cached_handle_color, 1 / scale, Qt.PenStyle.SolidLine))
         painter.setBrush(self._cached_handle_color)
         for pt in pts:
@@ -2062,22 +2070,10 @@ class Canvas(QWidget):
                     handle_size_canvas,
                 )
             )
-
-        # Draw rotation handle (circle)
         painter.drawEllipse(rot_point, handle_size_canvas / 2, handle_size_canvas / 2)
-
         painter.restore()
 
     def _get_layer_at_position(self, pos: QPointF) -> Layer | None:
-        """
-        Finds the visible layer at the given canvas widget position.
-
-        Args:
-            pos: The position in widget coordinates (e.g. event.position()).
-
-        Returns:
-            The topmost Layer at that position, or None.
-        """
         if not self._state or not self._state.layers:
             return None
 
@@ -2091,187 +2087,167 @@ class Canvas(QWidget):
                 return layer
         return None
 
+    def _snap_point_to_targets(
+        self,
+        pt: QPointF,
+        tracker: _SnapTracker,
+        snap_grid: bool,
+        snap_hoop: bool,
+        snap_layers: bool,
+        exclude_layer: Layer | None,
+    ) -> None:
+        if snap_grid:
+            grid_size = get_global_preferences().get_grid_size_mm()
+            near_x = round(pt.x() / grid_size) * grid_size
+            tracker.update_x(near_x - pt.x(), near_x)
+            near_y = round(pt.y() / grid_size) * grid_size
+            tracker.update_y(near_y - pt.y(), near_y)
+
+        if snap_hoop:
+            hoop_w = self._cached_hoop_size[0] * INCHES_TO_MM
+            hoop_h = self._cached_hoop_size[1] * INCHES_TO_MM
+            tracker.update_x(0.0 - pt.x(), 0.0)
+            tracker.update_x(hoop_w - pt.x(), hoop_w)
+            tracker.update_y(0.0 - pt.y(), 0.0)
+            tracker.update_y(hoop_h - pt.y(), hoop_h)
+
+        if snap_layers and self._state:
+            for other in self._state.layers:
+                if not other.visible or (
+                    exclude_layer is not None and other.uuid == exclude_layer.uuid
+                ):
+                    continue
+                other_handles = self._get_layer_handles(other)
+                for handle_type in (
+                    Canvas.HandleType.TOP_LEFT,
+                    Canvas.HandleType.TOP_RIGHT,
+                    Canvas.HandleType.BOTTOM_RIGHT,
+                    Canvas.HandleType.BOTTOM_LEFT,
+                ):
+                    opt = other_handles[handle_type]
+                    tracker.update_x(opt.x() - pt.x(), opt.x())
+                    tracker.update_y(opt.y() - pt.y(), opt.y())
+
     def _snap_point(self, pt: QPointF, exclude_layer: Layer | None = None) -> QPointF:
         """Snaps a single point to the grid, hoop boundaries, or other layers."""
         scale = (
             self._state.zoom_factor * DEFAULT_SCALE_FACTOR if self._state else DEFAULT_SCALE_FACTOR
         )
-        threshold_mm = 8 / scale
-
-        snap_grid = get_global_preferences().get_snap_to_grid()
-        snap_hoop = get_global_preferences().get_snap_to_hoop()
-        snap_layers = get_global_preferences().get_snap_to_layers()
-
-        best_dx = None
-        best_dy = None
-        snap_x_val = None
-        snap_y_val = None
-
-        def update_dx(delta, target_val):
-            nonlocal best_dx, snap_x_val
-            if abs(delta) <= threshold_mm and (best_dx is None or abs(delta) < abs(best_dx)):
-                best_dx = delta
-                snap_x_val = target_val
-
-        def update_dy(delta, target_val):
-            nonlocal best_dy, snap_y_val
-            if abs(delta) <= threshold_mm and (best_dy is None or abs(delta) < abs(best_dy)):
-                best_dy = delta
-                snap_y_val = target_val
-
-        if snap_grid:
-            grid_size = get_global_preferences().get_grid_size_mm()
-            near_x = round(pt.x() / grid_size) * grid_size
-            update_dx(near_x - pt.x(), near_x)
-            near_y = round(pt.y() / grid_size) * grid_size
-            update_dy(near_y - pt.y(), near_y)
-
-        if snap_hoop:
-            hoop_w = self._cached_hoop_size[0] * INCHES_TO_MM
-            hoop_h = self._cached_hoop_size[1] * INCHES_TO_MM
-            update_dx(0 - pt.x(), 0.0)
-            update_dx(hoop_w - pt.x(), hoop_w)
-            update_dy(0 - pt.y(), 0.0)
-            update_dy(hoop_h - pt.y(), hoop_h)
-
-        if snap_layers and self._state:
-            for other in self._state.layers:
-                if other.visible and (exclude_layer is None or other.uuid != exclude_layer.uuid):
-                    other_handles = self._get_layer_handles(other)
-                    for opt in [
-                        other_handles[Canvas.HandleType.TOP_LEFT],
-                        other_handles[Canvas.HandleType.TOP_RIGHT],
-                        other_handles[Canvas.HandleType.BOTTOM_RIGHT],
-                        other_handles[Canvas.HandleType.BOTTOM_LEFT],
-                    ]:
-                        update_dx(opt.x() - pt.x(), opt.x())
-                        update_dy(opt.y() - pt.y(), opt.y())
+        tracker = _SnapTracker(threshold_mm=8 / scale)
+        prefs = get_global_preferences()
+        self._snap_point_to_targets(
+            pt=pt,
+            tracker=tracker,
+            snap_grid=prefs.get_snap_to_grid(),
+            snap_hoop=prefs.get_snap_to_hoop(),
+            snap_layers=prefs.get_snap_to_layers(),
+            exclude_layer=exclude_layer,
+        )
 
         snapped = QPointF(pt)
-        if best_dx is not None:
-            snapped.setX(pt.x() + best_dx)
-            self._snap_guide_x = snap_x_val
-        if best_dy is not None:
-            snapped.setY(pt.y() + best_dy)
-            self._snap_guide_y = snap_y_val
-
+        if tracker.best_dx is not None:
+            snapped.setX(pt.x() + tracker.best_dx)
+            self._snap_guide_x = tracker.guide_x
+        if tracker.best_dy is not None:
+            snapped.setY(pt.y() + tracker.best_dy)
+            self._snap_guide_y = tracker.guide_y
         return snapped
 
+    def _snap_position_to_other_layers(
+        self,
+        layer: Layer,
+        candidate_pts: list[QPointF],
+        tracker: _SnapTracker,
+    ) -> None:
+        if not self._state:
+            return
+        for other in self._state.layers:
+            if other.uuid == layer.uuid or not other.visible:
+                continue
+            other_handles = self._get_layer_handles(other)
+            other_corners = (
+                other_handles[Canvas.HandleType.TOP_LEFT],
+                other_handles[Canvas.HandleType.TOP_RIGHT],
+                other_handles[Canvas.HandleType.BOTTOM_RIGHT],
+                other_handles[Canvas.HandleType.BOTTOM_LEFT],
+            )
+            other_orig_w = other.image.width() * other.pixel_size.width()
+            other_orig_h = other.image.height() * other.pixel_size.height()
+            other_center = QRectF(
+                other.position.x(), other.position.y(), other_orig_w, other_orig_h
+            ).center()
+
+            for pt in candidate_pts[:4]:
+                for opt in other_corners:
+                    tracker.update_x(opt.x() - pt.x(), opt.x())
+                    tracker.update_y(opt.y() - pt.y(), opt.y())
+
+            tracker.update_x(other_center.x() - candidate_pts[4].x(), other_center.x())
+            tracker.update_y(other_center.y() - candidate_pts[4].y(), other_center.y())
+
     def _snap_position(self, layer: Layer, candidate_pos: QPointF) -> QPointF:
-        """Snaps a layer's candidate position (evaluating corners and center)."""
+        """Snaps a layer's candidate position by evaluating corners and center."""
         if not self._state:
             return candidate_pos
 
         scale = self._state.zoom_factor * DEFAULT_SCALE_FACTOR
-        threshold_mm = 8 / scale
-
-        snap_grid = get_global_preferences().get_snap_to_grid()
-        snap_hoop = get_global_preferences().get_snap_to_hoop()
-        snap_layers = get_global_preferences().get_snap_to_layers()
-
+        prefs = get_global_preferences()
+        snap_grid = prefs.get_snap_to_grid()
+        snap_hoop = prefs.get_snap_to_hoop()
+        snap_layers = prefs.get_snap_to_layers()
         if not (snap_grid or snap_hoop or snap_layers):
             return candidate_pos
 
         orig_w = layer.image.width() * layer.pixel_size.width()
         orig_h = layer.image.height() * layer.pixel_size.height()
         rect_local = QRectF(0, 0, orig_w, orig_h)
-
         center_local = rect_local.center()
         transform = _center_rotation_transform(center_local, layer.rotation)
 
-        local_pts = [
+        local_pts = (
             transform.map(rect_local.topLeft()),
             transform.map(rect_local.topRight()),
             transform.map(rect_local.bottomRight()),
             transform.map(rect_local.bottomLeft()),
             center_local,
-        ]
-
+        )
         candidate_pts = [candidate_pos + p for p in local_pts]
 
-        best_dx = None
-        best_dy = None
-        snap_x_val = None
-        snap_y_val = None
-
-        def update_dx(delta, target_val):
-            nonlocal best_dx, snap_x_val
-            if abs(delta) <= threshold_mm and (best_dx is None or abs(delta) < abs(best_dx)):
-                best_dx = delta
-                snap_x_val = target_val
-
-        def update_dy(delta, target_val):
-            nonlocal best_dy, snap_y_val
-            if abs(delta) <= threshold_mm and (best_dy is None or abs(delta) < abs(best_dy)):
-                best_dy = delta
-                snap_y_val = target_val
-
+        tracker = _SnapTracker(threshold_mm=8 / scale)
         if snap_grid:
-            grid_size = get_global_preferences().get_grid_size_mm()
+            grid_size = prefs.get_grid_size_mm()
             for pt in candidate_pts:
                 near_x = round(pt.x() / grid_size) * grid_size
-                update_dx(near_x - pt.x(), near_x)
+                tracker.update_x(near_x - pt.x(), near_x)
                 near_y = round(pt.y() / grid_size) * grid_size
-                update_dy(near_y - pt.y(), near_y)
+                tracker.update_y(near_y - pt.y(), near_y)
 
         if snap_hoop:
             hoop_w = self._cached_hoop_size[0] * INCHES_TO_MM
             hoop_h = self._cached_hoop_size[1] * INCHES_TO_MM
-
             for pt in candidate_pts[:4]:
-                update_dx(0 - pt.x(), 0.0)
-                update_dx(hoop_w - pt.x(), hoop_w)
-                update_dy(0 - pt.y(), 0.0)
-                update_dy(hoop_h - pt.y(), hoop_h)
-
+                tracker.update_x(0.0 - pt.x(), 0.0)
+                tracker.update_x(hoop_w - pt.x(), hoop_w)
+                tracker.update_y(0.0 - pt.y(), 0.0)
+                tracker.update_y(hoop_h - pt.y(), hoop_h)
             center_pt = candidate_pts[4]
-            update_dx(hoop_w / 2 - center_pt.x(), hoop_w / 2)
-            update_dy(hoop_h / 2 - center_pt.y(), hoop_h / 2)
+            tracker.update_x(hoop_w / 2 - center_pt.x(), hoop_w / 2)
+            tracker.update_y(hoop_h / 2 - center_pt.y(), hoop_h / 2)
 
         if snap_layers:
-            for other in self._state.layers:
-                if other.uuid == layer.uuid or not other.visible:
-                    continue
-                other_handles = self._get_layer_handles(other)
-                other_pts = [
-                    other_handles[Canvas.HandleType.TOP_LEFT],
-                    other_handles[Canvas.HandleType.TOP_RIGHT],
-                    other_handles[Canvas.HandleType.BOTTOM_RIGHT],
-                    other_handles[Canvas.HandleType.BOTTOM_LEFT],
-                ]
-                other_orig_w = other.image.width() * other.pixel_size.width()
-                other_orig_h = other.image.height() * other.pixel_size.height()
-                other_rect = QRectF(
-                    other.position.x(), other.position.y(), other_orig_w, other_orig_h
-                )
-                other_pts.append(other_rect.center())
-
-                for pt in candidate_pts[:4]:
-                    for opt in other_pts[:4]:
-                        update_dx(opt.x() - pt.x(), opt.x())
-                        update_dy(opt.y() - pt.y(), opt.y())
-
-                update_dx(other_pts[4].x() - candidate_pts[4].x(), other_pts[4].x())
-                update_dy(other_pts[4].y() - candidate_pts[4].y(), other_pts[4].y())
+            self._snap_position_to_other_layers(layer, candidate_pts, tracker)
 
         snapped_pos = QPointF(candidate_pos)
-        if best_dx is not None:
-            snapped_pos.setX(candidate_pos.x() + best_dx)
-            self._snap_guide_x = snap_x_val
-        if best_dy is not None:
-            snapped_pos.setY(candidate_pos.y() + best_dy)
-            self._snap_guide_y = snap_y_val
-
+        if tracker.best_dx is not None:
+            snapped_pos.setX(candidate_pos.x() + tracker.best_dx)
+            self._snap_guide_x = tracker.guide_x
+        if tracker.best_dy is not None:
+            snapped_pos.setY(candidate_pos.y() + tracker.best_dy)
+            self._snap_guide_y = tracker.guide_y
         return snapped_pos
 
     @override
-    def mousePressEvent(self, event: QMouseEvent):
-        """
-        Handles mouse press events for panning, layer selection, and handle interaction.
-
-        Args:
-            event: The mouse event.
-        """
+    def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.MiddleButton:
             self._pan_last_pos = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
@@ -2287,23 +2263,18 @@ class Canvas(QWidget):
         if not self._state or not self._state.layers:
             event.ignore()
             return
-        if self._mode != Canvas.Mode.MOVE:
-            event.ignore()
-            return
-        if event.button() != Qt.LeftButton:
+        if self._mode != Canvas.Mode.MOVE or event.button() != Qt.LeftButton:
             event.ignore()
             return
 
         scale = self._state.zoom_factor * DEFAULT_SCALE_FACTOR
         pos_canvas = event.position() / scale
 
-        # Check handles of selected layer first
         selected_layer = self._state.selected_layer
         if selected_layer:
             handles = self._get_layer_handles(selected_layer)
             for handle_type, pt in handles.items():
-                dist = (pt - pos_canvas).manhattanLength() * scale  # distance in pixels
-                if dist < 8:  # 8 pixels tolerance
+                if (pt - pos_canvas).manhattanLength() * scale < 8:
                     event.accept()
                     self._active_handle = handle_type
                     self._mouse_start_coords = event.position()
@@ -2314,7 +2285,6 @@ class Canvas(QWidget):
                         self._mode_status = Canvas.ModeStatus.SCALING
                         self._start_pixel_size = selected_layer.pixel_size
                         self._start_position = selected_layer.position
-                        # Determine anchor (opposite corner)
                         anchor_map = {
                             Canvas.HandleType.TOP_LEFT: Canvas.HandleType.BOTTOM_RIGHT,
                             Canvas.HandleType.TOP_RIGHT: Canvas.HandleType.BOTTOM_LEFT,
@@ -2325,7 +2295,6 @@ class Canvas(QWidget):
                         self._global_anchor = handles[self._scale_anchor_type]
                     return
 
-        # If no handle hit, check if we hit any layer
         layer = self._get_layer_at_position(event.position())
         if layer:
             event.accept()
@@ -2335,196 +2304,140 @@ class Canvas(QWidget):
                 self.layer_selection_changed.emit(layer.uuid)
             self.update()
 
-    @override
-    def mouseMoveEvent(self, event: QMouseEvent):
-        """
-        Handles mouse move events for panning, moving, scaling, and rotating layers.
+    def _emit_cursor_position(self, pos: QPointF) -> None:
+        if not self._state:
+            return
+        scale = self._state.zoom_factor * DEFAULT_SCALE_FACTOR
+        pos_canvas = pos / scale
+        col: int | None = None
+        row: int | None = None
+        selected_layer = self._state.selected_layer
+        if selected_layer:
+            orig_w = selected_layer.image.width() * selected_layer.pixel_size.width()
+            orig_h = selected_layer.image.height() * selected_layer.pixel_size.height()
+            rect = QRectF(selected_layer.position.x(), selected_layer.position.y(), orig_w, orig_h)
+            transform = _center_rotation_transform(rect.center(), selected_layer.rotation)
+            inverse_transform, invertible = transform.inverted()
+            if invertible:
+                local_pos = inverse_transform.map(pos_canvas)
+                rel_x = local_pos.x() - selected_layer.position.x()
+                rel_y = local_pos.y() - selected_layer.position.y()
+                if 0 <= rel_x < orig_w and 0 <= rel_y < orig_h:
+                    col = int(rel_x / selected_layer.pixel_size.width())
+                    row = int(rel_y / selected_layer.pixel_size.height())
 
-        Args:
-            event: The mouse event.
-        """
-        if self._state:
-            scale = self._state.zoom_factor * DEFAULT_SCALE_FACTOR
-            pos_canvas = event.position() / scale
-            x_mm = pos_canvas.x()
-            y_mm = pos_canvas.y()
+        self.cursor_position_changed.emit(pos_canvas.x(), pos_canvas.y(), col, row)
 
-            col, row = None, None
-            selected_layer = self._state.selected_layer
-            if selected_layer:
-                orig_w = selected_layer.image.width() * selected_layer.pixel_size.width()
-                orig_h = selected_layer.image.height() * selected_layer.pixel_size.height()
-                rect = QRectF(
-                    selected_layer.position.x(), selected_layer.position.y(), orig_w, orig_h
-                )
-
-                transform = _center_rotation_transform(rect.center(), selected_layer.rotation)
-
-                inverse_transform, invertible = transform.inverted()
-                if invertible:
-                    local_pos = inverse_transform.map(pos_canvas)
-                    rel_x = local_pos.x() - selected_layer.position.x()
-                    rel_y = local_pos.y() - selected_layer.position.y()
-                    if 0 <= rel_x < orig_w and 0 <= rel_y < orig_h:
-                        col = int(rel_x / selected_layer.pixel_size.width())
-                        row = int(rel_y / selected_layer.pixel_size.height())
-
-            self.cursor_position_changed.emit(x_mm, y_mm, col, row)
-
+    def _handle_pan_move(self, event: QMouseEvent) -> bool:
         is_panning = (event.buttons() & Qt.MouseButton.MiddleButton) or (
             (event.buttons() & Qt.MouseButton.LeftButton) and getattr(self, "_space_held", False)
         )
-        if is_panning and self._pan_last_pos is not None:
-            # Find the parent QScrollArea to control its scrollbars
-            scroll_area = self
-            while scroll_area and not isinstance(scroll_area, QScrollArea):
-                scroll_area = scroll_area.parent()
+        if not is_panning or self._pan_last_pos is None:
+            return False
+        scroll_area = self._find_parent_scroll_area()
+        if scroll_area:
+            delta = event.position() - self._pan_last_pos
+            h_bar = scroll_area.horizontalScrollBar()
+            v_bar = scroll_area.verticalScrollBar()
+            h_bar.setValue(h_bar.value() - delta.x())
+            v_bar.setValue(v_bar.value() - delta.y())
+            self._pan_last_pos = event.position()
+            event.accept()
+            return True
+        return False
 
-            if scroll_area:
-                delta = event.position() - self._pan_last_pos
-                h_bar = scroll_area.horizontalScrollBar()
-                v_bar = scroll_area.verticalScrollBar()
-                h_bar.setValue(h_bar.value() - delta.x())
-                v_bar.setValue(v_bar.value() - delta.y())
-                self._pan_last_pos = event.position()
-                event.accept()
-                return
+    def _handle_drag_rotate(self, layer: Layer, event: QMouseEvent, scale: float) -> None:
+        orig_w = layer.image.width() * layer.pixel_size.width()
+        orig_h = layer.image.height() * layer.pixel_size.height()
+        center = QRectF(layer.position.x(), layer.position.y(), orig_w, orig_h).center()
 
-        if not self._state or not self._state.layers:
-            event.ignore()
+        v_start = self._mouse_start_coords / scale - center
+        v_curr = event.position() / scale - center
+        angle_start = math.degrees(math.atan2(v_start.y(), v_start.x()))
+        angle_curr = math.degrees(math.atan2(v_curr.y(), v_curr.x()))
+        new_rotation = self._start_rotation + (angle_curr - angle_start)
+
+        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            new_rotation = round(new_rotation / 15) * 15
+
+        self._rotation_preview = new_rotation - layer.rotation
+        self.update()
+
+    def _handle_drag_scale(self, layer: Layer, event: QMouseEvent, scale: float) -> None:
+        orig_w = layer.image.width() * layer.pixel_size.width()
+        orig_h = layer.image.height() * layer.pixel_size.height()
+        rect = QRectF(layer.position.x(), layer.position.y(), orig_w, orig_h)
+        transform = _center_rotation_transform(rect.center(), layer.rotation)
+        inverse_transform, invertible = transform.inverted()
+        if not invertible:
             return
-        if self._mode != Canvas.Mode.MOVE:
+
+        self._snap_guide_x = None
+        self._snap_guide_y = None
+        snapped_curr = self._snap_point(event.position() / scale, exclude_layer=layer)
+        local_mouse = inverse_transform.map(snapped_curr)
+        local_anchor = inverse_transform.map(self._global_anchor)
+
+        new_w = max(1.0, abs(local_mouse.x() - local_anchor.x()))
+        new_h = max(1.0, abs(local_mouse.y() - local_anchor.y()))
+        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            orig_ratio = orig_w / orig_h
+            if new_w / new_h > orig_ratio:
+                new_w = new_h * orig_ratio
+            else:
+                new_h = new_w / orig_ratio
+
+        self._scale_preview = QSizeF(new_w / orig_w, new_h / orig_h)
+        new_center_local = QPointF(new_w / 2, new_h / 2)
+
+        anchor_offsets = {
+            Canvas.HandleType.BOTTOM_RIGHT: QPointF(new_w, new_h),
+            Canvas.HandleType.BOTTOM_LEFT: QPointF(0, new_h),
+            Canvas.HandleType.TOP_RIGHT: QPointF(new_w, 0),
+            Canvas.HandleType.TOP_LEFT: QPointF(0, 0),
+        }
+        local_anchor_relative = anchor_offsets.get(self._scale_anchor_type, QPointF(0, 0))
+        v_anchor_local_new = local_anchor_relative - new_center_local
+        v_anchor_global_new = QTransform().rotate(layer.rotation).map(v_anchor_local_new)
+
+        new_position = self._global_anchor - v_anchor_global_new - new_center_local
+        self._position_preview_delta = new_position - layer.position
+        self.update()
+
+    @override
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        self._emit_cursor_position(event.position())
+        if self._handle_pan_move(event):
+            return
+
+        if not self._state or not self._state.layers or self._mode != Canvas.Mode.MOVE:
             event.ignore()
             return
 
         scale = self._state.zoom_factor * DEFAULT_SCALE_FACTOR
-
+        layer = self._state.selected_layer
         if self._mode_status == Canvas.ModeStatus.MOVING:
             event.accept()
-            layer = self._state.selected_layer
             if not layer:
                 return
             delta = event.position() - self._mouse_start_coords
             candidate_pos = layer.position + QPointF(delta.x() / scale, delta.y() / scale)
-
             self._snap_guide_x = None
             self._snap_guide_y = None
-
             snapped_pos = self._snap_position(layer, candidate_pos)
             self._mouse_delta = snapped_pos - layer.position
             self.update()
-
         elif self._mode_status == Canvas.ModeStatus.ROTATING:
             event.accept()
-            layer = self._state.selected_layer
-            if not layer:
-                return
-
-            # Calculate center in canvas coordinates
-            orig_w = layer.image.width() * layer.pixel_size.width()
-            orig_h = layer.image.height() * layer.pixel_size.height()
-            rect = QRectF(layer.position.x(), layer.position.y(), orig_w, orig_h)
-            center = rect.center()
-
-            start_pos_canvas = self._mouse_start_coords / scale
-            curr_pos_canvas = event.position() / scale
-
-            v_start = start_pos_canvas - center
-            v_curr = curr_pos_canvas - center
-
-            import math
-
-            angle_start = math.atan2(v_start.y(), v_start.x()) * 180 / math.pi
-            angle_curr = math.atan2(v_curr.y(), v_curr.x()) * 180 / math.pi
-
-            delta_angle = angle_curr - angle_start
-            new_rotation = self._start_rotation + delta_angle
-
-            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
-                # Snap to 15 degrees
-                new_rotation = round(new_rotation / 15) * 15
-
-            self._rotation_preview = new_rotation - layer.rotation
-            self.update()
-
+            if layer:
+                self._handle_drag_rotate(layer, event, scale)
         elif self._mode_status == Canvas.ModeStatus.SCALING:
             event.accept()
-            layer = self._state.selected_layer
-            if not layer:
-                return
-
-            orig_w = layer.image.width() * layer.pixel_size.width()
-            orig_h = layer.image.height() * layer.pixel_size.height()
-            rect = QRectF(layer.position.x(), layer.position.y(), orig_w, orig_h)
-
-            transform = QTransform()
-            transform.translate(rect.center().x(), rect.center().y())
-            transform.rotate(layer.rotation)
-            transform.translate(-rect.center().x(), -rect.center().y())
-
-            inverse_transform, invertible = transform.inverted()
-            if not invertible:
-                return
-
-            curr_pos_canvas = event.position() / scale
-
-            self._snap_guide_x = None
-            self._snap_guide_y = None
-
-            snapped_curr = self._snap_point(curr_pos_canvas, exclude_layer=layer)
-            local_mouse = inverse_transform.map(snapped_curr)
-            local_anchor = inverse_transform.map(self._global_anchor)
-
-            # New local width and height
-            new_w = abs(local_mouse.x() - local_anchor.x())
-            new_h = abs(local_mouse.y() - local_anchor.y())
-
-            # Prevent zero size
-            new_w = max(1.0, new_w)
-            new_h = max(1.0, new_h)
-
-            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
-                # Lock aspect ratio
-                orig_ratio = orig_w / orig_h
-                if new_w / new_h > orig_ratio:
-                    new_w = new_h * orig_ratio
-                else:
-                    new_h = new_w / orig_ratio
-
-            # Scale preview multipliers
-            self._scale_preview = QSizeF(new_w / orig_w, new_h / orig_h)
-
-            # Calculate new position to keep anchor fixed
-            new_center_local = QPointF(new_w / 2, new_h / 2)
-
-            local_anchor_relative = QPointF(0, 0)
-            if self._scale_anchor_type == Canvas.HandleType.BOTTOM_RIGHT:
-                local_anchor_relative = QPointF(new_w, new_h)
-            elif self._scale_anchor_type == Canvas.HandleType.BOTTOM_LEFT:
-                local_anchor_relative = QPointF(0, new_h)
-            elif self._scale_anchor_type == Canvas.HandleType.TOP_RIGHT:
-                local_anchor_relative = QPointF(new_w, 0)
-            elif self._scale_anchor_type == Canvas.HandleType.TOP_LEFT:
-                local_anchor_relative = QPointF(0, 0)
-
-            v_anchor_local_new = local_anchor_relative - new_center_local
-
-            rot_transform = QTransform().rotate(layer.rotation)
-            v_anchor_global_new = rot_transform.map(v_anchor_local_new)
-
-            new_position = self._global_anchor - v_anchor_global_new - new_center_local
-            self._position_preview_delta = new_position - layer.position
-
-            self.update()
+            if layer:
+                self._handle_drag_scale(layer, event, scale)
 
     @override
-    def mouseReleaseEvent(self, event: QMouseEvent):
-        """
-        Handles mouse release events to finalize transformations (move, scale, rotate).
-
-        Args:
-            event: The mouse event.
-        """
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.MiddleButton or (
             event.button() == Qt.MouseButton.LeftButton
             and self._pan_last_pos is not None
@@ -2538,16 +2451,13 @@ class Canvas(QWidget):
             event.accept()
             return
 
-        if not self._state or not self._state.layers:
-            event.ignore()
-            return
-        if self._mode != Canvas.Mode.MOVE:
-            event.ignore()
-            return
-        if self._mode_status == Canvas.ModeStatus.IDLE:
-            event.ignore()
-            return
-        if event.button() != Qt.LeftButton:
+        if (
+            not self._state
+            or not self._state.layers
+            or self._mode != Canvas.Mode.MOVE
+            or self._mode_status == Canvas.ModeStatus.IDLE
+            or event.button() != Qt.LeftButton
+        ):
             event.ignore()
             return
         event.accept()
@@ -2557,36 +2467,26 @@ class Canvas(QWidget):
             self._mode_status = Canvas.ModeStatus.IDLE
             return
 
-        if self._mode_status == Canvas.ModeStatus.MOVING:
-            self._mode_status = Canvas.ModeStatus.IDLE
+        status = self._mode_status
+        self._mode_status = Canvas.ModeStatus.IDLE
+        if status == Canvas.ModeStatus.MOVING:
             new_pos = layer.position + self._mouse_delta
             self._mouse_delta = QPointF(0.0, 0.0)
             self.position_changed.emit(new_pos)
-
-        elif self._mode_status == Canvas.ModeStatus.ROTATING:
-            self._mode_status = Canvas.ModeStatus.IDLE
+        elif status == Canvas.ModeStatus.ROTATING:
             new_rotation = int(layer.rotation + self._rotation_preview) % 360
-            if new_rotation < 0:
-                new_rotation += 360
-
             self._rotation_preview = 0.0
-
             props = copy.deepcopy(layer.properties)
             props.rotation = new_rotation
             self._state.set_layer_properties(layer, props)
-
-        elif self._mode_status == Canvas.ModeStatus.SCALING:
-            self._mode_status = Canvas.ModeStatus.IDLE
-
+        elif status == Canvas.ModeStatus.SCALING:
             new_pixel_size = (
                 layer.pixel_size.width() * self._scale_preview.width(),
                 layer.pixel_size.height() * self._scale_preview.height(),
             )
             new_position = layer.position + self._position_preview_delta
-
             self._scale_preview = QSizeF(1.0, 1.0)
             self._position_preview_delta = QPointF(0.0, 0.0)
-
             props = copy.deepcopy(layer.properties)
             props.pixel_size = new_pixel_size
             props.position = (new_position.x(), new_position.y())
@@ -2600,13 +2500,7 @@ class Canvas(QWidget):
         self.update()
 
     @override
-    def mouseDoubleClickEvent(self, event: QMouseEvent):
-        """
-        Handles mouse double-click events to select and interact with layers.
-
-        Args:
-            event: The mouse event.
-        """
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         layer = self._get_layer_at_position(event.position())
         if layer:
             self.layer_double_clicked.emit(layer.uuid)
@@ -2615,19 +2509,12 @@ class Canvas(QWidget):
             event.ignore()
 
     @override
-    def leaveEvent(self, event):
-        """Clears the cursor position display when the mouse leaves the canvas."""
+    def leaveEvent(self, event: QEvent) -> None:
         self.cursor_position_changed.emit(None, None, None, None)
         super().leaveEvent(event)
 
     @override
     def sizeHint(self) -> QSize:
-        """
-        Provides a recommended size for the widget.
-
-        Returns:
-            The recommended size.
-        """
         raw_hw = float(self._cached_hoop_size[0]) if self._cached_hoop_size else 7.0
         raw_hh = float(self._cached_hoop_size[1]) if self._cached_hoop_size else 5.0
         hoop_w_in = raw_hw if math.isfinite(raw_hw) and raw_hw > 0.0 else 7.0
@@ -2654,11 +2541,9 @@ class Canvas(QWidget):
             orig_h = layer.image.height() * ph
             rot_w, rot_h = image_utils.rotated_rectangle_dimensions(orig_w, orig_h, rot)
 
-            # Compensates anchor point issues.
-            # Rotation is done from center, but position is from top-left
+            # Compensates anchor point: rotation is around center, position is top-left.
             diff_w = (orig_w - rot_w) / 2
             diff_h = (orig_h - rot_h) / 2
-
             w = px - diff_w + rot_w
             h = py - diff_h + rot_h
             if math.isfinite(w):
@@ -2674,43 +2559,19 @@ class Canvas(QWidget):
             max(1, min(65536, round((max_h + margin) * zoom * DEFAULT_SCALE_FACTOR))),
         )
 
-    #
-    # Public
-    #
-    def on_preferences_updated(self):
-        """Updates the preference cache."""
+    def on_preferences_updated(self) -> None:
+        """Refreshes cached colors, hoop size, and visibility from state or preferences."""
         prefs = get_global_preferences()
-        self._cached_handle_color = QColor(prefs.get_canvas_handle_color_name())
+        self._init_cached_appearance(prefs)
 
-        if self._state:
-            self._cached_hoop_size = self._state.hoop_size
-            self._cached_hoop_visible = self._state.hoop_visible
-            self._cached_hoop_color = QColor(self._state.hoop_color)
-            self._cached_canvas_background_color = QColor(self._state.canvas_background_color)
-            self._cached_partition_background_color = QColor(self._state.partition_background_color)
-        else:
-            self._cached_hoop_visible = prefs.get_hoop_visible()
-            self._cached_hoop_size = prefs.get_hoop_size()
-            self._cached_hoop_color = QColor(prefs.get_hoop_color_name())
-            self._cached_canvas_background_color = QColor(prefs.get_canvas_background_color_name())
-            self._cached_partition_background_color = QColor(
-                prefs.get_partition_background_color_name()
-            )
-
-    def recalculate_fixed_size(self):
+    def recalculate_fixed_size(self) -> None:
         """Recalculates the fixed size of the canvas."""
         self.updateGeometry()
-        new_size = self.sizeHint()
-        self.setFixedSize(new_size)
+        self.setFixedSize(self.sizeHint())
         self.update()
 
     def render_to_qimage(self) -> QImage | None:
-        """
-        Renders the canvas to a QImage honoring the active ViewMode without selection handles.
-
-        Returns:
-            The rendered QImage, or None if the state is not available.
-        """
+        """Renders the canvas to a QImage honoring ViewMode, or None if no state is attached."""
         if self._state is None:
             return None
         if self._view_mode != ViewMode.PIXEL:
@@ -2734,15 +2595,15 @@ class Canvas(QWidget):
         max_stitches: int | None = None,
         show_hoop: bool = False,
     ) -> QImage | None:
-        """Render a stateless preview image for ``view_mode`` without mutating ``Canvas``.
+        """Renders a stateless preview QImage for `view_mode`, or None if no state is attached.
 
         Args:
-            view_mode: Target rendering mode (``PIXEL``, ``REALISTIC_STITCH``, or ``TECHNICAL_STITCH``).
+            view_mode: Target rendering mode (`PIXEL`, `REALISTIC_STITCH`, or `TECHNICAL_STITCH`).
             max_stitches: Optional stitch cutoff count for partial playback preview.
             show_hoop: Whether to include the embroidery hoop boundary overlay.
 
         Returns:
-            Rendered ``QImage``, or ``None`` when no project state is attached.
+            Rendered `QImage`, or `None` when no project state is attached.
         """
         if self._state is None:
             return None
@@ -2846,15 +2707,18 @@ class Canvas(QWidget):
         return self._stitch_cache
 
     @property
-    def state(self) -> State:
-        """The application state."""
+    def state(self) -> State | None:
+        """The active application document state, or `None` when detached."""
         return self._state
 
     @state.setter
-    def state(self, value: State) -> None:
+    def state(self, value: State | None) -> None:
         self._disconnect_state_signals(self._state)
         self._state = value
-        self._stitch_cache.bind_state(value)
+        if value is not None:
+            self._stitch_cache.bind_state(value)
+        else:
+            self._stitch_cache.unbind_state()
         self._connect_state_signals(value)
         self.on_preferences_updated()
         self.recalculate_fixed_size()
