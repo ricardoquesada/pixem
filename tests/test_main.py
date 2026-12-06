@@ -1,12 +1,14 @@
 # Pixem
 # Copyright 2026 - Ricardo Quesada
 
+import io
+import logging
 import os
 import sys
 import tempfile
 import time
 import unittest
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, redirect_stdout
 from unittest.mock import create_autospec, patch
 
 # Ensure src is in path
@@ -15,6 +17,8 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 from PySide6.QtCore import QCoreApplication, QSettings
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
+
+from about_dialog import VERSION
 
 import canvas
 import main as app_main
@@ -99,6 +103,43 @@ class TestMainArgParsing(unittest.TestCase):
                 main()
 
             mock_main_window.assert_called_once_with(filename=test_file)
+
+    def test_install_translators_parents_both_translators(self):
+        mock_app = create_autospec(QApplication, instance=True)
+        with patch.object(app_main, "QTranslator", autospec=True) as mock_qtranslator:
+            mock_qtranslator.return_value.load.return_value = True
+            app_main._install_translators(mock_app)
+
+        self.assertEqual(mock_qtranslator.call_count, 2)
+        for call in mock_qtranslator.call_args_list:
+            self.assertEqual(call.args, (mock_app,))
+
+    def test_configure_application_sets_desktop_name_and_version(self):
+        mock_app = create_autospec(QApplication, instance=True)
+        app_main._configure_application(mock_app)
+
+        mock_app.setDesktopFileName.assert_called_once_with("pixem")
+        mock_app.setApplicationVersion.assert_called_once_with(VERSION)
+
+    def test_configure_logging_defaults_to_info_and_supports_debug(self):
+        with patch.object(logging, "basicConfig") as mock_basic_config:
+            app_main._configure_logging()
+            self.assertEqual(mock_basic_config.call_args.kwargs["level"], logging.INFO)
+
+            app_main._configure_logging(debug=True)
+            self.assertEqual(mock_basic_config.call_args.kwargs["level"], logging.DEBUG)
+
+    def test_version_flag_prints_version_and_exits_zero(self):
+        stdout_buf = io.StringIO()
+        with (
+            patch.object(sys, "argv", ["main.py", "--version"]),
+            redirect_stdout(stdout_buf),
+            self.assertRaises(SystemExit) as exc_ctx,
+        ):
+            app_main._parse_args()
+
+        self.assertEqual(exc_ctx.exception.code, 0)
+        self.assertEqual(stdout_buf.getvalue().strip(), f"Pixem {VERSION}")
 
 
 class TestMainWindowOpenFile(unittest.TestCase):

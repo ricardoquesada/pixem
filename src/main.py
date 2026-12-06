@@ -12,6 +12,7 @@ from PySide6.QtCore import QLibraryInfo, QLocale, QTranslator
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
+from about_dialog import VERSION
 from main_window import MainWindow
 from res import rc_resources  # noqa: F401
 
@@ -23,21 +24,23 @@ _TRANSLATION_PATHS = {
 }
 
 
-def _configure_logging() -> None:
+def _configure_logging(debug: bool = False) -> None:
     """Configures root application logging format and verbosity."""
     logging.basicConfig(
-        level=logging.DEBUG,
+        level=logging.DEBUG if debug else logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 
 
 def _parse_args() -> argparse.Namespace:
-    """Parses command-line flags for file opening and optional MCP server."""
+    """Parses command-line flags for file opening, diagnostics, and optional MCP server."""
     parser = argparse.ArgumentParser(description="Pixem")
     parser.add_argument("file", nargs="?", help="Pixem project or image file to open")
     parser.add_argument("--mcp", action="store_true", help="Start MCP Server")
     parser.add_argument("--mcp-port", type=int, default=8123, help="MCP Server Port")
+    parser.add_argument("--debug", action="store_true", help="Enable debug logging")
+    parser.add_argument("--version", action="version", version=f"Pixem {VERSION}")
     return parser.parse_args()
 
 
@@ -52,7 +55,7 @@ def _install_translators(app: QApplication) -> None:
     logger.info("Detected language: %s", lang_code)
 
     translation_path = _TRANSLATION_PATHS.get(lang_code, _TRANSLATION_PATHS["en"])
-    app_translator = QTranslator()
+    app_translator = QTranslator(app)
     if not app_translator.load(translation_path):
         logger.warning("Failed to load: %s", translation_path)
     else:
@@ -63,7 +66,8 @@ def _configure_application(app: QApplication) -> None:
     """Applies Pixem desktop metadata and application icon to ``app``."""
     app.setApplicationName("Pixem")
     app.setApplicationDisplayName("Pixem")
-    app.setDesktopFileName("Pixem")
+    app.setApplicationVersion(VERSION)
+    app.setDesktopFileName("pixem")
     app.setOrganizationName("RetroMoe")
     app.setOrganizationDomain("retro.moe")
     app.setWindowIcon(QIcon(":/icons/pixem.png"))
@@ -84,8 +88,8 @@ def _start_mcp_server(window: MainWindow, port: int) -> None:
 
 def main() -> None:
     """Initializes logging, Qt application, translations, and the main window."""
-    _configure_logging()
     args = _parse_args()
+    _configure_logging(debug=args.debug)
 
     app = QApplication(sys.argv)
     _install_translators(app)
