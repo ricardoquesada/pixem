@@ -1686,9 +1686,7 @@ class MainWindow(QMainWindow):
         )
         if reply == QMessageBox.StandardButton.Save:
             return not self._save_document(doc)
-        if reply == QMessageBox.StandardButton.Discard:
-            return False
-        return True
+        return reply != QMessageBox.StandardButton.Discard
 
     def _process_double_click_on_layer(self, layer_uuid: str) -> None:
         if self.state is None:
