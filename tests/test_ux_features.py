@@ -896,6 +896,64 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
         )
         _send_key(canvas, QKeyEvent.Type.KeyPress, Qt.Key.Key_Escape)
         self.assertEqual(canvas._mode_status, Canvas.ModeStatus.IDLE)
+
+    def test_layers_dock_checkbox_dimming_unselected_rename_and_opacity_spinbox(self) -> None:
+        win = MainWindow()
+        self.addCleanup(_cleanup_window, win)
+        state = _make_sample_state()
+        layer_a = state.layers[0]
+
+        img_b = QImage(2, 2, QImage.Format.Format_ARGB32)
+        img_b.fill(QColor("#00ff00"))
+        layer_b = Layer(img_b)
+        layer_b.properties = LayerProperties(name="Villain")
+        state.add_layer(layer_b)
+        state.undo_stack.clear()
+
+        win._create_document(state)
+        QApplication.processEvents()
+
+        # Checkboxes exist and toggle visibility undoably.
+        item_a = win._find_layer_list_item(layer_a.uuid)
+        item_b = win._find_layer_list_item(layer_b.uuid)
+        self.assertIsNotNone(item_a)
+        self.assertIsNotNone(item_b)
+        if item_a is None or item_b is None:
+            self.fail("Expected layer list items for both layers")
+        self.assertEqual(item_a.checkState(), Qt.CheckState.Checked)
+
+        item_a.setCheckState(Qt.CheckState.Unchecked)
+        self.assertFalse(layer_a.visible)
+        self.assertTrue(item_a.font().italic())
+
+        # Rename unselected layer_a via state while layer_b stays selected; row text must update.
+        win._layer_list.setCurrentItem(item_b)
+        renamed_props = LayerProperties(
+            name="Renamed Hero",
+            position=layer_a.properties.position,
+            pixel_size=layer_a.properties.pixel_size,
+            visible=False,
+        )
+        state.set_layer_properties(layer_a, renamed_props)
+        self.assertEqual(item_a.text(), "Renamed Hero")
+
+        # Opacity spinbox syncs with slider and coalesces undo commands; spinboxes disable tracking.
+        for spinbox in (
+            win._position_x_spinbox,
+            win._position_y_spinbox,
+            win._pixel_width_spinbox,
+            win._pixel_height_spinbox,
+            win._rotation_spinbox,
+            win._opacity_spinbox,
+        ):
+            self.assertFalse(spinbox.keyboardTracking())
+
+        state.undo_stack.clear()
+        win._opacity_spinbox.setValue(60)
+        win._opacity_spinbox.setValue(40)
+        self.assertAlmostEqual(layer_b.opacity, 0.4)
+        self.assertEqual(win._opacity_slider.value(), 40)
+        self.assertEqual(state.undo_stack.count(), 1)
         self.assertEqual(state.undo_stack.count(), 0)
         self.assertEqual(layer.position, orig_pos)
         self.assertEqual(layer.pixel_size, orig_pixel_size)

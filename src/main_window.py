@@ -36,6 +36,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
+    QBrush,
     QCloseEvent,
     QColor,
     QDragEnterEvent,
@@ -44,6 +45,7 @@ from PySide6.QtGui import (
     QIcon,
     QImage,
     QKeySequence,
+    QPalette,
     QPixmap,
     QUndoGroup,
     QUndoStack,
@@ -788,6 +790,7 @@ class MainWindow(QMainWindow):
         self._layer_list.setDragDropMode(QListWidget.InternalMove)
         self._layer_list.model().rowsMoved.connect(self._on_layer_rows_moved)
         self._layer_list.currentItemChanged.connect(self._on_layer_current_item_changed)
+        self._layer_list.itemChanged.connect(self._on_layer_list_item_changed)
         self._layer_list.itemDoubleClicked.connect(self._on_layer_item_double_clicked)
         self._layer_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._layer_list.customContextMenuRequested.connect(self._on_layer_list_context_menu)
@@ -1458,11 +1461,37 @@ class MainWindow(QMainWindow):
             )
             item.setIcon(QIcon(QPixmap.fromImage(thumb_img)))
 
+    def _find_layer_list_item(self, layer_uuid: str) -> QListWidgetItem | None:
+        """Returns the layer list item for ``layer_uuid``, or None if absent."""
+        for i in range(self._layer_list.count()):
+            item = self._layer_list.item(i)
+            if item.data(Qt.ItemDataRole.UserRole) == layer_uuid:
+                return item
+        return None
+
+    def _sync_layer_list_item(self, item: QListWidgetItem, layer: Layer) -> None:
+        """Updates ``item`` text, check state, and dimmed styling from ``layer``."""
+        item.setText(layer.name or "")
+        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+        item.setCheckState(Qt.CheckState.Checked if layer.visible else Qt.CheckState.Unchecked)
+        font = item.font()
+        font.setItalic(not layer.visible)
+        item.setFont(font)
+        if layer.visible:
+            item.setForeground(QBrush())
+        else:
+            item.setForeground(
+                self._layer_list.palette().brush(
+                    QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text
+                )
+            )
+
     def _create_layer_list_item(self, layer: Layer) -> QListWidgetItem:
-        """Creates a QListWidgetItem for a layer, including its thumbnail icon."""
-        item = QListWidgetItem(layer.name)
-        item.setData(Qt.UserRole, layer.uuid)
+        """Creates a layer list item with its thumbnail icon and visibility."""
+        item = QListWidgetItem(layer.name or "")
+        item.setData(Qt.ItemDataRole.UserRole, layer.uuid)
         self._update_layer_list_item_icon(item, layer)
+        self._sync_layer_list_item(item, layer)
         return item
 
     def _populate_partitions(self, layer: Layer):
@@ -2404,6 +2433,24 @@ class MainWindow(QMainWindow):
                     break
         self.state.reorder_layers(new_layers)
 
+    @Slot(QListWidgetItem)
+    def _on_layer_list_item_changed(self, item: QListWidgetItem) -> None:
+        """Toggles layer visibility via the undo stack when checked."""
+        if self.state is None:
+            return
+        layer_uuid = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(layer_uuid, str):
+            return
+        layer = self.state.get_layer_for_uuid(layer_uuid)
+        if layer is None:
+            return
+        checked = item.checkState() == Qt.CheckState.Checked
+        if layer.visible == checked:
+            return
+        props = copy.deepcopy(layer.properties)
+        props.visible = checked
+        self.state.set_layer_properties(layer, props)
+
     @Slot()
     def _on_layer_item_double_clicked(self, item: QListWidgetItem):
         """Slot for when a layer item is double-clicked.
@@ -2962,17 +3009,13 @@ class MainWindow(QMainWindow):
             logger.warning("Unexpected state. Should not be none")
             return
 
+        item = self._find_layer_list_item(layer.uuid)
+        if item is not None:
+            with block_signals(self._layer_list):
+                self._sync_layer_list_item(item, layer)
+
         if self.state.selected_layer == layer:
             self._populate_property_editor(layer.properties)
-
-            # Update Layer Name. Could have been changed from the editor
-            item = self._layer_list.item(self._layer_list.currentRow())
-            if item and item.data(Qt.UserRole) == layer.uuid:
-                item.setText(layer.name)
-        else:
-            # It is possible that the changed layer is not the selected one.
-            # Probably to an "undo" command.
-            pass
 
         self._refresh_active_stitch_plan()
         self._update_qactions()
@@ -3195,11 +3238,10 @@ class MainWindow(QMainWindow):
         Args:
             layer: The layer whose pixels have changed.
         """
-        for i in range(self._layer_list.count()):
-            item = self._layer_list.item(i)
-            if item.data(Qt.UserRole) == layer.uuid:
+        with block_signals(self._layer_list):
+            item = self._find_layer_list_item(layer.uuid)
+            if item is not None:
                 self._update_layer_list_item_icon(item, layer)
-                break
 
         item = self._layer_list.currentItem()
         if item and item.data(Qt.UserRole) == layer.uuid:
