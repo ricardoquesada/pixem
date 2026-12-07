@@ -799,6 +799,124 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
         win._tab_widget.setCurrentWidget(doc2)
         self.assertFalse(win._show_hoop_action.isChecked())
 
+    def test_hidden_layer_handles_ignored_hover_cursors_and_escape_cancels_drag(self) -> None:
+        state = _make_sample_state()
+        layer = state.selected_layer
+        self.assertIsNotNone(layer)
+        if layer is None:
+            self.fail("Expected a selected layer in sample state")
+
+        canvas = Canvas(state)
+        self.addCleanup(canvas.stitch_cache.cleanup)
+        scale = state.zoom_factor * DEFAULT_SCALE_FACTOR
+
+        # Hovering corner handle sets diagonal resize cursor; rotation handle sets pointing hand.
+        handles = canvas._get_layer_handles(layer)
+        top_left_px = handles[Canvas.HandleType.TOP_LEFT] * scale
+        rotation_px = handles[Canvas.HandleType.ROTATION] * scale
+        inside_px = QPointF(
+            (layer.position.x() + 2.0) * scale,
+            (layer.position.y() + 1.0) * scale,
+        )
+        outside_px = QPointF(2.0, 2.0)
+
+        _send_mouse(
+            canvas,
+            QMouseEvent.Type.MouseMove,
+            top_left_px,
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton,
+        )
+        self.assertEqual(canvas.cursor().shape(), Qt.CursorShape.SizeFDiagCursor)
+
+        _send_mouse(
+            canvas,
+            QMouseEvent.Type.MouseMove,
+            rotation_px,
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton,
+        )
+        self.assertEqual(canvas.cursor().shape(), Qt.CursorShape.PointingHandCursor)
+
+        _send_mouse(
+            canvas,
+            QMouseEvent.Type.MouseMove,
+            inside_px,
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton,
+        )
+        self.assertEqual(canvas.cursor().shape(), Qt.CursorShape.SizeAllCursor)
+
+        _send_mouse(
+            canvas,
+            QMouseEvent.Type.MouseMove,
+            outside_px,
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton,
+        )
+        self.assertEqual(canvas.cursor().shape(), Qt.CursorShape.ArrowCursor)
+
+        # Rotating 45 deg rotates TOP_LEFT from diagonal (45 deg) to vertical (90 deg).
+        rotated_props = LayerProperties(
+            name=layer.name,
+            position=layer.properties.position,
+            pixel_size=layer.properties.pixel_size,
+            rotation=45,
+        )
+        state.set_layer_properties(layer, rotated_props)
+        rotated_top_left_px = canvas._get_layer_handles(layer)[Canvas.HandleType.TOP_LEFT] * scale
+        _send_mouse(
+            canvas,
+            QMouseEvent.Type.MouseMove,
+            rotated_top_left_px,
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton,
+        )
+        self.assertEqual(canvas.cursor().shape(), Qt.CursorShape.SizeVerCursor)
+        state.undo_stack.undo()
+        state.undo_stack.clear()
+
+        # Dragging a corner handle then pressing Esc cancels without pushing an undo command.
+        orig_pos = layer.position
+        orig_pixel_size = layer.pixel_size
+        _send_mouse(
+            canvas,
+            QMouseEvent.Type.MouseButtonPress,
+            top_left_px,
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+        )
+        self.assertEqual(canvas._mode_status, Canvas.ModeStatus.SCALING)
+        _send_mouse(
+            canvas,
+            QMouseEvent.Type.MouseMove,
+            top_left_px + QPointF(15.0, 15.0),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.LeftButton,
+        )
+        _send_key(canvas, QKeyEvent.Type.KeyPress, Qt.Key.Key_Escape)
+        self.assertEqual(canvas._mode_status, Canvas.ModeStatus.IDLE)
+        self.assertEqual(state.undo_stack.count(), 0)
+        self.assertEqual(layer.position, orig_pos)
+        self.assertEqual(layer.pixel_size, orig_pixel_size)
+
+        # Hidden layer handles must not be clickable.
+        props = LayerProperties(
+            name=layer.name,
+            position=layer.properties.position,
+            pixel_size=layer.properties.pixel_size,
+            visible=False,
+        )
+        state.set_layer_properties(layer, props)
+        _send_mouse(
+            canvas,
+            QMouseEvent.Type.MouseButtonPress,
+            top_left_px,
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+        )
+        self.assertEqual(canvas._mode_status, Canvas.ModeStatus.IDLE)
+
 
 if __name__ == "__main__":
     unittest.main()

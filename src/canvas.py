@@ -6,6 +6,7 @@ import contextlib
 import copy
 import logging
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import IntEnum, auto
 from types import MappingProxyType
@@ -74,6 +75,7 @@ MAX_ZOOM_FACTOR = 12.0
 MAX_FIT_ZOOM_FACTOR = 4.0
 ZOOM_STEP_FACTOR = 1.25
 INTERACTIVE_ZOOM_SETTLE_MS = 120
+HANDLE_HIT_RADIUS_PX = 8.0
 NUDGE_STEP_MM = 0.5
 NUDGE_SHIFT_STEP_MM = 5.0
 _NUDGE_KEY_DELTAS = MappingProxyType(
@@ -412,6 +414,15 @@ class Canvas(QWidget):
         BOTTOM_LEFT = 3
         BOTTOM_RIGHT = 4
         ROTATION = 5
+
+    _SCALE_ANCHOR_MAP: Mapping[HandleType, HandleType] = MappingProxyType(
+        {
+            HandleType.TOP_LEFT: HandleType.BOTTOM_RIGHT,
+            HandleType.TOP_RIGHT: HandleType.BOTTOM_LEFT,
+            HandleType.BOTTOM_LEFT: HandleType.TOP_RIGHT,
+            HandleType.BOTTOM_RIGHT: HandleType.TOP_LEFT,
+        }
+    )
 
     class ModeStatus(IntEnum):
         """Current interactive manipulation state of the canvas."""
@@ -1851,6 +1862,11 @@ class Canvas(QWidget):
                 self._clear_hovered_stitch()
                 self.update()
             event.accept()
+        elif key == Qt.Key.Key_Escape:
+            if self.cancel_active_interaction():
+                event.accept()
+            else:
+                super().keyPressEvent(event)
         elif (
             key in _NUDGE_KEY_DELTAS
             and not (
@@ -1894,11 +1910,95 @@ class Canvas(QWidget):
     @override
     def focusOutEvent(self, event: QFocusEvent) -> None:
         self._space_held = False
-        self.unsetCursor()
+        self._pan_last_pos = None
+        if not self.cancel_active_interaction():
+            self.unsetCursor()
         if self._quick_peek_pixel_active:
             self._quick_peek_pixel_active = False
             self.update()
         super().focusOutEvent(event)
+
+    def cancel_active_interaction(self) -> bool:
+        """Aborts an in-progress move, scale, or rotation drag without committing.
+
+        Returns:
+            ``True`` if an active drag/scale/rotate preview was canceled, ``False``
+            if the canvas was already idle.
+        """
+        if self._mode_status == Canvas.ModeStatus.IDLE:
+            return False
+        self._mode_status = Canvas.ModeStatus.IDLE
+        self._active_handle = Canvas.HandleType.NONE
+        self._mouse_start_coords = QPointF(0.0, 0.0)
+        self._mouse_delta = QPointF(0.0, 0.0)
+        self._scale_preview = QSizeF(1.0, 1.0)
+        self._position_preview_delta = QPointF(0.0, 0.0)
+        self._rotation_preview = 0.0
+        self._snap_guide_x = None
+        self._snap_guide_y = None
+        if not self._space_held:
+            self.unsetCursor()
+        self.update()
+        return True
+
+    def _handle_at_canvas_pos(
+        self,
+        pos_canvas: QPointF,
+        scale: float,
+        handles: Mapping[HandleType, QPointF] | None = None,
+    ) -> HandleType:
+        """Returns the visible selected-layer handle at ``pos_canvas``, or ``NONE``."""
+        if self._state is None:
+            return Canvas.HandleType.NONE
+        selected_layer = self._state.selected_layer
+        if selected_layer is None or not selected_layer.visible:
+            return Canvas.HandleType.NONE
+        resolved_handles = (
+            handles if handles is not None else self._get_layer_handles(selected_layer)
+        )
+        for handle_type, handle_pos in resolved_handles.items():
+            if (handle_pos - pos_canvas).manhattanLength() * scale < HANDLE_HIT_RADIUS_PX:
+                return handle_type
+        return Canvas.HandleType.NONE
+
+    def _cursor_for_handle(self, handle: HandleType, rotation_deg: float) -> Qt.CursorShape:
+        """Returns the cursor shape matching ``handle`` rotated by ``rotation_deg``."""
+        if handle == Canvas.HandleType.ROTATION:
+            return Qt.CursorShape.PointingHandCursor
+        base_angle = (
+            45.0
+            if handle in (Canvas.HandleType.TOP_LEFT, Canvas.HandleType.BOTTOM_RIGHT)
+            else 135.0
+        )
+        angle = (base_angle + rotation_deg) % 180.0
+        if angle < 22.5 or angle >= 157.5:
+            return Qt.CursorShape.SizeHorCursor
+        if angle < 67.5:
+            return Qt.CursorShape.SizeFDiagCursor
+        if angle < 112.5:
+            return Qt.CursorShape.SizeVerCursor
+        return Qt.CursorShape.SizeBDiagCursor
+
+    def _update_hover_cursor(self, pos: QPointF) -> None:
+        """Updates the canvas cursor to match hovered handles or movable layers."""
+        if (
+            self._space_held
+            or self._pan_last_pos is not None
+            or self._mode_status != Canvas.ModeStatus.IDLE
+        ):
+            return
+        if self._state is None or self._mode != Canvas.Mode.MOVE:
+            self.unsetCursor()
+            return
+        scale = self._state.zoom_factor * DEFAULT_SCALE_FACTOR
+        handle = self._handle_at_canvas_pos(pos / scale, scale)
+        if handle != Canvas.HandleType.NONE and self._state.selected_layer is not None:
+            self.setCursor(self._cursor_for_handle(handle, self._state.selected_layer.rotation))
+            return
+        if self._get_layer_at_position(pos) is not None:
+            self.setCursor(Qt.CursorShape.SizeAllCursor)
+            return
+        self.unsetCursor()
 
     @override
     def wheelEvent(self, event: QWheelEvent) -> None:
@@ -2168,29 +2268,23 @@ class Canvas(QWidget):
         pos_canvas = event.position() / scale
 
         selected_layer = self._state.selected_layer
-        if selected_layer:
+        if selected_layer is not None and selected_layer.visible:
             handles = self._get_layer_handles(selected_layer)
-            for handle_type, pt in handles.items():
-                if (pt - pos_canvas).manhattanLength() * scale < 8:
-                    event.accept()
-                    self._active_handle = handle_type
-                    self._mouse_start_coords = event.position()
-                    if handle_type == Canvas.HandleType.ROTATION:
-                        self._mode_status = Canvas.ModeStatus.ROTATING
-                        self._start_rotation = selected_layer.rotation
-                    else:
-                        self._mode_status = Canvas.ModeStatus.SCALING
-                        self._start_pixel_size = selected_layer.pixel_size
-                        self._start_position = selected_layer.position
-                        anchor_map = {
-                            Canvas.HandleType.TOP_LEFT: Canvas.HandleType.BOTTOM_RIGHT,
-                            Canvas.HandleType.TOP_RIGHT: Canvas.HandleType.BOTTOM_LEFT,
-                            Canvas.HandleType.BOTTOM_LEFT: Canvas.HandleType.TOP_RIGHT,
-                            Canvas.HandleType.BOTTOM_RIGHT: Canvas.HandleType.TOP_LEFT,
-                        }
-                        self._scale_anchor_type = anchor_map[handle_type]
-                        self._global_anchor = handles[self._scale_anchor_type]
-                    return
+            handle_type = self._handle_at_canvas_pos(pos_canvas, scale, handles=handles)
+            if handle_type != Canvas.HandleType.NONE:
+                event.accept()
+                self._active_handle = handle_type
+                self._mouse_start_coords = event.position()
+                if handle_type == Canvas.HandleType.ROTATION:
+                    self._mode_status = Canvas.ModeStatus.ROTATING
+                    self._start_rotation = selected_layer.rotation
+                else:
+                    self._mode_status = Canvas.ModeStatus.SCALING
+                    self._start_pixel_size = selected_layer.pixel_size
+                    self._start_position = selected_layer.position
+                    self._scale_anchor_type = self._SCALE_ANCHOR_MAP[handle_type]
+                    self._global_anchor = handles[self._scale_anchor_type]
+                return
 
         layer = self._get_layer_at_position(event.position())
         if layer:
@@ -2355,6 +2449,8 @@ class Canvas(QWidget):
             event.accept()
             if layer:
                 self._handle_drag_scale(layer, event, scale)
+        else:
+            self._update_hover_cursor(event.position())
 
     @override
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
@@ -2445,6 +2541,8 @@ class Canvas(QWidget):
     def leaveEvent(self, event: QEvent) -> None:
         self.cursor_position_changed.emit(None, None, None, None)
         self._clear_hovered_stitch()
+        if not self._space_held and self._pan_last_pos is None:
+            self.unsetCursor()
         super().leaveEvent(event)
 
     @override
