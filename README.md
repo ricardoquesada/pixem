@@ -2,6 +2,8 @@
 
 **Pixem** is a pixel-art to machine-embroidery application. It allows you to transform pixel-based designs into embroidery patterns, bridging the gap between digital art and physical textiles.
 
+📖 **User Guide & Documentation:** [https://retro.moe/pixem/](https://retro.moe/pixem/) (Installation, Guided Tutorial, Embroidery Fills, `1:1` Scale Printing, and Keyboard Shortcuts)
+
 ![Pixem Logo](src/res/logo512.png)
 
 ## Features

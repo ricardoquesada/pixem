@@ -57,6 +57,10 @@ test_images
 # Sphinx documentation
 docs/_build/
 
+# MkDocs documentation
+site/
+docs/venv/
+
 # viewdoc output
 .long-description.html
 

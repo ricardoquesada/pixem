@@ -1,6 +1,9 @@
 SHELL := /bin/bash
 
-.PHONY: all run dist icon resources lupdate lrelease venv format lint tests clean purge help
+.PHONY: all run dist icon resources lupdate lrelease venv docs-venv docs-serve docs-build format lint tests clean purge help
+
+# On macOS with Homebrew Cairo, allow cairosvg/cairocffi to load libcairo.2.dylib without affecting Linux CI.
+CAIRO_ENV := $(if $(wildcard /opt/homebrew/lib),DYLD_FALLBACK_LIBRARY_PATH="/opt/homebrew/lib:$${DYLD_FALLBACK_LIBRARY_PATH}",)
 
 all: help
 
@@ -39,6 +42,17 @@ venv:
 	python3 -m venv venv
 	source venv/bin/activate && pip install -r requirements-dev.txt
 
+docs-venv:
+	rm -rf docs/venv
+	python3 -m venv docs/venv
+	docs/venv/bin/pip install -r docs/requirements.txt
+
+docs-serve:
+	NO_MKDOCS_2_WARNING=1 $(CAIRO_ENV) docs/venv/bin/mkdocs serve
+
+docs-build:
+	NO_MKDOCS_2_WARNING=1 $(CAIRO_ENV) docs/venv/bin/mkdocs build --strict
+
 format:
 	black --extend-exclude 'rc_resources\.py' --line-length=100 src tests
 
@@ -54,6 +68,8 @@ clean:
 purge: clean
 	rm -rf venv
 	rm -rf dist
+	rm -rf docs/venv
+	rm -rf site
 
 help:
-	echo "Options: run, resources, venv, format, lint, tests, clean"
+	echo "Options: run, resources, venv, docs-venv, docs-serve, docs-build, format, lint, tests, clean"
