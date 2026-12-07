@@ -46,6 +46,7 @@ from embroidery import (
     compute_template_bounds_mm,
     compute_template_tiles,
     format_duration_hms,
+    resolve_hoop_rect_mm,
 )
 from embroidery.exporter import atomic_temp_output, validate_output_path
 from embroidery.report import VALID_ORIENTATIONS, VALID_PAPER_SIZES
@@ -397,6 +398,33 @@ def _draw_tile_crop_and_overlap_marks(
     # Bottom-right L
     painter.drawLine(QPointF(cx1, cy1), QPointF(cx1 - arm, cy1))
     painter.drawLine(QPointF(cx1, cy1), QPointF(cx1, cy1 - arm))
+
+
+def _tile_owns_world_point(
+    tile: TemplateTile,
+    wx: float,
+    wy: float,
+    overlap_mm: float,
+) -> bool:
+    """Return True if ``tile`` is the single canonical owner of world point ``(wx, wy)``.
+
+    Splits overlap zones between adjacent tiles at rounded seam midpoints so
+    world-anchored callout pills render cleanly once across multi-tile grids.
+    """
+    tx0, ty0, tx1, ty1 = tile.world_rect_mm
+    if wx < tx0 or wx > tx1 or wy < ty0 or wy > ty1:
+        return False
+
+    half_ov = 0.5 * max(0.0, float(overlap_mm))
+    if tile.col > 0 and wx <= round(tx0 + half_ov, 6):
+        return False
+    if tile.col < tile.total_cols - 1 and wx > round(tx1 - half_ov, 6):
+        return False
+    if tile.row > 0 and wy <= round(ty0 + half_ov, 6):
+        return False
+    if tile.row < tile.total_rows - 1 and wy > round(ty1 - half_ov, 6):
+        return False
+    return True
 
 
 class EmbroideryReportRenderer:
@@ -1072,6 +1100,7 @@ class EmbroideryReportRenderer:
         painter.drawRoundedRect(frame_rect, geom.x_px(1.5), geom.y_px(1.5))
 
         inner_rect_px = geom.rect_px(inner_pad, preview_box_y + inner_pad, inner_w, inner_h)
+        hoop_x0, hoop_y0, hoop_x1, hoop_y1 = resolve_hoop_rect_mm(self.data)
 
         def _draw_preview(p: QPainter, eff_scale: float) -> None:
             if self.options.include_hoop_in_template:
@@ -1082,7 +1111,7 @@ class EmbroideryReportRenderer:
                 )
                 p.setPen(hoop_pen)
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawRect(QRectF(0.0, 0.0, hoop_w, hoop_h))
+                p.drawRect(QRectF(hoop_x0, hoop_y0, hoop_x1 - hoop_x0, hoop_y1 - hoop_y0))
             draw_color_blocks(
                 p,
                 self._all_blocks,
@@ -1371,8 +1400,8 @@ class EmbroideryReportRenderer:
 
         usable_h_mm = geom.usable_h_mm
         target_rect_px = geom.rect_px(0.0, HEADER_RESERVE_MM, geom.paint_w_mm, usable_h_mm)
-        hoop_w, hoop_h = self.data.resolved_plan.hoop_size_mm
-        bounds_mm = self.data.stats.bounds_mm or (0.0, 0.0, hoop_w, hoop_h)
+        hoop_x0, hoop_y0, hoop_x1, hoop_y1 = resolve_hoop_rect_mm(self.data)
+        bounds_mm = self.data.stats.bounds_mm or (hoop_x0, hoop_y0, hoop_x1, hoop_y1)
         ox, oy = self.data.origin_mm
 
         # Compute crosshair span across design (and hoop if included) + origin point.
@@ -1381,10 +1410,10 @@ class EmbroideryReportRenderer:
         ext_max_x = max(bounds_mm[2], ox)
         ext_max_y = max(bounds_mm[3], oy)
         if self.options.include_hoop_in_template:
-            ext_min_x = min(ext_min_x, 0.0)
-            ext_min_y = min(ext_min_y, 0.0)
-            ext_max_x = max(ext_max_x, hoop_w)
-            ext_max_y = max(ext_max_y, hoop_h)
+            ext_min_x = min(ext_min_x, hoop_x0)
+            ext_min_y = min(ext_min_y, hoop_y0)
+            ext_max_x = max(ext_max_x, hoop_x1)
+            ext_max_y = max(ext_max_y, hoop_y1)
         cross_pad = 3.0
         cross_x0 = ext_min_x - cross_pad
         cross_x1 = ext_max_x + cross_pad
@@ -1396,7 +1425,7 @@ class EmbroideryReportRenderer:
             if self.options.include_hoop_in_template:
                 p.setPen(QPen(QColor("#6b7280"), 0.25, Qt.PenStyle.DashDotDotLine))
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawRect(QRectF(0.0, 0.0, hoop_w, hoop_h))
+                p.drawRect(QRectF(hoop_x0, hoop_y0, hoop_x1 - hoop_x0, hoop_y1 - hoop_y0))
 
             # 2. Origin Registration Crosshairs + 10 mm Axis Ticks + TOP Arrow
             cross_pen = QPen(
@@ -1501,6 +1530,7 @@ class EmbroideryReportRenderer:
             tile,
             bounds_mm,
             (ox, cross_y0),
+            overlap_mm=overlap_mm,
         )
 
     def _paint_template_labels(
@@ -1511,6 +1541,8 @@ class EmbroideryReportRenderer:
         tile: TemplateTile,
         bounds_mm: tuple[float, float, float, float],
         top_arrow_mm: tuple[float, float],
+        *,
+        overlap_mm: float = 0.0,
     ) -> None:
         """Draw identity-scale labels for the TOP compass and design dimension callouts."""
         transform = _build_mm_viewport_transform(
@@ -1526,13 +1558,17 @@ class EmbroideryReportRenderer:
         painter.setClipRect(target_rect_px)
 
         def _draw_pill_label(
-            center_px: QPointF,
+            world_pt: tuple[float, float],
             label_text: str,
             *,
             min_width_mm: float = 0.0,
             color: str = "#374151",
             angle_deg: float = 0.0,
         ) -> None:
+            wx, wy = world_pt
+            if not _tile_owns_world_point(tile, wx, wy, overlap_mm):
+                return
+            center_px = transform.map(QPointF(wx, wy))
             if not target_rect_px.contains(center_px):
                 return
             font = _make_font(7.2, bold=True)
@@ -1549,6 +1585,27 @@ class EmbroideryReportRenderer:
             box_h = 3.8 * thickness_scale
             corner_r_x = 0.8 * length_scale
             corner_r_y = 0.8 * thickness_scale
+
+            # Clamp center_px inside target_rect_px so seam-adjacent pills never clip at tile edges.
+            page_half_w = 0.5 * (box_h if is_vertical else box_w)
+            page_half_h = 0.5 * (box_w if is_vertical else box_h)
+            pad_x = 0.5 * geom.px_per_mm_x
+            pad_y = 0.5 * geom.px_per_mm_y
+            min_cx = target_rect_px.left() + page_half_w + pad_x
+            max_cx = target_rect_px.right() - page_half_w - pad_x
+            min_cy = target_rect_px.top() + page_half_h + pad_y
+            max_cy = target_rect_px.bottom() - page_half_h - pad_y
+            clamped_x = (
+                min(max(center_px.x(), min_cx), max_cx)
+                if min_cx <= max_cx
+                else target_rect_px.center().x()
+            )
+            clamped_y = (
+                min(max(center_px.y(), min_cy), max_cy)
+                if min_cy <= max_cy
+                else target_rect_px.center().y()
+            )
+            center_px = QPointF(clamped_x, clamped_y)
 
             painter.save()
             painter.translate(center_px)
@@ -1579,24 +1636,24 @@ class EmbroideryReportRenderer:
             )
 
         # TOP compass label placed cleanly beside the arrowhead tip (stays inside bounds even if rotated)
-        top_px = transform.map(QPointF(top_arrow_mm[0] + 16.0, top_arrow_mm[1] + 1.4))
+        top_world = (top_arrow_mm[0] + 16.0, top_arrow_mm[1] + 1.4)
         top_label = "TOP →" if tile.rotated_90 else "↑ TOP"
-        _draw_pill_label(top_px, top_label, min_width_mm=12.0, color="#1f2937")
+        _draw_pill_label(top_world, top_label, min_width_mm=12.0, color="#1f2937")
 
         # Design dimension callout pills centered along top and left brackets (inside 5.0 mm margin).
         d_min_x, d_min_y, d_max_x, d_max_y = bounds_mm
-        width_px = transform.map(QPointF(0.5 * (d_min_x + d_max_x), d_min_y - 2.6))
-        height_px = transform.map(QPointF(d_min_x - 2.6, 0.5 * (d_min_y + d_max_y)))
+        width_world = (0.5 * (d_min_x + d_max_x), d_min_y - 2.6)
+        height_world = (d_min_x - 2.6, 0.5 * (d_min_y + d_max_y))
         # Rotate label angles by -90 deg when the tile rotates 90 deg CW so text aligns with edges.
         width_angle = -90.0 if tile.rotated_90 else 0.0
         height_angle = 0.0 if tile.rotated_90 else -90.0
         _draw_pill_label(
-            width_px,
+            width_world,
             f"{self.data.design_width_mm:.1f} mm",
             angle_deg=width_angle,
         )
         _draw_pill_label(
-            height_px,
+            height_world,
             f"{self.data.design_height_mm:.1f} mm",
             angle_deg=height_angle,
         )

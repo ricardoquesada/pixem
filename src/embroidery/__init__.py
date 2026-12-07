@@ -46,6 +46,7 @@ from .report import (
     compute_template_bounds_mm,
     compute_template_tiles,
     format_duration_hms,
+    resolve_hoop_rect_mm,
 )
 from .running import (
     clip_line_to_rect,
@@ -104,6 +105,7 @@ __all__ = [
     "generate_rect_stitches",
     "hex_to_rgb",
     "normalize_hex_color",
+    "resolve_hoop_rect_mm",
     "resolve_origin_mm",
     "subdivide_running_path",
     "subdivide_segment",

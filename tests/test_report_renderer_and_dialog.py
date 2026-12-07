@@ -50,6 +50,7 @@ from embroidery import (
     build_report_data,
     compute_template_bounds_mm,
     compute_template_tiles,
+    resolve_hoop_rect_mm,
 )
 from embroidery.threads import ThreadMatcher
 from layer import ImageLayer, LayerProperties
@@ -1060,6 +1061,230 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
             self.assertEqual(protected_pdf.read_bytes(), b"keep-me")
             leftover_temps = [p.name for p in tmp_path.iterdir() if p.name.startswith(".")]
             self.assertEqual(leftover_temps, [])
+
+    def test_rr07_hoop_alignment_matches_origin_mode(self) -> None:
+        """RR-07: Overview and 1:1 Template center hoop on design in design_center mode only."""
+        plan = _make_square_plan(x0=10.0, y0=10.0, size_mm=40.0, hoop_size_mm=(120.0, 160.0))
+        layout = build_page_layout("letter", "portrait")
+        paint_rect = layout.paintRect(layout.Unit.Millimeter)
+        paint_size = (paint_rect.width(), paint_rect.height())
+        dpi = 150.0
+        px_per_mm = dpi / 25.4
+
+        def _measure_hoop_and_stitch_spans(
+            origin_mode: str,
+        ) -> tuple[QRectF, tuple[int, int, int, int], tuple[int, int, int, int]]:
+            opts = ReportOptions(
+                include_overview=True,
+                include_color_sequence=False,
+                include_scale_template=True,
+                include_hoop_in_template=True,
+                origin_mode=origin_mode,
+                render_style="technical",
+            )
+            data = build_report_data(plan, opts, generated_date_iso="2026-12-06")
+            renderer = EmbroideryReportRenderer(data, opts)
+
+            drawn_rects: list[QRectF] = []
+            orig_draw_rect = QPainter.drawRect
+
+            def _spy_draw_rect(self_p: QPainter, *args, **kwargs):
+                if len(args) == 1 and isinstance(args[0], QRectF):
+                    drawn_rects.append(QRectF(args[0]))
+                return orig_draw_rect(self_p, *args, **kwargs)
+
+            with patch.object(QPainter, "drawRect", new=_spy_draw_rect):
+                _render_page_to_qimage(renderer, 0, paint_size, dpi=dpi)
+                tpl_img = _render_page_to_qimage(renderer, 1, paint_size, dpi=dpi)
+
+            # Overview & Template both emit the world-mm hoop rect (120 x 160 mm).
+            hoop_rects = [
+                r
+                for r in drawn_rects
+                if abs(r.width() - 120.0) < 1e-4 and abs(r.height() - 160.0) < 1e-4
+            ]
+            self.assertEqual(len(hoop_rects), 2)
+            self.assertEqual(hoop_rects[0], hoop_rects[1])
+
+            usable_y0 = round(HEADER_RESERVE_MM * px_per_mm)
+            usable_y1 = round((paint_size[1] - FOOTER_RESERVE_MM) * px_per_mm)
+            red_x0, red_y0, red_x1, red_y1 = tpl_img.width(), tpl_img.height(), -1, -1
+            for y in range(usable_y0, usable_y1):
+                for x in range(tpl_img.width()):
+                    c = tpl_img.pixelColor(x, y)
+                    if c.red() - c.blue() > 35:
+                        red_x0 = min(red_x0, x)
+                        red_x1 = max(red_x1, x)
+                        red_y0 = min(red_y0, y)
+                        red_y1 = max(red_y1, y)
+
+            # Measure the horizontal and vertical hoop outline edges away from the center crosshairs
+            # and TOP arrowhead (sample at 25% of hoop span in X and Y).
+            hx0, hy0, hx1, hy1 = resolve_hoop_rect_mm(data)
+            tile = compute_template_tiles(
+                compute_template_bounds_mm(
+                    data, include_hoop=True, margin_mm=TEMPLATE_MARGIN_MM, include_origin=True
+                ),
+                (paint_size[0], max(1.0, paint_size[1] - HEADER_RESERVE_MM - FOOTER_RESERVE_MM)),
+                overlap_mm=opts.tile_overlap_mm,
+                auto_rotate=opts.auto_rotate_template,
+            )[0]
+            target_rect_px = QRectF(
+                0.0,
+                HEADER_RESERVE_MM * px_per_mm,
+                paint_size[0] * px_per_mm,
+                (paint_size[1] - HEADER_RESERVE_MM - FOOTER_RESERVE_MM) * px_per_mm,
+            )
+            xform = report_renderer._build_mm_viewport_transform(
+                target_rect_px, tile.world_rect_mm, px_per_mm, px_per_mm, 1.0
+            )
+            # Probe a short horizontal/vertical band around the expected top/bottom/left/right hoop edges.
+            sample_x_mm = hx0 + 0.20 * (hx1 - hx0)
+            sample_y_mm = hy0 + 0.20 * (hy1 - hy0)
+            probe_x = round(xform.map(QPointF(sample_x_mm, hy0)).x())
+            probe_y = round(xform.map(QPointF(hx0, sample_y_mm)).y())
+
+            def _is_gray(col: QColor) -> bool:
+                return (
+                    col.red() < 210
+                    and abs(col.red() - col.green()) <= 10
+                    and abs(col.green() - col.blue()) <= 10
+                )
+
+            hoop_px_xs = [
+                x
+                for x in range(tpl_img.width())
+                if any(_is_gray(tpl_img.pixelColor(x, probe_y + dy)) for dy in range(-6, 7))
+            ]
+            hoop_px_ys = [
+                y
+                for y in range(usable_y0, usable_y1)
+                if any(_is_gray(tpl_img.pixelColor(probe_x + dx, y)) for dx in range(-6, 7))
+            ]
+
+            self.assertGreater(red_x1, red_x0)
+            self.assertTrue(hoop_px_xs and hoop_px_ys)
+            return (
+                hoop_rects[0],
+                (red_x0, red_y0, red_x1, red_y1),
+                (min(hoop_px_xs), min(hoop_px_ys), max(hoop_px_xs), max(hoop_px_ys)),
+            )
+
+        # (a) design_center: hoop centered around design center (30, 30) -> [-30, -50, 90, 110]
+        dc_hoop, dc_red, dc_gray = _measure_hoop_and_stitch_spans("design_center")
+        dc_data = build_report_data(plan, ReportOptions(origin_mode="design_center"))
+        self.assertEqual(
+            (dc_hoop.left(), dc_hoop.top(), dc_hoop.right(), dc_hoop.bottom()),
+            resolve_hoop_rect_mm(dc_data),
+        )
+        dc_red_cx = 0.5 * (dc_red[0] + dc_red[2])
+        dc_red_cy = 0.5 * (dc_red[1] + dc_red[3])
+        dc_gray_cx = 0.5 * (dc_gray[0] + dc_gray[2])
+        dc_gray_cy = 0.5 * (dc_gray[1] + dc_gray[3])
+        self.assertAlmostEqual(dc_red_cx, dc_gray_cx, delta=4.0)
+        self.assertAlmostEqual(dc_red_cy, dc_gray_cy, delta=4.0)
+
+        # (b) hoop_center: hoop stays at canvas [0, 0, 120, 160]; design sits top-left inside hoop
+        hc_hoop, hc_red, hc_gray = _measure_hoop_and_stitch_spans("hoop_center")
+        hc_data = build_report_data(plan, ReportOptions(origin_mode="hoop_center"))
+        self.assertEqual(
+            (hc_hoop.left(), hc_hoop.top(), hc_hoop.right(), hc_hoop.bottom()),
+            resolve_hoop_rect_mm(hc_data),
+        )
+        self.assertLess(hc_red[0] - hc_gray[0], hc_gray[2] - hc_red[2] - 20)
+        self.assertLess(hc_red[1] - hc_gray[1], hc_gray[3] - hc_red[3] - 20)
+
+    def test_rr08_multitile_2x1_centering_and_unique_callout_pills(self) -> None:
+        """RR-08: 2x1 template centers horizontally on page and emits each callout pill once."""
+        plan = StitchPlan(
+            hoop_size_mm=(160.0, 260.0),
+            blocks=[
+                ColorBlock(
+                    color_hex="#d02020",
+                    thread=ThreadMatcher().match("#d02020", preserve_color=True),
+                    runs=[
+                        StitchRun(
+                            stitches=[
+                                Stitch(10.0, 10.0, StitchCommand.STITCH),
+                                Stitch(160.0, 10.0, StitchCommand.STITCH),
+                                Stitch(160.0, 180.0, StitchCommand.STITCH),
+                                Stitch(10.0, 180.0, StitchCommand.STITCH),
+                                Stitch(10.0, 10.0, StitchCommand.STITCH),
+                            ]
+                        )
+                    ],
+                )
+            ],
+        )
+        opts = ReportOptions(
+            include_overview=False,
+            include_color_sequence=False,
+            include_scale_template=True,
+            include_hoop_in_template=True,
+            auto_rotate_template=True,
+            origin_mode="design_center",
+            render_style="technical",
+        )
+        data = build_report_data(plan, opts, generated_date_iso="2026-12-06")
+        renderer = EmbroideryReportRenderer(data, opts)
+
+        layout = build_page_layout("letter", "portrait")
+        paint_rect = layout.paintRect(layout.Unit.Millimeter)
+        paint_size = (paint_rect.width(), paint_rect.height())
+        pages = renderer.build_pages(paint_size)
+        self.assertEqual(len(pages), 2)
+
+        dpi = 150.0
+        px_per_mm = dpi / 25.4
+        target_rect_px = QRectF(
+            0.0,
+            HEADER_RESERVE_MM * px_per_mm,
+            paint_size[0] * px_per_mm,
+            (paint_size[1] - HEADER_RESERVE_MM - FOOTER_RESERVE_MM) * px_per_mm,
+        )
+
+        def _pill_bbox(rect_px: QRectF, rot_deg: float) -> QRectF:
+            if abs(rot_deg) == 90.0:
+                c = rect_px.center()
+                return QRectF(
+                    c.x() - 0.5 * rect_px.height(),
+                    c.y() - 0.5 * rect_px.width(),
+                    rect_px.height(),
+                    rect_px.width(),
+                )
+            return rect_px
+
+        box_calls: list[tuple[QRectF, str, float]] = []
+        orig_text_box = report_renderer._draw_text_box
+
+        def _spy_text_box(painter, rect_px, text, **kwargs):
+            box_calls.append((QRectF(rect_px), text, float(kwargs.get("rotation_deg", 0.0))))
+            return orig_text_box(painter, rect_px, text, **kwargs)
+
+        with patch.object(
+            report_renderer, "_draw_text_box", autospec=True, side_effect=_spy_text_box
+        ):
+            page0_img = _render_page_to_qimage(renderer, 0, paint_size, dpi=dpi)
+            _render_page_to_qimage(renderer, 1, paint_size, dpi=dpi)
+
+        usable_y0 = round(HEADER_RESERVE_MM * px_per_mm)
+        usable_y1 = round((paint_size[1] - FOOTER_RESERVE_MM) * px_per_mm)
+        red_min_x, red_max_x = page0_img.width(), -1
+        for y in range(usable_y0, usable_y1):
+            for x in range(page0_img.width()):
+                c = page0_img.pixelColor(x, y)
+                if c.red() - c.blue() > 35:
+                    red_min_x = min(red_min_x, x)
+                    red_max_x = max(red_max_x, x)
+        self.assertGreater(red_max_x, red_min_x)
+        measured_center_x = 0.5 * (red_min_x + red_max_x)
+        expected_center_x = 0.5 * paint_size[0] * px_per_mm
+        self.assertAlmostEqual(measured_center_x, expected_center_x, delta=3.0)
+
+        for label in ("↑ TOP", "150.0 mm", "170.0 mm"):
+            matches = [box for box in box_calls if box[1] == label]
+            self.assertEqual(len(matches), 1, f"Expected 1 callout pill for {label!r}")
+            self.assertTrue(target_rect_px.contains(_pill_bbox(matches[0][0], matches[0][2])))
 
 
 @contextmanager

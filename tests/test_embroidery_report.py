@@ -37,6 +37,7 @@ from embroidery import (
     compute_template_bounds_mm,
     compute_template_tiles,
     format_duration_hms,
+    resolve_hoop_rect_mm,
     resolve_origin_mm,
 )
 from embroidery.exporter import (
@@ -506,7 +507,7 @@ class TestEmbroideryReportDomain(unittest.TestCase):
         self.assertEqual(data_hc.origin_mm, (50.0, 50.0))
 
     def test_er08_compute_template_bounds_hoop_union_and_oob_padding(self) -> None:
-        """ER-08: compute_template_bounds_mm handles hoop union and negative/out-of-hoop designs."""
+        """ER-08: compute_template_bounds_mm handles origin-aligned hoop union and OOB designs."""
         t_red = self._thread("#ff0000")
         in_hoop_plan = StitchPlan(
             hoop_size_mm=(100.0, 100.0),
@@ -518,13 +519,21 @@ class TestEmbroideryReportDomain(unittest.TestCase):
                 )
             ],
         )
-        in_data = build_report_data(in_hoop_plan, ReportOptions())
+        # design_center: design [20, 30, 60, 70] has center (40, 50) -> hoop [-10, 0, 90, 100]
+        in_dc_data = build_report_data(in_hoop_plan, ReportOptions(origin_mode="design_center"))
         self.assertEqual(
-            compute_template_bounds_mm(in_data, include_hoop=False, margin_mm=5.0),
+            compute_template_bounds_mm(in_dc_data, include_hoop=False, margin_mm=5.0),
             (15.0, 25.0, 65.0, 75.0),
         )
         self.assertEqual(
-            compute_template_bounds_mm(in_data, include_hoop=True, margin_mm=5.0),
+            compute_template_bounds_mm(in_dc_data, include_hoop=True, margin_mm=5.0),
+            (-15.0, -5.0, 95.0, 105.0),
+        )
+
+        # hoop_center: keeps canvas hoop [0, 0, 100, 100]
+        in_hc_data = build_report_data(in_hoop_plan, ReportOptions(origin_mode="hoop_center"))
+        self.assertEqual(
+            compute_template_bounds_mm(in_hc_data, include_hoop=True, margin_mm=5.0),
             (-5.0, -5.0, 105.0, 105.0),
         )
 
@@ -538,15 +547,88 @@ class TestEmbroideryReportDomain(unittest.TestCase):
                 )
             ],
         )
-        oob_data = build_report_data(oob_plan, ReportOptions())
+        # design_center: design [-15, -10, 120, 80] center (52.5, 35) -> hoop [2.5, -15, 102.5, 85]
+        oob_dc_data = build_report_data(oob_plan, ReportOptions(origin_mode="design_center"))
         self.assertEqual(
-            compute_template_bounds_mm(oob_data, include_hoop=False, margin_mm=5.0),
+            compute_template_bounds_mm(oob_dc_data, include_hoop=False, margin_mm=5.0),
             (-20.0, -15.0, 125.0, 85.0),
         )
         self.assertEqual(
-            compute_template_bounds_mm(oob_data, include_hoop=True, margin_mm=5.0),
+            compute_template_bounds_mm(oob_dc_data, include_hoop=True, margin_mm=5.0),
+            (-20.0, -20.0, 125.0, 90.0),
+        )
+
+        # hoop_center: keeps canvas hoop [0, 0, 100, 100]
+        oob_hc_data = build_report_data(oob_plan, ReportOptions(origin_mode="hoop_center"))
+        self.assertEqual(
+            compute_template_bounds_mm(oob_hc_data, include_hoop=True, margin_mm=5.0),
             (-20.0, -15.0, 125.0, 105.0),
         )
+
+    def test_er08c_resolve_hoop_rect_and_multitile_grid_centering(self) -> None:
+        """ER-08c: resolve_hoop_rect_mm aligns with origin_mode and multi-tile grids center."""
+        t_red = self._thread("#ff0000")
+        plan = StitchPlan(
+            hoop_size_mm=(120.0, 160.0),
+            blocks=[
+                ColorBlock(
+                    color_hex="#ff0000",
+                    thread=t_red,
+                    runs=[StitchRun(stitches=[Stitch(10.0, 10.0), Stitch(50.0, 50.0)])],
+                )
+            ],
+        )
+        dc_data = build_report_data(plan, ReportOptions(origin_mode="design_center"))
+        self.assertEqual(dc_data.origin_mm, (30.0, 30.0))
+        self.assertEqual(resolve_hoop_rect_mm(dc_data), (-30.0, -50.0, 90.0, 110.0))
+
+        hc_data = build_report_data(plan, ReportOptions(origin_mode="hoop_center"))
+        self.assertEqual(hc_data.origin_mm, (60.0, 80.0))
+        self.assertEqual(resolve_hoop_rect_mm(hc_data), (0.0, 0.0, 120.0, 160.0))
+
+        usable = (195.9, 228.4)
+        cases = (
+            # 2x1 portrait (tall hoop/design fitting horizontally)
+            ((10.0, 20.0, 170.0, 280.0), True, (2, 1), False),
+            # 1x2 landscape (wide design fitting vertically)
+            ((10.0, 20.0, 250.0, 140.0), False, (1, 2), False),
+            # 2x2 unrotated
+            ((10.0, 20.0, 310.0, 320.0), False, (2, 2), False),
+            # 2x2 rotated 90 deg CW
+            ((10.0, 20.0, 420.0, 400.0), True, (2, 2), True),
+        )
+        for bounds, auto_rotate, expected_grid, expected_rot in cases:
+            with self.subTest(bounds=bounds, auto_rotate=auto_rotate):
+                tiles = compute_template_tiles(
+                    bounds, usable, overlap_mm=10.0, auto_rotate=auto_rotate
+                )
+                self.assertEqual((tiles[0].total_rows, tiles[0].total_cols), expected_grid)
+                self.assertEqual(tiles[0].rotated_90, expected_rot)
+
+                cx = 0.5 * (bounds[0] + bounds[2])
+                cy = 0.5 * (bounds[1] + bounds[3])
+                grid_x0 = min(t.world_rect_mm[0] for t in tiles)
+                grid_y0 = min(t.world_rect_mm[1] for t in tiles)
+                grid_x1 = max(t.world_rect_mm[2] for t in tiles)
+                grid_y1 = max(t.world_rect_mm[3] for t in tiles)
+
+                self.assertAlmostEqual(0.5 * (grid_x0 + grid_x1), cx, places=6)
+                self.assertAlmostEqual(0.5 * (grid_y0 + grid_y1), cy, places=6)
+                self.assertLessEqual(grid_x0, bounds[0])
+                self.assertLessEqual(grid_y0, bounds[1])
+                self.assertGreaterEqual(grid_x1, bounds[2])
+                self.assertGreaterEqual(grid_y1, bounds[3])
+
+                if expected_grid[1] == 1:
+                    for tile in tiles:
+                        self.assertAlmostEqual(
+                            0.5 * (tile.world_rect_mm[0] + tile.world_rect_mm[2]), cx, places=6
+                        )
+                if expected_grid[0] == 1:
+                    for tile in tiles:
+                        self.assertAlmostEqual(
+                            0.5 * (tile.world_rect_mm[1] + tile.world_rect_mm[3]), cy, places=6
+                        )
 
     def test_er08_offcenter_crest_hoop_center_includes_origin(self) -> None:
         """ER-08b: Off-center crest with hoop_center includes origin_mm when include_origin=True."""
@@ -723,6 +805,7 @@ class TestEmbroideryReportDomain(unittest.TestCase):
             "compute_template_tiles": report_mod.compute_template_tiles,
             "compute_color_sequence_page_ranges": report_mod.compute_color_sequence_page_ranges,
             "format_duration_hms": report_mod.format_duration_hms,
+            "resolve_hoop_rect_mm": report_mod.resolve_hoop_rect_mm,
         }
         for name, target in expected_identities.items():
             with self.subTest(symbol=name):

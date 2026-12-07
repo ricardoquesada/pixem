@@ -319,6 +319,21 @@ def build_report_data(
     )
 
 
+def resolve_hoop_rect_mm(data: EmbroideryReportData) -> tuple[float, float, float, float]:
+    """Return the physical hoop bounds ``(x0, y0, x1, y1)`` centered on ``data.origin_mm``.
+
+    In ``"hoop_center"`` mode, ``origin_mm`` is ``(hoop_w / 2, hoop_h / 2)``, so the
+    returned rectangle matches the canvas hoop ``(0.0, 0.0, hoop_w, hoop_h)``.
+    In ``"design_center"`` mode, ``origin_mm`` is the design bounding-box center,
+    so the hoop centers symmetrically around the design, matching machine alignment.
+    """
+    hoop_w, hoop_h = data.resolved_plan.hoop_size_mm
+    ox, oy = data.origin_mm
+    half_w = 0.5 * hoop_w
+    half_h = 0.5 * hoop_h
+    return (ox - half_w, oy - half_h, ox + half_w, oy + half_h)
+
+
 def compute_template_bounds_mm(
     data: EmbroideryReportData,
     include_hoop: bool,
@@ -330,7 +345,8 @@ def compute_template_bounds_mm(
 
     Args:
         data: Built ``EmbroideryReportData`` payload.
-        include_hoop: When True, union the design bounds with ``[0, hoop_w] x [0, hoop_h]``.
+        include_hoop: When True, union the design bounds with
+            ``resolve_hoop_rect_mm(data)``.
         margin_mm: Padding added symmetrically around all four edges in millimeters.
         include_origin: When True, union ``data.origin_mm`` into the bounds so
             registration crosshairs and ``↑ TOP`` markers remain unclipped when
@@ -339,17 +355,17 @@ def compute_template_bounds_mm(
     Returns:
         Tuple ``(min_x, min_y, max_x, max_y)`` in world millimeters.
     """
-    hoop_w, hoop_h = data.resolved_plan.hoop_size_mm
+    hoop_x0, hoop_y0, hoop_x1, hoop_y1 = resolve_hoop_rect_mm(data)
     if data.stats.bounds_mm is not None:
         min_x, min_y, max_x, max_y = data.stats.bounds_mm
     else:
-        min_x, min_y, max_x, max_y = 0.0, 0.0, hoop_w, hoop_h
+        min_x, min_y, max_x, max_y = hoop_x0, hoop_y0, hoop_x1, hoop_y1
 
     if include_hoop:
-        min_x = min(min_x, 0.0)
-        min_y = min(min_y, 0.0)
-        max_x = max(max_x, hoop_w)
-        max_y = max(max_y, hoop_h)
+        min_x = min(min_x, hoop_x0)
+        min_y = min(min_y, hoop_y0)
+        max_x = max(max_x, hoop_x1)
+        max_y = max(max_y, hoop_y1)
 
     if include_origin:
         ox, oy = data.origin_mm
@@ -380,8 +396,9 @@ def compute_template_tiles(
     """Partition ``content_bounds_mm`` into 1:1 scale ``TemplateTile`` pages.
 
     Compares unrotated and 90-degree-CW layouts and selects rotation only when
-    it strictly reduces page count. Centers single-tile layouts inside the usable
-    area, and steps multi-tile grids by ``tile_span - effective_overlap``.
+    it strictly reduces page count. Centers the full assembled tile grid
+    (single-tile and multi-tile alike) symmetrically around ``content_bounds_mm``,
+    stepping multi-tile grids by ``tile_span - effective_overlap``.
 
     Args:
         content_bounds_mm: Target content bounds ``(min_x, min_y, max_x, max_y)`` in mm.
@@ -417,31 +434,21 @@ def compute_template_tiles(
         total_cols, total_rows = unrot_cols, unrot_rows
         tile_w_mm, tile_h_mm = usable_w, usable_h
 
-    if total_rows == 1 and total_cols == 1:
-        # Center single-tile templates symmetrically inside the printable area.
-        cx = 0.5 * (min_x + max_x)
-        cy = 0.5 * (min_y + max_y)
-        half_w = 0.5 * tile_w_mm
-        half_h = 0.5 * tile_h_mm
-        return [
-            TemplateTile(
-                row=0,
-                col=0,
-                total_rows=1,
-                total_cols=1,
-                world_rect_mm=(cx - half_w, cy - half_h, cx + half_w, cy + half_h),
-                rotated_90=rotated_90,
-            )
-        ]
-
+    cx = 0.5 * (min_x + max_x)
+    cy = 0.5 * (min_y + max_y)
     step_world_x = tile_w_mm - effective_overlap
     step_world_y = tile_h_mm - effective_overlap
+    grid_w_mm = tile_w_mm + (total_cols - 1) * step_world_x
+    grid_h_mm = tile_h_mm + (total_rows - 1) * step_world_y
+    start_x = cx - 0.5 * grid_w_mm
+    start_y = cy - 0.5 * grid_h_mm
+
     tiles: list[TemplateTile] = []
     for r in range(total_rows):
-        y0 = min_y + r * step_world_y
+        y0 = start_y + r * step_world_y
         y1 = y0 + tile_h_mm
         for c in range(total_cols):
-            x0 = min_x + c * step_world_x
+            x0 = start_x + c * step_world_x
             x1 = x0 + tile_w_mm
             tiles.append(
                 TemplateTile(
