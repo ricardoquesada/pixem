@@ -32,6 +32,7 @@ from PySide6.QtGui import QImage
 from embroidery import ColorBlock, FillParams, LocalLayerPlan, StitchPlan, StitchPlanner
 from layer import EmbroideryParameters, Layer
 from partition import Partition
+from qt_gc_guard import acquire_main_thread_gc_guard, release_main_thread_gc_guard
 from state_properties import StateProperties, StatePropertyFlags
 
 if TYPE_CHECKING:
@@ -170,6 +171,7 @@ class _DigitizeWorkerSignals(QObject):
     """Qt signal carrier for background layer digitization runnables."""
 
     finished = Signal(int, object)
+    exited = Signal(object)
 
 
 class _DigitizeWorker(QRunnable):
@@ -189,28 +191,34 @@ class _DigitizeWorker(QRunnable):
         self._jobs = jobs
         self._planner = planner
         self._cancel_event = cancel_event
+        self.done_event = threading.Event()
         self.signals = _DigitizeWorkerSignals()
 
     @override
     def run(self) -> None:
-        results: dict[str, tuple[tuple, LocalLayerPlan]] = {}
-        for fingerprint, layer_snap in self._jobs:
+        try:
+            results: dict[str, tuple[tuple, LocalLayerPlan]] = {}
+            for fingerprint, layer_snap in self._jobs:
+                if self._cancel_event.is_set():
+                    return
+                local_plan = _safe_digitize_layer(
+                    self._planner,
+                    layer_snap,
+                    layer_snap.uuid,
+                    cancel_event=self._cancel_event,
+                )
+                results[layer_snap.uuid] = (fingerprint, local_plan)
+
             if self._cancel_event.is_set():
                 return
-            local_plan = _safe_digitize_layer(
-                self._planner,
-                layer_snap,
-                layer_snap.uuid,
-                cancel_event=self._cancel_event,
-            )
-            results[layer_snap.uuid] = (fingerprint, local_plan)
 
-        if self._cancel_event.is_set():
-            return
-
-        # Qt signal carrier may already be destroyed during tab or app shutdown.
-        with contextlib.suppress(RuntimeError):
-            self.signals.finished.emit(self._generation_id, results)
+            # Qt signal carrier may already be destroyed during tab or app shutdown.
+            with contextlib.suppress(RuntimeError):
+                self.signals.finished.emit(self._generation_id, results)
+        finally:
+            self.done_event.set()
+            with contextlib.suppress(RuntimeError):
+                self.signals.exited.emit(self)
 
 
 def _is_layer_active(layer: Layer) -> bool:
@@ -457,6 +465,7 @@ class StitchPlanCache(QObject):
         self._generation_id: int = 0
         self._active_cancel_event: threading.Event | None = None
         self._in_flight_jobs: dict[str, tuple] = {}
+        self._active_workers: set[_DigitizeWorker] = set()
         self._is_digitizing: bool = False
         self._disposed: bool = False
 
@@ -565,6 +574,13 @@ class StitchPlanCache(QObject):
         self._disposed = True
         self._generation_id += 1
         self._cancel_active_worker(reset_digitizing=True, emit_signal=False)
+        pending_workers = list(self._active_workers)
+        for worker in pending_workers:
+            worker.done_event.wait(timeout=2.0)
+        for worker in pending_workers:
+            if worker in self._active_workers:
+                self._active_workers.discard(worker)
+                release_main_thread_gc_guard()
         self.unbind_state()
         self._tier1_cache.clear()
         self._tier2_cache.clear()
@@ -893,10 +909,26 @@ class StitchPlanCache(QObject):
         worker.signals.finished.connect(
             self._on_worker_finished, Qt.ConnectionType.QueuedConnection
         )
+        worker.signals.exited.connect(self._on_worker_exited, Qt.ConnectionType.QueuedConnection)
+        self._active_workers.add(worker)
+        acquire_main_thread_gc_guard()
         self._is_digitizing = True
         if not was_digitizing and not self._disposed and shiboken6.isValid(self):
             self.digitization_started.emit()
-        self._thread_pool.start(worker)
+        try:
+            self._thread_pool.start(worker)
+        except Exception:
+            if worker in self._active_workers:
+                self._active_workers.discard(worker)
+                release_main_thread_gc_guard()
+            raise
+
+    @Slot(object)
+    def _on_worker_exited(self, worker: object) -> None:
+        """Drop worker reference on the main thread and release its GC guard."""
+        if worker in self._active_workers:
+            self._active_workers.discard(worker)  # type: ignore[arg-type]
+            release_main_thread_gc_guard()
 
     @Slot(int, object)
     def _on_worker_finished(

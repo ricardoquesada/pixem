@@ -111,6 +111,7 @@ from path_finder import PathFinder
 from pixel_editor_dialog import PixelEditorDialog
 from preference_dialog import PreferenceDialog
 from preferences import get_global_preferences
+from qt_gc_guard import MainThreadGcScheduler, dispose_dialog
 from report_dialog import EmbroideryReportDialog
 from shape import Path, Point, Rect
 from state import State
@@ -256,6 +257,8 @@ class MainWindow(QMainWindow):
         self._active_workers: set[ParseImageWorker] = set()
         self._last_stack_indexes: dict[QUndoStack, int] = {}
         self._mcp_bridge: McpBridge | None = None
+        # Pause cyclic GC off-thread sweeps while MainWindow owns native Qt windows.
+        self._gc_scheduler = MainThreadGcScheduler(self)
         self._setup_ui()
 
         self._save_default_settings()
@@ -1472,14 +1475,18 @@ class MainWindow(QMainWindow):
             return
         if isinstance(layer, TextLayer):
             dialog = FontDialog(layer.text, layer.font_name, layer.color_name)
-            if dialog.exec() == QDialog.Accepted:
-                text, font_name, color_name = dialog.get_data()
-                if (
-                    text != layer.text
-                    or font_name != layer.font_name
-                    or color_name != layer.color_name
-                ):
-                    self.state.update_text_layer(layer, text, font_name, color_name)
+            accepted = False
+            text = font_name = color_name = ""
+            try:
+                if dialog.exec() == QDialog.Accepted:
+                    accepted = True
+                    text, font_name, color_name = dialog.get_data()
+            finally:
+                dispose_dialog(dialog)
+            if accepted and (
+                text != layer.text or font_name != layer.font_name or color_name != layer.color_name
+            ):
+                self.state.update_text_layer(layer, text, font_name, color_name)
         elif isinstance(layer, ImageLayer):
             self._edit_layer_pixels(layer)
 
@@ -1502,6 +1509,7 @@ class MainWindow(QMainWindow):
             if isinstance(doc, Document):
                 doc.cleanup()
 
+        self._gc_scheduler.stop()
         super().closeEvent(event)
 
     @Slot()
@@ -1621,8 +1629,13 @@ class MainWindow(QMainWindow):
             default_snap_to_pec=self.state.properties.embroidery_snap_to_pec,
             parent=self,
         )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            origin_mode = dialog.origin_mode
+            snap_to_pec = dialog.snap_to_pec
+        finally:
+            dispose_dialog(dialog)
 
         filename = self.state.properties.embroidery_export_filename
         if force_save_as or not filename or not os.path.exists(filename):
@@ -1634,8 +1647,8 @@ class MainWindow(QMainWindow):
             self.state.export_to_embroidery(
                 filename,
                 stitch_plan=plan,
-                origin_mode=dialog.origin_mode,
-                snap_to_pec=dialog.snap_to_pec,
+                origin_mode=origin_mode,
+                snap_to_pec=snap_to_pec,
             )
             self.statusBar().showMessage(
                 self.tr("Exported embroidery to {}").format(filename), 5000
@@ -1736,7 +1749,10 @@ class MainWindow(QMainWindow):
             preferences=get_global_preferences(),
             parent=self,
         )
-        dialog.exec()
+        try:
+            dialog.exec()
+        finally:
+            dispose_dialog(dialog)
 
     @Slot()
     def _on_export_legacy_svg(self) -> None:
@@ -1935,12 +1951,15 @@ class MainWindow(QMainWindow):
     def _on_preferences(self) -> None:
         """Slot to open the preferences dialog."""
         dialog = PreferenceDialog()
-        if dialog.exec() == QDialog.Accepted and self.state:
-            # If global preferences changed, we might need to update the canvas if it uses global prefs
-            # But Canvas listens to signals, so it should be fine.
-            # However, if we want to enforce state hoop size from global (legacy behavior?), we might need logic here.
-            # But now State has its own hoop size.
-            pass
+        try:
+            if dialog.exec() == QDialog.Accepted and self.state:
+                # If global preferences changed, we might need to update the canvas if it uses global prefs
+                # But Canvas listens to signals, so it should be fine.
+                # However, if we want to enforce state hoop size from global (legacy behavior?), we might need logic here.
+                # But now State has its own hoop size.
+                pass
+        finally:
+            dispose_dialog(dialog)
 
     @Slot()
     def _on_document_properties(self) -> None:
@@ -1948,7 +1967,10 @@ class MainWindow(QMainWindow):
         if self.state is None:
             return
         dialog = PreferenceDialog(self.state)
-        dialog.exec()
+        try:
+            dialog.exec()
+        finally:
+            dispose_dialog(dialog)
 
     @Slot()
     def _on_layer_add_image(self) -> None:
@@ -1971,14 +1993,20 @@ class MainWindow(QMainWindow):
         if self.state is None:
             return
         dialog = FontDialog()
-        if dialog.exec() == QDialog.Accepted:
-            text, font_name, color_name = dialog.get_data()
-            if len(text) > 0:
-                layer = TextLayer(text, font_name, color_name)
-                layer.name = f"TextLayer {len(self.state.layers) + 1}"
-                self._parse_layer_asynchronously(
-                    layer, QColor(self.state.canvas_background_color), self._add_layer
-                )
+        accepted = False
+        text = font_name = color_name = ""
+        try:
+            if dialog.exec() == QDialog.Accepted:
+                accepted = True
+                text, font_name, color_name = dialog.get_data()
+        finally:
+            dispose_dialog(dialog)
+        if accepted and len(text) > 0:
+            layer = TextLayer(text, font_name, color_name)
+            layer.name = f"TextLayer {len(self.state.layers) + 1}"
+            self._parse_layer_asynchronously(
+                layer, QColor(self.state.canvas_background_color), self._add_layer
+            )
 
     @Slot()
     def _on_layer_delete(self) -> None:
@@ -2176,7 +2204,13 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _on_partition_edit(self):
-        """Slot to open the partition editor for the selected partition."""
+        """Opens the partition editor with later-stitched same-layer colors.
+
+        Collects valid 24-bit RGB integers for partitions appearing after the
+        active partition within the same layer so route optimization can bury
+        travel stitches under future dense fills, while excluding the active
+        partition's own color when split across multiple same-color partitions.
+        """
         if self.state is None:
             return
         layer = self.state.selected_layer
@@ -2187,9 +2221,44 @@ class MainWindow(QMainWindow):
         if partition is None:
             return
 
-        dialog = PartitionDialog(layer.image, partition)
-        if dialog.exec():
-            route = dialog.get_route()
+        current_color_int: int | None = None
+        if partition.color:
+            current_qc = QColor(partition.color)
+            if current_qc.isValid():
+                current_color_int = current_qc.rgb() & 0xFFFFFF
+
+        # Restrict covered_colors to later partitions in the same layer; other
+        # layers use independent transforms and pixel grids.
+        later_colors: set[int] = set()
+        seen_selected = False
+        for part_uuid, part in layer.partitions.items():
+            if not seen_selected:
+                if part_uuid == layer.selected_partition_uuid or part is partition:
+                    seen_selected = True
+                continue
+            if not part.color:
+                continue
+            part_qc = QColor(part.color)
+            if part_qc.isValid():
+                later_colors.add(part_qc.rgb() & 0xFFFFFF)
+
+        # Exclude the active color itself so split same-color sibling partitions
+        # are not misclassified as contrasting future cover.
+        if current_color_int is not None:
+            later_colors.discard(current_color_int)
+
+        dialog = PartitionDialog(
+            layer.image,
+            partition,
+            covered_colors=frozenset(later_colors),
+        )
+        route = None
+        try:
+            if dialog.exec():
+                route = dialog.get_route()
+        finally:
+            dispose_dialog(dialog)
+        if route is not None:
             self.state.update_partition_route(layer, partition, route)
             partition.route = route
 
@@ -2340,7 +2409,10 @@ class MainWindow(QMainWindow):
     def _on_show_about_dialog(self) -> None:
         """Slot to show the 'About' dialog."""
         dialog = AboutDialog()
-        dialog.exec()
+        try:
+            dialog.exec()
+        finally:
+            dispose_dialog(dialog)
 
     @Slot(QPointF)
     def _on_canvas_position_changed(self, position: QPointF):
@@ -2660,19 +2732,23 @@ class MainWindow(QMainWindow):
 
     def _edit_layer_pixels(self, layer: ImageLayer):
         dialog = PixelEditorDialog(layer.image, self)
-        if dialog.exec() == QDialog.Accepted:
-            new_image = dialog.get_image()
-            if new_image != layer.image:
-                temp_layer = ImageLayer(new_image)
+        new_image = None
+        try:
+            if dialog.exec() == QDialog.Accepted:
+                new_image = dialog.get_image()
+        finally:
+            dispose_dialog(dialog)
+        if new_image is not None and new_image != layer.image:
+            temp_layer = ImageLayer(new_image)
 
-                def on_parsing_finished(parsed_layer):
-                    self.state.update_layer_image_and_partitions(
-                        layer, new_image, parsed_layer.partitions
-                    )
-
-                self._parse_layer_asynchronously(
-                    temp_layer, QColor(self.state.canvas_background_color), on_parsing_finished
+            def on_parsing_finished(parsed_layer):
+                self.state.update_layer_image_and_partitions(
+                    layer, new_image, parsed_layer.partitions
                 )
+
+            self._parse_layer_asynchronously(
+                temp_layer, QColor(self.state.canvas_background_color), on_parsing_finished
+            )
 
     @Slot()
     def _on_edit_layer_pixels(self):

@@ -634,7 +634,22 @@ class StitchPlanner:
         color_hex: str,
         prev_end_pt: tuple[float, float] | None,
     ) -> tuple[list[LocalStitchRun], tuple[float, float] | None]:
-        """Digitizes one pixel ``Rect`` into local stitch runs."""
+        """Digitizes one pixel ``Rect`` into layer-local stitch runs.
+
+        Args:
+            shape: Target ``Rect``-like shape in pixel-grid coordinates.
+            next_shape: Following shape in the partition route used for exit
+                orientation and ``exit_bounds`` clamping, or None if last.
+            pixel_size_mm: Pixel width and height ``(pw, ph)`` in millimeters.
+            params: Normalized fill parameters for this layer.
+            partition_uuid: Owning partition identifier.
+            color_hex: Partition thread color in ``#RRGGBB`` format.
+            prev_end_pt: End coordinate ``(x, y)`` of the preceding run, or None.
+
+        Returns:
+            Tuple of generated ``LocalStitchRun`` objects and the updated end
+            coordinate ``(x, y)`` in layer-local millimeters.
+        """
         rect = PixelRect(
             x=int(shape.x),
             y=int(shape.y),
@@ -651,12 +666,26 @@ class StitchPlanner:
             pixel_size_mm,
             current_anchor_mm=rect.center,
         )
+        # Provide the next pixel's millimeter bounds so scanline fills clamp
+        # perimeter exits to the nearest edge point rather than its center.
+        exit_bounds: tuple[float, float, float, float] | None = None
+        if _is_rect_shape(next_shape):
+            pw, ph = pixel_size_mm
+            nx_idx = float(next_shape.x)
+            ny_idx = float(next_shape.y)
+            exit_bounds = (
+                nx_idx * pw,
+                ny_idx * ph,
+                (nx_idx + 1.0) * pw,
+                (ny_idx + 1.0) * ph,
+            )
         rect_runs = generate_rect_stitches(
             rect,
             angle,
             params,
             entry_hint=prev_end_pt,
             exit_hint=exit_hint,
+            exit_bounds=exit_bounds,
         )
         preserve_fill_retrace = params.fill_method == "cross_stitch"
         runs: list[LocalStitchRun] = []

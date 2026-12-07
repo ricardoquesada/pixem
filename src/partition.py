@@ -1,13 +1,10 @@
 # Pixem
 # Copyright 2025 - Ricardo Quesada
 
-"""Same-color embroidery partition model and grid walk routing helpers."""
+"""Same-color embroidery partition model."""
 
 import logging
-import random
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from enum import IntEnum, auto
 from typing import Any, Self
 
 from shape import Path, Point, Rect, Shape
@@ -15,34 +12,8 @@ from shape import Path, Point, Rect, Shape
 logger = logging.getLogger(__name__)
 
 
-def _rotate_offsets(offsets: list["Partition.Node"], direction: str) -> list["Partition.Node"]:
-    """Rotates 4-neighbor offsets so ``direction`` sits at index 2."""
-    while offsets[2].dir != direction:
-        offsets = offsets[1:] + offsets[:1]
-    return offsets
-
-
 class Partition:
     """Ordered sequence of pixel rects and connecting paths sharing one color."""
-
-    class WalkMode(IntEnum):
-        """Traversal strategy used when re-ordering a partition's pixels."""
-
-        SPIRAL_CW = auto()
-        SPIRAL_CCW = auto()
-        RANDOM = auto()
-
-    @dataclass
-    class Node:
-        """Grid cell coordinate paired with the direction used to enter it.
-
-        Attributes:
-            coord: ``(x, y)`` pixel-grid coordinate.
-            dir: Cardinal entry direction (``"N"``, ``"E"``, ``"S"``, ``"W"``).
-        """
-
-        coord: tuple[int, int]
-        dir: str
 
     def __init__(
         self,
@@ -138,67 +109,6 @@ class Partition:
             "name": self._name,
             "color": self._color,
         }
-
-    def walk_route(self, mode: WalkMode, start_point: tuple[int, int]) -> None:
-        """Reorders partition ``Rect`` pixels via DFS starting at ``start_point``.
-
-        Args:
-            mode: Neighbor expansion order (spiral CW/CCW or random).
-            start_point: Starting ``(x, y)`` pixel-grid coordinate.
-        """
-        route_coords = {(shape.x, shape.y) for shape in self._route if isinstance(shape, Rect)}
-
-        visited: set[tuple[int, int]] = set()
-        stack: list[Partition.Node] = [Partition.Node(start_point, "N")]
-        new_route_coords: list[tuple[int, int]] = []
-
-        while stack:
-            node = stack.pop()
-            coord = node.coord
-            if coord in visited:
-                continue
-            visited.add(coord)
-            new_route_coords.append(coord)
-            stack.extend(
-                neighbor
-                for neighbor in self._find_neighbors(mode, node, route_coords)
-                if neighbor.coord not in visited
-            )
-
-        # Append any unreachable islands because diagonals are not traversed.
-        for shape in self._route:
-            if isinstance(shape, Rect):
-                coord = (shape.x, shape.y)
-                if coord not in visited:
-                    new_route_coords.append(coord)
-
-        self._route = [Rect(x, y) for x, y in new_route_coords]
-
-    def _find_neighbors(
-        self, mode: WalkMode, node: Node, route_coords: set[tuple[int, int]]
-    ) -> list[Node]:
-        offsets = [
-            Partition.Node((0, 1), "S"),
-            Partition.Node((-1, 0), "W"),
-            Partition.Node((0, -1), "N"),
-            Partition.Node((1, 0), "E"),
-        ]
-        if mode in (Partition.WalkMode.SPIRAL_CW, Partition.WalkMode.SPIRAL_CCW):
-            offsets = _rotate_offsets(offsets, node.dir)
-        elif mode == Partition.WalkMode.RANDOM:
-            random.shuffle(offsets)
-
-        neighbors: list[Partition.Node] = []
-        for offset in offsets:
-            neighbor = (node.coord[0] + offset.coord[0], node.coord[1] + offset.coord[1])
-            if neighbor not in route_coords:
-                continue
-            new_node = Partition.Node(neighbor, offset.dir)
-            if mode == Partition.WalkMode.SPIRAL_CW:
-                neighbors.insert(0, new_node)
-            else:
-                neighbors.append(new_node)
-        return neighbors
 
     @property
     def route(self) -> list[Shape]:

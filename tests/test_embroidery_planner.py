@@ -26,12 +26,15 @@ from embroidery import (
     PES_MAX_COLOR_STOPS,
     PES_MAX_ENCODER_COLOR_STOPS,
     EmbroideryExporter,
+    FillParams,
     LocalStitchRun,
+    PixelRect,
     Stitch,
     StitchCommand,
     StitchPlanner,
     StitchStats,
     collect_stitch_plan_warnings,
+    generate_rect_stitches,
 )
 from embroidery.planner import LocalLayerPlan
 from layer import EmbroideryParameters, ImageLayer, LayerProperties, TextLayer
@@ -979,6 +982,89 @@ class TestStitchPlanner(unittest.TestCase):
                 o_stats = self.planner.plan_project([other_layer], (4.0, 4.0)).compute_stats()
                 self.assertEqual(o_stats.total_trims, 0)
                 self.assertEqual(o_stats.total_jumps, 0)
+
+    def test_ep12_diagonal_rect_pair_auto_fill_and_legacy_fill_zero_jumps(self) -> None:
+        """Diagonal adjacent Rects emit 0 jumps and 0 trims in auto_fill and legacy_fill."""
+        for fill_method in ("auto_fill", "legacy_fill"):
+            for fill_underlay in (False, True):
+                with self.subTest(fill_method=fill_method, fill_underlay=fill_underlay):
+                    layer = _make_image_layer(
+                        pixel_size_mm=(2.5, 2.5),
+                        embroidery_params=EmbroideryParameters(
+                            fill_method=fill_method,
+                            fill_underlay=fill_underlay,
+                            min_jump_stitch_length_mm=3.0,
+                        ),
+                        partitions={
+                            "p": Partition(
+                                name="p",
+                                color="#ff0000",
+                                route=[Rect(0, 0), Rect(1, 1)],
+                            )
+                        },
+                    )
+                    plan = self.planner.plan_project([layer], (4.0, 4.0))
+                    stats = plan.compute_stats()
+                    self.assertEqual(stats.total_jumps, 0)
+                    self.assertEqual(stats.total_trims, 0)
+
+    def test_ep13_orthogonal_rect_exit_bounds_avoids_midpoint_detour(self) -> None:
+        """Orthogonal Rect(0, 0) -> Rect(1, 0) exits near shared corner instead of midpoint."""
+        params = EmbroideryParameters(
+            fill_method="auto_fill",
+            fill_underlay=False,
+            pull_compensation_mm=0.0,
+            even_pixel_angle_degrees=0,
+            odd_pixel_angle_degrees=0,
+            min_jump_stitch_length_mm=3.0,
+        )
+        layer = _make_image_layer(
+            pixel_size_mm=(2.5, 2.5),
+            embroidery_params=params,
+            partitions={
+                "p": Partition(
+                    name="p",
+                    color="#ff0000",
+                    route=[Rect(0, 0), Rect(1, 0)],
+                )
+            },
+        )
+        plan = self.planner.plan_project([layer], (4.0, 4.0))
+        stats = plan.compute_stats()
+        self.assertEqual(stats.total_jumps, 0)
+        self.assertEqual(stats.total_trims, 0)
+
+        local_plan = self.planner.digitize_local_layer(layer)
+        self.assertEqual(len(local_plan.runs), 2)
+        first_run_pts = [(s.x_mm, s.y_mm) for s in local_plan.runs[0].stitches]
+        second_run_pts = [(s.x_mm, s.y_mm) for s in local_plan.runs[1].stitches]
+
+        # Exit of Rect(0, 0) and entry of Rect(1, 0) stay near the bottom/top corner
+        # (never detouring to the shared-edge midpoint y = 1.25).
+        self.assertNotAlmostEqual(first_run_pts[-1][1], 1.25, delta=0.5)
+        self.assertNotAlmostEqual(second_run_pts[0][1], 1.25, delta=0.5)
+
+        # Local stitch count must be strictly lower than an un-clamped midpoint detour.
+        fill_params = FillParams.from_obj(params)
+        unclamped_r1 = generate_rect_stitches(
+            PixelRect(0, 0, 2.5, 2.5),
+            angle_deg=0.0,
+            params=fill_params,
+            exit_hint=(3.75, 1.25),
+            exit_bounds=None,
+        )
+        unclamped_end = (unclamped_r1[-1].stitches[-1].x_mm, unclamped_r1[-1].stitches[-1].y_mm)
+        unclamped_r2 = generate_rect_stitches(
+            PixelRect(1, 0, 2.5, 2.5),
+            angle_deg=0.0,
+            params=fill_params,
+            entry_hint=unclamped_end,
+            exit_hint=None,
+            exit_bounds=None,
+        )
+        local_count = sum(len(r.stitches) for r in local_plan.runs)
+        unclamped_count = sum(len(r.stitches) for r in unclamped_r1 + unclamped_r2)
+        self.assertLess(local_count, unclamped_count)
 
 
 if __name__ == "__main__":

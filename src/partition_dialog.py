@@ -1,10 +1,11 @@
 # Pixem
 # Copyright 2025 - Ricardo Quesada
-"""Interactive partition route and fill editor dialog."""
+"""Interactive partition route editor dialog."""
 
 import logging
+import weakref
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from enum import IntEnum, auto
 from types import MappingProxyType
 from typing import TypeVar, override
@@ -40,9 +41,11 @@ from PySide6.QtGui import (
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QHBoxLayout,
+    QLabel,
     QListWidget,
     QListWidgetItem,
     QMessageBox,
@@ -56,6 +59,7 @@ from image_utils import create_icon_from_svg
 from partition import Partition
 from path_finder import PathFinder
 from preferences import get_global_preferences
+from qt_gc_guard import dispose_dialog
 from shape import Path, Point, Rect, Shape
 
 PAINT_SCALE_FACTOR = 16
@@ -165,7 +169,7 @@ class UpdateShapesCommand(QUndoCommand):
 
 
 class ImageWidget(QWidget):
-    """Canvas widget for painting, filling, and path-editing partition shapes."""
+    """Canvas widget for painting and path-editing partition shapes."""
 
     class PrimitiveMode(IntEnum):
         """Supported geometric primitive types for partition editing."""
@@ -183,7 +187,6 @@ class ImageWidget(QWidget):
         """Active interactive editing mode within the partition editor."""
 
         PAINT = auto()
-        FILL = auto()
         ADD_MANUAL_PATH = auto()
         ADD_AUTO_PATH = auto()
         SELECT = auto()
@@ -191,7 +194,6 @@ class ImageWidget(QWidget):
     _MODE_SHORTCUTS: Mapping[int, EditMode] = MappingProxyType(
         {
             Qt.Key.Key_P: EditMode.PAINT,
-            Qt.Key.Key_F: EditMode.FILL,
             Qt.Key.Key_S: EditMode.SELECT,
             Qt.Key.Key_A: EditMode.ADD_AUTO_PATH,
             Qt.Key.Key_M: EditMode.ADD_MANUAL_PATH,
@@ -222,7 +224,8 @@ class ImageWidget(QWidget):
             partition_color_str: Hex color string (`#RRGGBB`) for this partition, or empty.
         """
         super().__init__()
-        self._partition_dialog = partition_dialog
+        # Store a weakref to avoid a strong cycle between PartitionDialog and ImageWidget.
+        self._partition_dialog_ref: weakref.ref[PartitionDialog] = weakref.ref(partition_dialog)
         self._image = image
         self._pixmap = QPixmap.fromImage(self._image)
         self._path_finder = PathFinder(image)
@@ -252,7 +255,6 @@ class ImageWidget(QWidget):
         self._auto_path_points: list[tuple[int, int]] = []
 
         self._edit_mode = self.EditMode.PAINT
-        self._walk_mode = Partition.WalkMode.SPIRAL_CW
         self._corner_position = self.CornerPosition.TOP_LEFT
         self._coord_mode: ImageWidget.CoordMode = self.CoordMode.ADD
         self._show_grid = False
@@ -266,6 +268,14 @@ class ImageWidget(QWidget):
 
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._update_widget_size()
+
+    @property
+    def _partition_dialog(self) -> "PartitionDialog":
+        """Returns the owning ``PartitionDialog`` or raises if already destroyed."""
+        dialog = self._partition_dialog_ref()
+        if dialog is None:
+            raise RuntimeError("Owning PartitionDialog has already been destroyed.")
+        return dialog
 
     def _rebuild_cache(self) -> None:
         old_rects = self._cached_rects_dict
@@ -515,10 +525,6 @@ class ImageWidget(QWidget):
             self.update()
         self._edit_mode = mode
 
-    def set_walk_mode(self, mode: Partition.WalkMode) -> None:
-        """Sets the fill walk algorithm used in `EditMode.FILL`."""
-        self._walk_mode = mode
-
     def set_corner_position(self, position: CornerPosition) -> None:
         """Sets the pixel corner offset used when placing manual path vertices."""
         self._corner_position = position
@@ -648,19 +654,6 @@ class ImageWidget(QWidget):
         self._current_building_path = []
         self.update()
 
-    def _handle_fill_click(self, shape: Rect) -> None:
-        if _shape_key(shape) in self._selected_keys:
-            return
-
-        partial_partition = [
-            s for s in self._original_shapes if _shape_key(s) not in self._selected_keys
-        ]
-
-        part = Partition(partial_partition)
-        part.walk_route(self._walk_mode, (shape.x, shape.y))
-        self.set_selected_shapes(self._selected_shapes + part.route)
-        self._partition_dialog.mark_dirty()
-
     def _handle_manual_path_click(self, event: QMouseEvent, x: float, y: float) -> None:
         if event.button() == Qt.MouseButton.RightButton:
             if self._current_building_path:
@@ -741,14 +734,13 @@ class ImageWidget(QWidget):
 
         if self._edit_mode not in (
             ImageWidget.EditMode.PAINT,
-            ImageWidget.EditMode.FILL,
             ImageWidget.EditMode.ADD_MANUAL_PATH,
             ImageWidget.EditMode.ADD_AUTO_PATH,
         ):
             event.ignore()
             return
 
-        if self._edit_mode in (ImageWidget.EditMode.PAINT, ImageWidget.EditMode.FILL):
+        if self._edit_mode == ImageWidget.EditMode.PAINT:
             self._undo_old_original = list(self._original_shapes)
             self._undo_old_selected = list(self._selected_shapes)
 
@@ -771,8 +763,6 @@ class ImageWidget(QWidget):
                     self.CoordMode.ADD if event.button() == Qt.LeftButton else self.CoordMode.REMOVE
                 )
                 self._update_shape(shape)
-            case ImageWidget.EditMode.FILL:
-                self._handle_fill_click(shape)
             case ImageWidget.EditMode.ADD_MANUAL_PATH:
                 self._handle_manual_path_click(event, x, y)
             case ImageWidget.EditMode.ADD_AUTO_PATH:
@@ -811,7 +801,7 @@ class ImageWidget(QWidget):
             event.accept()
             return
 
-        if self._edit_mode not in (ImageWidget.EditMode.PAINT, ImageWidget.EditMode.FILL):
+        if self._edit_mode != ImageWidget.EditMode.PAINT:
             event.ignore()
             return
 
@@ -831,7 +821,7 @@ class ImageWidget(QWidget):
 
             command = UpdateShapesCommand(
                 self._partition_dialog,
-                self.tr("Paint/Fill Partition"),
+                self.tr("Paint Partition"),
                 self._undo_old_selected,
                 self._undo_old_original,
                 new_selected,
@@ -858,22 +848,114 @@ class ImageWidget(QWidget):
         )
 
 
+class OptimizeRouteDialog(QDialog):
+    """Modal options dialog for choosing automatic travel-path bridge policies.
+
+    Attributes:
+        use_covered_checkbox: Checkbox enabling travel paths under later-stitched
+            partitions in the same layer.
+        allow_foreign_checkbox: Checkbox allowing travel paths over
+            already-stitched colors, ordered least-contrasting first.
+    """
+
+    def __init__(
+        self,
+        parent: QWidget | None,
+        pixel_count: int,
+        is_subset: bool,
+        has_covered_colors: bool,
+    ):
+        """Initializes the optimize-route options dialog.
+
+        Args:
+            parent: Parent widget (typically the owning `PartitionDialog`).
+            pixel_count: Number of `Rect` pixels targeted by optimization.
+            is_subset: True when optimizing a user-selected subset of shapes.
+            has_covered_colors: True when later-stitched partitions exist in the layer.
+        """
+        super().__init__(parent)
+        self.setWindowTitle(self.tr("Optimize Stitch Route"))
+
+        if is_subset:
+            scope_text = (
+                self.tr("Optimize 1 selected pixel")
+                if pixel_count == 1
+                else self.tr("Optimize {} selected pixels").format(pixel_count)
+            )
+        else:
+            scope_text = (
+                self.tr("Optimize the 1 pixel in this partition")
+                if pixel_count == 1
+                else self.tr("Optimize all {} pixels in this partition").format(pixel_count)
+            )
+
+        scope_label = QLabel(scope_text, self)
+
+        self.use_covered_checkbox = QCheckBox(
+            self.tr("Create automatic paths underneath later-stitched colors"),
+            self,
+        )
+        self.use_covered_checkbox.setEnabled(has_covered_colors)
+        self.use_covered_checkbox.setChecked(has_covered_colors)
+        if has_covered_colors:
+            self.use_covered_checkbox.setToolTip(
+                self.tr("Hide travel paths beneath partitions that stitch after this one.")
+            )
+        else:
+            self.use_covered_checkbox.setToolTip(
+                self.tr("No later-stitched partitions in this layer")
+            )
+
+        self.allow_foreign_checkbox = QCheckBox(
+            self.tr(
+                "Create automatic paths over already-stitched colors (least-contrasting first)"
+            ),
+            self,
+        )
+        self.allow_foreign_checkbox.setChecked(False)
+        self.allow_foreign_checkbox.setToolTip(
+            self.tr(
+                "Connect disconnected islands over already-stitched colors instead of "
+                "jumping or trimming. Leaves a visible running stitch on top of completed "
+                "embroidery, preferring the least-contrasting colors first."
+            )
+        )
+
+        button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self)
+        button_box.accepted.connect(self.accept)
+        button_box.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(scope_label)
+        layout.addWidget(self.use_covered_checkbox)
+        layout.addWidget(self.allow_foreign_checkbox)
+        layout.addWidget(button_box)
+
+
 class PartitionDialog(QDialog):
     """Modal dialog for editing, reordering, and optimizing partition stitch routes."""
 
-    def __init__(self, image: QImage, partition: Partition):
+    def __init__(
+        self,
+        image: QImage,
+        partition: Partition,
+        covered_colors: Collection[int] | None = None,
+    ):
         """Initializes the instance.
 
         Args:
             image: Backing layer bitmap image.
             partition: Partition whose route and color are edited.
+            covered_colors: Optional 24-bit RGB integers for later-stitched
+                partitions in the same layer beneath which travel stitches may hide.
         """
         super().__init__()
         self.setWindowTitle(self.tr("Partition Editor"))
         shapes = partition.route
+        self._covered_colors: frozenset[int] = frozenset(covered_colors or ())
 
         self._undo_stack = QUndoStack(self)
-        self._image_widget = ImageWidget(self, image, shapes, partition.color)
+        self._image_widget = ImageWidget(self, image, shapes, partition.color or "")
 
         self._scroll_area = QScrollArea()
         self._scroll_area.setWidget(self._image_widget)
@@ -889,7 +971,6 @@ class PartitionDialog(QDialog):
         self._connect_list_widget()
 
         self._mode_actions: dict[ImageWidget.EditMode, QAction] = {}
-        self._fill_mode_actions: dict[Partition.WalkMode, QAction] = {}
         self._corner_actions: dict[ImageWidget.CornerPosition, QAction] = {}
 
         self._edit_mode: ImageWidget.EditMode | None = None
@@ -903,8 +984,6 @@ class PartitionDialog(QDialog):
     def _build_toolbar(self) -> QToolBar:
         toolbar = QToolBar()
         self._add_mode_actions(toolbar)
-        toolbar.addSeparator()
-        self._add_fill_mode_actions(toolbar)
         toolbar.addSeparator()
         self._add_corner_actions(toolbar)
         toolbar.addSeparator()
@@ -970,7 +1049,6 @@ class PartitionDialog(QDialog):
                 "path-mode-polyline-symbolic.svg",
                 "M",
             ),
-            (ImageWidget.EditMode.FILL, self.tr("Fill"), "color-fill-symbolic.svg", "F"),
             (ImageWidget.EditMode.SELECT, self.tr("Select"), "dialog-layers-symbolic.svg", "S"),
         )
         for mode_id, label, icon_file, shortcut in action_modes:
@@ -984,28 +1062,6 @@ class PartitionDialog(QDialog):
             toolbar.addAction(action)
             self._mode_actions[mode_id] = action
         self._mode_actions[ImageWidget.EditMode.PAINT].setChecked(True)
-
-    def _add_fill_mode_actions(self, toolbar: QToolBar) -> None:
-        fill_modes = (
-            (Partition.WalkMode.SPIRAL_CW, self.tr("Spiral CW"), "arrow-clockwise-pixem.svg"),
-            (
-                Partition.WalkMode.SPIRAL_CCW,
-                self.tr("Spiral CCW"),
-                "arrow-counter-clockwise-pixem.svg",
-            ),
-            (Partition.WalkMode.RANDOM, self.tr("Random"), "randomize-symbolic.svg"),
-        )
-        for walk_mode, label, icon_file in fill_modes:
-            icon = create_icon_from_svg(f":/icons/svg/actions/{icon_file}", ICON_SIZE)
-            action = QAction(icon, label, self)
-            action.setCheckable(True)
-            action.setData(walk_mode)
-            # Only enabled when Fill mode is active.
-            action.setEnabled(False)
-            action.triggered.connect(self._on_action_fill_mode)
-            toolbar.addAction(action)
-            self._fill_mode_actions[walk_mode] = action
-        self._fill_mode_actions[Partition.WalkMode.SPIRAL_CW].setChecked(True)
 
     def _add_corner_actions(self, toolbar: QToolBar) -> None:
         corner_positions = (
@@ -1095,19 +1151,11 @@ class PartitionDialog(QDialog):
             self._list_widget.setDragDropMode(QListWidget.NoDragDrop)
             self._list_widget.setSelectionMode(QListWidget.ContiguousSelection)
 
-        self._enable_fill_mode_actions(mode == ImageWidget.EditMode.FILL)
         self._enable_corner_actions(mode == ImageWidget.EditMode.ADD_MANUAL_PATH)
-
-    def _enable_fill_mode_actions(self, enabled: bool) -> None:
-        for action in self._fill_mode_actions.values():
-            action.setEnabled(enabled)
 
     def _enable_corner_actions(self, enabled: bool) -> None:
         for action in self._corner_actions.values():
             action.setEnabled(enabled)
-
-    def _set_walk_mode(self, mode: Partition.WalkMode) -> None:
-        self._image_widget.set_walk_mode(mode)
 
     def _set_corner_position(self, position: ImageWidget.CornerPosition) -> None:
         self._image_widget.set_corner_position(position)
@@ -1139,10 +1187,6 @@ class PartitionDialog(QDialog):
         self._select_exclusive_action(self._mode_actions, self._set_edit_mode)
 
     @Slot()
-    def _on_action_fill_mode(self, value: bool = False) -> None:
-        self._select_exclusive_action(self._fill_mode_actions, self._set_walk_mode)
-
-    @Slot()
     def _on_action_corner_position(self, value: bool = False) -> None:
         self._select_exclusive_action(self._corner_actions, self._set_corner_position)
 
@@ -1150,9 +1194,17 @@ class PartitionDialog(QDialog):
     def _on_action_show_grid(self, checked: bool) -> None:
         self._image_widget.set_show_grid(checked)
 
-    @Slot()
-    def _on_action_optimize(self) -> None:
-        """Optimizes the stitch route for selected shapes, or all shapes when none are selected."""
+    def _resolve_optimize_target(
+        self,
+    ) -> tuple[list[Shape], list[Shape], int, list[Rect]]:
+        """Resolves current shapes and target `Rect` pixels for optimization.
+
+        Returns:
+            Tuple `(old_original, old_selected, insert_index, rects)` where
+            `insert_index` is the position in `old_original` of the first
+            selected shape (or `0` when optimizing the whole partition), and
+            `rects` contains the `Rect` items extracted from the target scope.
+        """
         old_original = list(self._image_widget._original_shapes)
         old_selected = list(self._image_widget._selected_shapes)
 
@@ -1168,14 +1220,71 @@ class PartitionDialog(QDialog):
             insert_index = 0
 
         rects = [s for s in target_shapes if isinstance(s, Rect)]
+        return old_original, old_selected, insert_index, rects
+
+    @Slot()
+    def _on_action_optimize(self) -> None:
+        """Prompts for bridge policy options and optimizes selected or all pixels."""
+        _, old_selected, _, rects = self._resolve_optimize_target()
+        # Skip opening the options modal when the partition or selection has no Rect pixels.
+        if not rects:
+            logger.info("No pixels (Rect shapes) selected for optimization.")
+            return
+
+        dialog = OptimizeRouteDialog(
+            self,
+            len(rects),
+            is_subset=bool(old_selected),
+            has_covered_colors=bool(self._covered_colors),
+        )
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            use_covered = dialog.use_covered_checkbox.isChecked()
+            allow_foreign = dialog.allow_foreign_checkbox.isChecked()
+        finally:
+            dispose_dialog(dialog)
+
+        self.optimize_route(
+            use_covered_colors=use_covered,
+            allow_foreign_bridges=allow_foreign,
+        )
+
+    def optimize_route(
+        self,
+        *,
+        use_covered_colors: bool = True,
+        allow_foreign_bridges: bool = False,
+    ) -> None:
+        """Optimizes the stitch route for selected shapes, or all shapes when none are selected.
+
+        Pushes an `UpdateShapesCommand` onto the local undo stack and marks the
+        dialog dirty only when the resulting shape list differs from the current
+        route.
+
+        Args:
+            use_covered_colors: Whether travel paths may route underneath
+                later-stitched colors (`self._covered_colors`).
+            allow_foreign_bridges: Whether travel paths may cross already-stitched
+                colors (preferring least-contrasting colors first).
+        """
+        old_original, old_selected, insert_index, rects = self._resolve_optimize_target()
         if not rects:
             logger.info("No pixels (Rect shapes) selected for optimization.")
             return
 
         color = self._image_widget._partition_color
-        new_sub_route = self._image_widget._path_finder.optimize_route(color, rects)
+        covered = self._covered_colors if use_covered_colors else frozenset()
+        new_sub_route = self._image_widget._path_finder.optimize_route(
+            color,
+            rects,
+            covered_colors=covered,
+            allow_foreign_bridges=allow_foreign_bridges,
+        )
 
         if old_selected:
+            # Remove all previously selected shapes (including old Paths) and splice
+            # the newly optimized sub-route back at the first selected slot.
             new_original = _remove_shapes_preserving_order(old_original, old_selected)
             new_original[insert_index:insert_index] = new_sub_route
             new_selected = list(new_sub_route)
@@ -1193,6 +1302,7 @@ class PartitionDialog(QDialog):
                 new_original,
             )
             self._undo_stack.push(command)
+            self.mark_dirty()
 
     @Slot()
     def _on_rows_moved(self, parent: object, start: int, end: int, destination: object) -> None:
@@ -1350,26 +1460,26 @@ class PartitionDialog(QDialog):
             event.type() == QEvent.Type.MouseButtonPress
             and (source is self._list_widget or source is self._list_widget.viewport())
             and isinstance(event, QMouseEvent)
+            and event.button() == Qt.MouseButton.RightButton
         ):
-            if event.button() == Qt.MouseButton.RightButton:
-                item = self._list_widget.itemAt(event.pos())
-                if item:
-                    row = self._list_widget.row(item)
-                    self._disconnect_list_widget()
+            item = self._list_widget.itemAt(event.pos())
+            if item:
+                row = self._list_widget.row(item)
+                self._disconnect_list_widget()
 
-                    top_index = self._list_widget.model().index(0, 0)
-                    bottom_index = self._list_widget.model().index(row, 0)
-                    selection = QItemSelection(top_index, bottom_index)
+                top_index = self._list_widget.model().index(0, 0)
+                bottom_index = self._list_widget.model().index(row, 0)
+                selection = QItemSelection(top_index, bottom_index)
 
-                    self._list_widget.selectionModel().select(
-                        selection, QItemSelectionModel.ClearAndSelect
-                    )
-                    self._list_widget.selectionModel().setCurrentIndex(
-                        bottom_index, QItemSelectionModel.Current
-                    )
-                    self._on_item_selection_changed()
-                    self._connect_list_widget()
-                    return True
+                self._list_widget.selectionModel().select(
+                    selection, QItemSelectionModel.ClearAndSelect
+                )
+                self._list_widget.selectionModel().setCurrentIndex(
+                    bottom_index, QItemSelectionModel.Current
+                )
+                self._on_item_selection_changed()
+                self._connect_list_widget()
+                return True
         return super().eventFilter(source, event)
 
     def _resize_dialog(self) -> None:

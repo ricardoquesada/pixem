@@ -732,6 +732,76 @@ class TestEmbroideryFills(unittest.TestCase):
         self.assertGreater(max(ys), 95.0)
         self.assertLess(min(ys), 5.0)
 
+    def test_ef11_walk_rect_perimeter_max_inset_012_diagonal_band1(self) -> None:
+        pts_a = walk_rect_perimeter((0.0, 0.0, 2.5, 2.5), (0.0, 0.0), (2.5, 2.5))
+        pts_b = walk_rect_perimeter((2.5, 2.5, 5.0, 5.0), (2.5, 2.5), (5.0, 5.0))
+        self.assertGreaterEqual(len(pts_a), 2)
+        self.assertGreaterEqual(len(pts_b), 2)
+        exit_a = pts_a[-1]
+        entry_b = pts_b[0]
+        self.assertAlmostEqual(exit_a[0], 2.38, delta=1e-9)
+        self.assertAlmostEqual(exit_a[1], 2.38, delta=1e-9)
+        self.assertAlmostEqual(entry_b[0], 2.62, delta=1e-9)
+        self.assertAlmostEqual(entry_b[1], 2.62, delta=1e-9)
+        corner_gap = math.hypot(entry_b[0] - exit_a[0], entry_b[1] - exit_a[1])
+        self.assertLessEqual(corner_gap, 0.35)
+
+    def test_ef12_generate_rect_stitches_exit_bounds_clamping_with_and_without_underlay(
+        self,
+    ) -> None:
+        rect = PixelRect(0, 0, 2.5, 2.5)
+        next_bounds = (2.5, 0.0, 5.0, 2.5)
+        for fill_underlay in (False, True):
+            with self.subTest(fill_underlay=fill_underlay):
+                params = FillParams(
+                    fill_method="auto_fill",
+                    fill_underlay=fill_underlay,
+                    pull_compensation_mm=0.0,
+                )
+                runs = generate_rect_stitches(
+                    rect,
+                    angle_deg=0,
+                    params=params,
+                    exit_hint=(3.75, 1.25),
+                    exit_bounds=next_bounds,
+                )
+                self.assertTrue(runs)
+                last_stitch = runs[-1].stitches[-1]
+                self.assertGreaterEqual(last_stitch.x_mm, 2.38 - 1e-6)
+                self.assertTrue(
+                    last_stitch.y_mm <= 0.25 or last_stitch.y_mm >= 2.25,
+                    msg=f"Unexpected midpoint detour y={last_stitch.y_mm}",
+                )
+
+        # When pull_compensation_mm > 0 pushes top_pts[-1] into exit_bounds,
+        # _clamp_point_to_rect(top_pts[-1], exit_bounds) == top_pts[-1] (dist == 0 <= 0.15)
+        # so no perimeter walk toward exit_hint=(3.75, 1.25) is appended.
+        pull_params = FillParams(
+            fill_method="auto_fill",
+            fill_underlay=False,
+            pull_compensation_mm=0.25,
+        )
+        clamped_runs = generate_rect_stitches(
+            rect,
+            angle_deg=0,
+            params=pull_params,
+            entry_hint=(2.5, 0.125),
+            exit_hint=(3.75, 1.25),
+            exit_bounds=next_bounds,
+        )
+        unclamped_runs = generate_rect_stitches(
+            rect,
+            angle_deg=0,
+            params=pull_params,
+            entry_hint=(2.5, 0.125),
+            exit_hint=(3.75, 1.25),
+            exit_bounds=None,
+        )
+        clamped_last = clamped_runs[-1].stitches[-1]
+        self.assertAlmostEqual(clamped_last.x_mm, 2.75, delta=1e-6)
+        self.assertAlmostEqual(clamped_last.y_mm, 2.375, delta=1e-6)
+        self.assertEqual(len(clamped_runs[-1].stitches), len(unclamped_runs[-1].stitches) - 2)
+
 
 if __name__ == "__main__":
     unittest.main()

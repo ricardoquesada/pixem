@@ -25,82 +25,82 @@
 <context>
     <name>EmbroideryExportOptionsDialog</name>
     <message>
-        <location filename="../../../embroidery_export_dialog.py" line="55"/>
+        <location filename="../../../embroidery_export_dialog.py" line="57"/>
         <source>Embroidery Export Options</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../embroidery_export_dialog.py" line="71"/>
+        <location filename="../../../embroidery_export_dialog.py" line="73"/>
         <source>Stitch Summary</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../embroidery_export_dialog.py" line="80"/>
+        <location filename="../../../embroidery_export_dialog.py" line="82"/>
         <source>Total Stitches:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../embroidery_export_dialog.py" line="81"/>
+        <location filename="../../../embroidery_export_dialog.py" line="83"/>
         <source>Color Stops:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../embroidery_export_dialog.py" line="82"/>
+        <location filename="../../../embroidery_export_dialog.py" line="84"/>
         <source>Trims / Jumps:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../embroidery_export_dialog.py" line="83"/>
+        <location filename="../../../embroidery_export_dialog.py" line="85"/>
         <source>Dimensions:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../embroidery_export_dialog.py" line="84"/>
+        <location filename="../../../embroidery_export_dialog.py" line="86"/>
         <source>Estimated Time:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../embroidery_export_dialog.py" line="88"/>
+        <location filename="../../../embroidery_export_dialog.py" line="90"/>
         <source>Export Settings</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../embroidery_export_dialog.py" line="92"/>
+        <location filename="../../../embroidery_export_dialog.py" line="94"/>
         <source>Design Center (Recommended)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../embroidery_export_dialog.py" line="93"/>
+        <location filename="../../../embroidery_export_dialog.py" line="95"/>
         <source>Hoop / Canvas Center</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../embroidery_export_dialog.py" line="97"/>
+        <location filename="../../../embroidery_export_dialog.py" line="99"/>
         <source>Origin Alignment:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../embroidery_export_dialog.py" line="99"/>
+        <location filename="../../../embroidery_export_dialog.py" line="101"/>
         <source>Snap thread colors to Brother PEC palette</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../embroidery_export_dialog.py" line="103"/>
+        <location filename="../../../embroidery_export_dialog.py" line="105"/>
         <source>When unchecked, preserves exact partition RGB thread colors. When checked, quantizes threads to the nearest Brother PEC catalog color.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../embroidery_export_dialog.py" line="108"/>
+        <location filename="../../../embroidery_export_dialog.py" line="110"/>
         <source>Thread Palette:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../embroidery_export_dialog.py" line="175"/>
+        <location filename="../../../embroidery_export_dialog.py" line="177"/>
         <source>Design contains zero stitches and cannot be exported.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../embroidery_export_dialog.py" line="127"/>
+        <location filename="../../../embroidery_export_dialog.py" line="129"/>
         <source>Export...</source>
         <translation type="unfinished"></translation>
     </message>
@@ -108,285 +108,285 @@
 <context>
     <name>EmbroideryReportDialog</name>
     <message>
-        <location filename="../../../report_dialog.py" line="96"/>
+        <location filename="../../../report_dialog.py" line="97"/>
         <source>Embroidery Report &amp; 1:1 Scale Print</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="101"/>
+        <location filename="../../../report_dialog.py" line="102"/>
         <source>Pixem Design</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="188"/>
+        <location filename="../../../report_dialog.py" line="189"/>
         <source>Page Setup</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="192"/>
+        <location filename="../../../report_dialog.py" line="193"/>
         <source>Letter (8.5 × 11 in)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="193"/>
+        <location filename="../../../report_dialog.py" line="194"/>
         <source>A4 (210 × 297 mm)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="197"/>
+        <location filename="../../../report_dialog.py" line="198"/>
         <source>Paper Size:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="200"/>
+        <location filename="../../../report_dialog.py" line="201"/>
         <source>Portrait</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="201"/>
+        <location filename="../../../report_dialog.py" line="202"/>
         <source>Landscape</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="205"/>
+        <location filename="../../../report_dialog.py" line="206"/>
         <source>Orientation:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="209"/>
+        <location filename="../../../report_dialog.py" line="210"/>
         <source>Report Sections</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="213"/>
+        <location filename="../../../report_dialog.py" line="214"/>
         <source>Job Overview</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="217"/>
+        <location filename="../../../report_dialog.py" line="218"/>
         <source>Color Sequence</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="221"/>
+        <location filename="../../../report_dialog.py" line="222"/>
         <source>1:1 Placement Template</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="228"/>
+        <location filename="../../../report_dialog.py" line="229"/>
         <source>Include Hoop Outline</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="232"/>
+        <location filename="../../../report_dialog.py" line="233"/>
         <source>Auto-Rotate to Fit</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="240"/>
+        <location filename="../../../report_dialog.py" line="241"/>
         <source> mm</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="242"/>
+        <location filename="../../../report_dialog.py" line="243"/>
         <source>Tile Overlap:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="253"/>
+        <location filename="../../../report_dialog.py" line="254"/>
         <source>Rendering &amp; Thread Palette</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="257"/>
+        <location filename="../../../report_dialog.py" line="258"/>
         <source>Realistic Thread</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="258"/>
+        <location filename="../../../report_dialog.py" line="259"/>
         <source>Technical Vectors</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="264"/>
+        <location filename="../../../report_dialog.py" line="265"/>
         <source>Render Style:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="266"/>
+        <location filename="../../../report_dialog.py" line="267"/>
         <source>Show Jump Stitches</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="271"/>
+        <location filename="../../../report_dialog.py" line="272"/>
         <source>Show Design Silhouette in Swatch Previews</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="277"/>
+        <location filename="../../../report_dialog.py" line="278"/>
         <source>Snap Colors to Brother PEC Palette</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="282"/>
+        <location filename="../../../report_dialog.py" line="283"/>
         <source>Design Center</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="283"/>
+        <location filename="../../../report_dialog.py" line="284"/>
         <source>Hoop Center</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="287"/>
+        <location filename="../../../report_dialog.py" line="288"/>
         <source>Origin Alignment:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="291"/>
+        <location filename="../../../report_dialog.py" line="292"/>
         <source>Estimation Settings</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="297"/>
+        <location filename="../../../report_dialog.py" line="298"/>
         <source> SPM</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="299"/>
+        <location filename="../../../report_dialog.py" line="300"/>
         <source>Machine Speed:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="305"/>
-        <location filename="../../../report_dialog.py" line="313"/>
-        <location filename="../../../report_dialog.py" line="323"/>
+        <location filename="../../../report_dialog.py" line="306"/>
+        <location filename="../../../report_dialog.py" line="314"/>
+        <location filename="../../../report_dialog.py" line="324"/>
         <source> s</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="307"/>
+        <location filename="../../../report_dialog.py" line="308"/>
         <source>Trim Time:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="317"/>
+        <location filename="../../../report_dialog.py" line="318"/>
         <source>Color Change:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="325"/>
+        <location filename="../../../report_dialog.py" line="326"/>
         <source>Setup Overhead:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="333"/>
+        <location filename="../../../report_dialog.py" line="334"/>
         <source>Upper Thread Multiplier:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="341"/>
+        <location filename="../../../report_dialog.py" line="342"/>
         <source>Bobbin Thread Multiplier:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="349"/>
+        <location filename="../../../report_dialog.py" line="350"/>
         <source>Save as Defaults</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="350"/>
+        <location filename="../../../report_dialog.py" line="351"/>
         <source>Export PDF...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="356"/>
+        <location filename="../../../report_dialog.py" line="357"/>
         <source>Print...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="358"/>
+        <location filename="../../../report_dialog.py" line="359"/>
         <source>Close</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="374"/>
+        <location filename="../../../report_dialog.py" line="375"/>
         <source>Prev</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="375"/>
+        <location filename="../../../report_dialog.py" line="376"/>
         <source>Page 0 / 0</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="376"/>
+        <location filename="../../../report_dialog.py" line="377"/>
         <source>Next</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="378"/>
+        <location filename="../../../report_dialog.py" line="379"/>
         <source>Zoom Fit</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="379"/>
+        <location filename="../../../report_dialog.py" line="380"/>
         <source>100%</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="380"/>
+        <location filename="../../../report_dialog.py" line="381"/>
         <source>Zoom In</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="381"/>
+        <location filename="../../../report_dialog.py" line="382"/>
         <source>Zoom Out</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="552"/>
+        <location filename="../../../report_dialog.py" line="553"/>
         <source>Page {} / {}</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="620"/>
+        <location filename="../../../report_dialog.py" line="623"/>
         <source>Export Embroidery Report PDF</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="622"/>
+        <location filename="../../../report_dialog.py" line="625"/>
         <source>PDF Files (*.pdf)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="632"/>
+        <location filename="../../../report_dialog.py" line="635"/>
         <source>PDF Export Failed</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="636"/>
+        <location filename="../../../report_dialog.py" line="639"/>
         <source>PDF Export Error</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="637"/>
+        <location filename="../../../report_dialog.py" line="640"/>
         <source>Could not write PDF report:
 {}</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="660"/>
+        <location filename="../../../report_dialog.py" line="663"/>
         <source>Print Failed</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="664"/>
+        <location filename="../../../report_dialog.py" line="667"/>
         <source>Print Error</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../report_dialog.py" line="665"/>
+        <location filename="../../../report_dialog.py" line="668"/>
         <source>Could not print embroidery report:
 {}</source>
         <translation type="unfinished"></translation>
@@ -428,770 +428,813 @@
 <context>
     <name>ImageWidget</name>
     <message>
-        <location filename="../../../partition_dialog.py" line="340"/>
+        <location filename="../../../partition_dialog.py" line="401"/>
         <source>Reorder Shapes</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="418"/>
+        <location filename="../../../partition_dialog.py" line="498"/>
         <source>Delete Selection</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="553"/>
+        <location filename="../../../partition_dialog.py" line="635"/>
         <source>Add Manual Path</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="642"/>
+        <location filename="../../../partition_dialog.py" line="703"/>
         <source>Add Auto Path</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="757"/>
-        <source>Paint/Fill Partition</source>
+        <location filename="../../../partition_dialog.py" line="813"/>
+        <source>Paint Partition</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
 <context>
     <name>MainWindow</name>
     <message>
-        <location filename="../../../main_window.py" line="320"/>
+        <location filename="../../../main_window.py" line="322"/>
         <source>&amp;File</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="323"/>
+        <location filename="../../../main_window.py" line="325"/>
         <source>New Project</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="329"/>
+        <location filename="../../../main_window.py" line="331"/>
         <source>Open Image or Project</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="335"/>
+        <location filename="../../../main_window.py" line="337"/>
         <source>Recent Files</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="340"/>
+        <location filename="../../../main_window.py" line="342"/>
         <source>Close Project</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="348"/>
-        <location filename="../../../main_window.py" line="1574"/>
+        <location filename="../../../main_window.py" line="350"/>
+        <location filename="../../../main_window.py" line="1582"/>
         <source>Save Project</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="354"/>
+        <location filename="../../../main_window.py" line="356"/>
         <source>Save Project As...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="362"/>
+        <location filename="../../../main_window.py" line="364"/>
         <source>Export Embroidery...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="367"/>
+        <location filename="../../../main_window.py" line="369"/>
         <source>Export Embroidery As...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="386"/>
+        <location filename="../../../main_window.py" line="388"/>
         <source>Export Legacy Ink/Stitch SVG (Temporary)...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="422"/>
+        <location filename="../../../main_window.py" line="424"/>
         <source>Edit Layer Pixels</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="966"/>
+        <location filename="../../../main_window.py" line="978"/>
         <source>Total Colors: {}</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="968"/>
+        <location filename="../../../main_window.py" line="980"/>
         <source>Total Partitions: {}</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="970"/>
+        <location filename="../../../main_window.py" line="982"/>
         <source>Total Pixels: {}</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="976"/>
-        <location filename="../../../main_window.py" line="986"/>
+        <location filename="../../../main_window.py" line="988"/>
+        <location filename="../../../main_window.py" line="998"/>
         <source>Stitches: 0</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="984"/>
+        <location filename="../../../main_window.py" line="996"/>
         <source>Stitches: Digitizing...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1023"/>
+        <location filename="../../../main_window.py" line="1036"/>
         <source>Design ({:.1f} x {:.1f} mm) exceeds hoop ({:.0f} x {:.0f} mm).</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1220"/>
-        <location filename="../../../main_window.py" line="1229"/>
+        <location filename="../../../main_window.py" line="1232"/>
+        <location filename="../../../main_window.py" line="1242"/>
         <source>Failed to load project from {}</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1533"/>
+        <location filename="../../../main_window.py" line="1541"/>
         <source>Open File</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1633"/>
+        <location filename="../../../main_window.py" line="1641"/>
         <source>Exported embroidery to {}</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1638"/>
+        <location filename="../../../main_window.py" line="1646"/>
         <source>Embroidery Export Failed</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1644"/>
+        <location filename="../../../main_window.py" line="1652"/>
         <source>Embroidery Export Error</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1645"/>
+        <location filename="../../../main_window.py" line="1653"/>
         <source>Could not write embroidery file:
 {}</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1675"/>
+        <location filename="../../../main_window.py" line="1683"/>
         <source>All files (*)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1680"/>
+        <location filename="../../../main_window.py" line="1688"/>
         <source>Export Embroidery</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1747"/>
+        <location filename="../../../main_window.py" line="1755"/>
         <source>Export Legacy Ink/Stitch SVG (Temporary)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1838"/>
+        <location filename="../../../main_window.py" line="1846"/>
         <source>Export Project</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="372"/>
+        <location filename="../../../main_window.py" line="374"/>
         <source>Export to PNG As...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="379"/>
+        <location filename="../../../main_window.py" line="381"/>
         <source>Print / Report...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="393"/>
+        <location filename="../../../main_window.py" line="395"/>
         <source>Exit</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="399"/>
+        <location filename="../../../main_window.py" line="401"/>
         <source>&amp;Edit</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="402"/>
+        <location filename="../../../main_window.py" line="404"/>
         <source>&amp;Undo</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="407"/>
+        <location filename="../../../main_window.py" line="409"/>
         <source>&amp;Redo</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="415"/>
+        <location filename="../../../main_window.py" line="417"/>
         <source>Select Mode</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="428"/>
+        <location filename="../../../main_window.py" line="430"/>
         <source>&amp;Preferences</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="434"/>
+        <location filename="../../../main_window.py" line="436"/>
         <source>&amp;Document Properties</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="441"/>
+        <location filename="../../../main_window.py" line="443"/>
         <source>&amp;View</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="444"/>
+        <location filename="../../../main_window.py" line="446"/>
         <source>Zoom In</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="449"/>
+        <location filename="../../../main_window.py" line="451"/>
         <source>Zoom Out</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="455"/>
+        <location filename="../../../main_window.py" line="457"/>
         <source>Reset Zoom (1:1)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="462"/>
+        <location filename="../../../main_window.py" line="464"/>
         <source>Zoom to Fit</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="473"/>
+        <location filename="../../../main_window.py" line="475"/>
         <source>Pixel View</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="481"/>
+        <location filename="../../../main_window.py" line="483"/>
         <source>Realistic Stitch View</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="488"/>
+        <location filename="../../../main_window.py" line="490"/>
         <source>Technical Stitch View</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="499"/>
+        <location filename="../../../main_window.py" line="501"/>
         <source>Show Jump Stitches</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="506"/>
+        <location filename="../../../main_window.py" line="508"/>
         <source>Show Faint Pixel Underlay</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="512"/>
+        <location filename="../../../main_window.py" line="514"/>
         <source>Show Stitch Simulator</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="520"/>
+        <location filename="../../../main_window.py" line="522"/>
         <source>Play / Pause Stitch Simulation</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="529"/>
+        <location filename="../../../main_window.py" line="531"/>
         <source>&amp;Show hoop size</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="537"/>
+        <location filename="../../../main_window.py" line="539"/>
         <source>Show &amp;Grid</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="544"/>
+        <location filename="../../../main_window.py" line="546"/>
         <source>Snapping</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="547"/>
+        <location filename="../../../main_window.py" line="549"/>
         <source>Snap to Grid</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="553"/>
+        <location filename="../../../main_window.py" line="555"/>
         <source>Snap to Hoop</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="559"/>
+        <location filename="../../../main_window.py" line="561"/>
         <source>Snap to Layers</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="572"/>
+        <location filename="../../../main_window.py" line="574"/>
         <source>Reset Layout</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="577"/>
+        <location filename="../../../main_window.py" line="579"/>
         <source>&amp;Layer</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="581"/>
+        <location filename="../../../main_window.py" line="583"/>
         <source>Add Image Layer</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="588"/>
+        <location filename="../../../main_window.py" line="590"/>
         <source>Add Text Layer</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="595"/>
+        <location filename="../../../main_window.py" line="597"/>
         <source>Duplicate Layer</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="602"/>
+        <location filename="../../../main_window.py" line="604"/>
         <source>Delete Layer</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="609"/>
+        <location filename="../../../main_window.py" line="611"/>
         <source>Flip Horizontal</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="613"/>
+        <location filename="../../../main_window.py" line="615"/>
         <source>Flip Vertical</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="621"/>
+        <location filename="../../../main_window.py" line="623"/>
         <source>Align Horizontal Left</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="626"/>
+        <location filename="../../../main_window.py" line="628"/>
         <source>Align Horizontal Center</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="631"/>
+        <location filename="../../../main_window.py" line="633"/>
         <source>Align Horizontal Right</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="636"/>
+        <location filename="../../../main_window.py" line="638"/>
         <source>Align Vertical Top</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="641"/>
+        <location filename="../../../main_window.py" line="643"/>
         <source>Align Vertical Center</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="646"/>
+        <location filename="../../../main_window.py" line="648"/>
         <source>Align Vertical Bottom</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="664"/>
+        <location filename="../../../main_window.py" line="666"/>
         <source>Fit to Hoop</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="670"/>
+        <location filename="../../../main_window.py" line="672"/>
         <source>&amp;Partition</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="673"/>
+        <location filename="../../../main_window.py" line="675"/>
         <source>Edit Partition</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="679"/>
+        <location filename="../../../main_window.py" line="681"/>
         <source>Reorder Partitions</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="683"/>
+        <location filename="../../../main_window.py" line="685"/>
         <source>Delete Partition</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="688"/>
+        <location filename="../../../main_window.py" line="690"/>
         <source>&amp;Help</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="691"/>
+        <location filename="../../../main_window.py" line="693"/>
         <source>About</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="696"/>
+        <location filename="../../../main_window.py" line="698"/>
         <source>Tools</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="752"/>
+        <location filename="../../../main_window.py" line="754"/>
         <source>Layers</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="763"/>
+        <location filename="../../../main_window.py" line="765"/>
         <source>Partitions</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="781"/>
+        <location filename="../../../main_window.py" line="783"/>
         <source>Position X (mm):</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="786"/>
+        <location filename="../../../main_window.py" line="788"/>
         <source>Position Y (mm):</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="793"/>
+        <location filename="../../../main_window.py" line="795"/>
         <source>Pixel Aspect Ratio:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="798"/>
+        <location filename="../../../main_window.py" line="800"/>
         <source>Pixel Width (mm):</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="803"/>
+        <location filename="../../../main_window.py" line="805"/>
         <source>Pixel Height (mm):</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="843"/>
+        <location filename="../../../main_window.py" line="845"/>
         <source>Pull Compensation (mm):</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="848"/>
+        <location filename="../../../main_window.py" line="850"/>
         <source>Max Stitch Length (mm):</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="853"/>
-        <source>Min Jump Stitch Length (mm):</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../../../main_window.py" line="858"/>
-        <source>Auto Fill</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../../../main_window.py" line="859"/>
-        <source>Circular Fill</source>
+        <location filename="../../../main_window.py" line="856"/>
+        <source>Auto ({:.1f} mm)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
         <location filename="../../../main_window.py" line="860"/>
+        <source>Maximum gap (mm) sewn as a trimless jump. Gaps longer than this add lock stitches and a thread trim. Set to 0.0 to use the default ({:.1f} mm).</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../../../main_window.py" line="865"/>
+        <source>Min Jump Stitch Length (mm):</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../../../main_window.py" line="870"/>
+        <source>Auto Fill</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../../../main_window.py" line="871"/>
+        <source>Circular Fill</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../../../main_window.py" line="872"/>
         <source>Contour Fill</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="861"/>
+        <location filename="../../../main_window.py" line="873"/>
         <source>Legacy Fill</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="862"/>
+        <location filename="../../../main_window.py" line="874"/>
         <source>Cross Stitch (X)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="868"/>
+        <location filename="../../../main_window.py" line="880"/>
         <source>Fill Method:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="875"/>
+        <location filename="../../../main_window.py" line="887"/>
         <source>Row Spacing (mm):</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="882"/>
+        <location filename="../../../main_window.py" line="894"/>
         <source>Cross-Stitch Passes:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="887"/>
+        <location filename="../../../main_window.py" line="899"/>
         <source>Odd-Pixel Angle (degrees):</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="892"/>
+        <location filename="../../../main_window.py" line="904"/>
         <source>Even-Pixel Angle (degrees):</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="903"/>
+        <location filename="../../../main_window.py" line="915"/>
         <source>Layer Embroidery Properties</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1709"/>
+        <location filename="../../../main_window.py" line="1717"/>
         <source>Print / Report</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1710"/>
+        <location filename="../../../main_window.py" line="1718"/>
         <source>Cannot generate a report for a design with zero stitches.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1716"/>
+        <location filename="../../../main_window.py" line="1724"/>
         <source>Pixem Design</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1849"/>
+        <location filename="../../../main_window.py" line="1857"/>
         <source>Export Error</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1850"/>
+        <location filename="../../../main_window.py" line="1858"/>
         <source>Failed to render canvas to PNG image.</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="2734"/>
+        <location filename="../../../main_window.py" line="2752"/>
         <source>Analyzing image...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="2749"/>
+        <location filename="../../../main_window.py" line="2767"/>
         <source>Error analyzing image: </source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="3346"/>
+        <location filename="../../../main_window.py" line="3365"/>
         <source>Undone: </source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="900"/>
+        <location filename="../../../main_window.py" line="912"/>
         <source>Fill Underlay:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="931"/>
+        <location filename="../../../main_window.py" line="943"/>
         <source>Undo List</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1195"/>
-        <location filename="../../../main_window.py" line="1719"/>
+        <location filename="../../../main_window.py" line="1207"/>
+        <location filename="../../../main_window.py" line="1727"/>
         <source>Untitled</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="776"/>
+        <location filename="../../../main_window.py" line="778"/>
         <source>Name:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="818"/>
+        <location filename="../../../main_window.py" line="820"/>
         <source>Rotation:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="822"/>
+        <location filename="../../../main_window.py" line="824"/>
         <source>Visible:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="828"/>
+        <location filename="../../../main_window.py" line="830"/>
         <source>Opacity:</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="830"/>
+        <location filename="../../../main_window.py" line="832"/>
         <source>Layer Properties</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1042"/>
+        <location filename="../../../main_window.py" line="1055"/>
         <source>Clear Menu</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1219"/>
-        <location filename="../../../main_window.py" line="1228"/>
+        <location filename="../../../main_window.py" line="1231"/>
+        <location filename="../../../main_window.py" line="1241"/>
         <source>Error loading project</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1448"/>
+        <location filename="../../../main_window.py" line="1456"/>
         <source>Warning</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1449"/>
+        <location filename="../../../main_window.py" line="1457"/>
         <source>Changes will be lost. Continue?</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1536"/>
+        <location filename="../../../main_window.py" line="1544"/>
         <source>All Supported Files (*.pixemproj *.png *.jpg *.bmp );;Pixem project (*.pixemproj);;All files (*)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1574"/>
+        <location filename="../../../main_window.py" line="1582"/>
         <source>Pixem files (*.pixemproj);;All files (*)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1749"/>
+        <location filename="../../../main_window.py" line="1757"/>
         <source>SVG (*.svg);;All files (*)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1840"/>
+        <location filename="../../../main_window.py" line="1848"/>
         <source>PNG (*.png);;All files (*)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1952"/>
+        <location filename="../../../main_window.py" line="1959"/>
         <source>Open Image</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../main_window.py" line="1952"/>
+        <location filename="../../../main_window.py" line="1959"/>
         <source>Images (*.png *.jpg *.bmp);;All files (*)</source>
+        <translation type="unfinished"></translation>
+    </message>
+</context>
+<context>
+    <name>OptimizeRouteDialog</name>
+    <message>
+        <location filename="../../../partition_dialog.py" line="859"/>
+        <source>Optimize Stitch Route</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../../../partition_dialog.py" line="863"/>
+        <source>Optimize 1 selected pixel</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../../../partition_dialog.py" line="865"/>
+        <source>Optimize {} selected pixels</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../../../partition_dialog.py" line="869"/>
+        <source>Optimize the 1 pixel in this partition</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../../../partition_dialog.py" line="871"/>
+        <source>Optimize all {} pixels in this partition</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../../../partition_dialog.py" line="877"/>
+        <source>Create automatic paths underneath later-stitched colors</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../../../partition_dialog.py" line="884"/>
+        <source>Hide travel paths beneath partitions that stitch after this one.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../../../partition_dialog.py" line="888"/>
+        <source>No later-stitched partitions in this layer</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../../../partition_dialog.py" line="892"/>
+        <source>Create automatic paths over already-stitched colors (least-contrasting first)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location filename="../../../partition_dialog.py" line="898"/>
+        <source>Connect disconnected islands over already-stitched colors instead of jumping or trimming. Leaves a visible running stitch on top of completed embroidery, preferring the least-contrasting colors first.</source>
         <translation type="unfinished"></translation>
     </message>
 </context>
 <context>
     <name>PartitionDialog</name>
     <message>
-        <location filename="../../../partition_dialog.py" line="795"/>
+        <location filename="../../../partition_dialog.py" line="933"/>
         <source>Partition Editor</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="881"/>
+        <location filename="../../../partition_dialog.py" line="1019"/>
         <source>Paint</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="884"/>
+        <location filename="../../../partition_dialog.py" line="1022"/>
         <source>Add Auto Path</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="890"/>
+        <location filename="../../../partition_dialog.py" line="1028"/>
         <source>Add Manual Path</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="894"/>
-        <source>Fill</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../../../partition_dialog.py" line="895"/>
+        <location filename="../../../partition_dialog.py" line="1032"/>
         <source>Select</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="911"/>
-        <source>Spiral CW</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../../../partition_dialog.py" line="914"/>
-        <source>Spiral CCW</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../../../partition_dialog.py" line="917"/>
-        <source>Random</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
-        <location filename="../../../partition_dialog.py" line="935"/>
+        <location filename="../../../partition_dialog.py" line="1050"/>
         <source>Top-Left</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="940"/>
+        <location filename="../../../partition_dialog.py" line="1055"/>
         <source>Top-Right</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="945"/>
+        <location filename="../../../partition_dialog.py" line="1060"/>
         <source>Bottom-Left</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="950"/>
+        <location filename="../../../partition_dialog.py" line="1065"/>
         <source>Bottom-Right</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="834"/>
+        <location filename="../../../partition_dialog.py" line="972"/>
         <source>Zoom In</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="836"/>
+        <location filename="../../../partition_dialog.py" line="974"/>
         <source>Zoom Out</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="850"/>
+        <location filename="../../../partition_dialog.py" line="988"/>
         <source>Show Grid</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="859"/>
-        <location filename="../../../partition_dialog.py" line="1108"/>
+        <location filename="../../../partition_dialog.py" line="997"/>
+        <location filename="../../../partition_dialog.py" line="1259"/>
         <source>Optimize Route</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="863"/>
+        <location filename="../../../partition_dialog.py" line="1001"/>
         <source>Optimize Stitch Route (O)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="868"/>
+        <location filename="../../../partition_dialog.py" line="1006"/>
         <source>Undo</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="873"/>
+        <location filename="../../../partition_dialog.py" line="1011"/>
         <source>Redo</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="1129"/>
+        <location filename="../../../partition_dialog.py" line="1283"/>
         <source>Reorder Shapes</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="1153"/>
+        <location filename="../../../partition_dialog.py" line="1311"/>
         <source>Unsaved Changes</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../../../partition_dialog.py" line="1154"/>
+        <location filename="../../../partition_dialog.py" line="1312"/>
         <source>You have unsaved changes. Are you sure you want to discard them?</source>
         <translation type="unfinished"></translation>
     </message>

@@ -10,13 +10,10 @@
         <file>icons/svg/actions/align-vertical-bottom-symbolic.svg</file>
         <file>icons/svg/actions/align-vertical-center-symbolic.svg</file>
         <file>icons/svg/actions/align-vertical-top-symbolic.svg</file>
-        <file>icons/svg/actions/arrow-clockwise-pixem.svg</file>
-        <file>icons/svg/actions/arrow-counter-clockwise-pixem.svg</file>
         <file>icons/svg/actions/boundingbox_bottom_left-symbolic.svg</file>
         <file>icons/svg/actions/boundingbox_bottom_right-symbolic.svg</file>
         <file>icons/svg/actions/boundingbox_top_left-symbolic.svg</file>
         <file>icons/svg/actions/boundingbox_top_right-symbolic.svg</file>
-        <file>icons/svg/actions/color-fill-symbolic.svg</file>
         <file>icons/svg/actions/color-picker-symbolic.svg</file>
         <file>icons/svg/actions/dialog-layers-symbolic.svg</file>
         <file>icons/svg/actions/document-print-symbolic.svg</file>
@@ -25,7 +22,6 @@
         <file>icons/svg/actions/list-add-symbolic.svg</file>
         <file>icons/svg/actions/object-select-symbolic.svg</file>
         <file>icons/svg/actions/path-mode-polyline-symbolic.svg</file>
-        <file>icons/svg/actions/randomize-symbolic.svg</file>
         <file>icons/svg/actions/rectangle-make-corners-sharp-symbolic.svg</file>
         <file>icons/svg/actions/show-grid-symbolic.svg</file>
         <file>icons/svg/actions/simplify-symbolic.svg</file>

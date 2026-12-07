@@ -69,18 +69,15 @@ class TestPartition(unittest.TestCase):
         self.assertIsInstance(part_restored.route[0], Rect)
         self.assertIsInstance(part_restored.route[1], Path)
 
-    def test_walk_route(self):
-        # Disconnected: (0,0) and (2,2)
-        shapes = [Rect(0, 0), Rect(2, 2)]
-        part = Partition(shapes)
+    def test_legacy_walk_mode_removed(self):
+        self.assertFalse(hasattr(Partition, "WalkMode"))
+        self.assertFalse(hasattr(Partition, "walk_route"))
+        self.assertFalse(hasattr(Partition, "Node"))
 
-        # Walk from 0,0
-        part.walk_route(Partition.WalkMode.SPIRAL_CW, (0, 0))
-
-        routes = part.route
-        self.assertEqual(len(routes), 2)
-        self.assertEqual((routes[0].x, routes[0].y), (0, 0))  # First because visited
-        self.assertEqual((routes[1].x, routes[1].y), (2, 2))  # Appended after
+        part = Partition([Rect(0, 0), Rect(2, 2)], name="LegacyCheck", color="#00FF00")
+        restored = Partition.from_dict(part.to_dict())
+        self.assertEqual(restored.pixel_count, 2)
+        self.assertEqual(restored.route, [Rect(0, 0), Rect(2, 2)])
 
 
 if __name__ == "__main__":

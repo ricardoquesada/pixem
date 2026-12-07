@@ -815,7 +815,7 @@ class TestStitchPreview(unittest.TestCase):
         self.assertIs(canvas.view_mode, ViewMode.PIXEL)
         self.assertIsNone(canvas.stitch_limit)
 
-        preview = canvas.render_stitch_preview_qimage(ViewMode.TECHNICAL_STITCH, max_stitches=20)
+        preview = canvas.render_stitch_preview_qimage(ViewMode.TECHNICAL_STITCH, max_stitches=40)
         self.assertIsNotNone(preview)
         self.assertGreater(preview.width(), 0)
         self.assertGreater(preview.height(), 0)

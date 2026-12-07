@@ -13,6 +13,9 @@ from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
 _GEOM_EPS = 1e-9
+# Maximum perimeter inset in mm; across a shared diagonal pixel corner,
+# 2 * 0.12 * sqrt(2) ~= 0.3394 mm stays within the 0.35 mm direct-stitch band.
+_PERIMETER_INSET_MAX_MM: float = 0.12
 
 
 @runtime_checkable
@@ -398,10 +401,10 @@ def walk_rect_perimeter(
 ) -> list[tuple[float, float]]:
     """Walks the shorter inset perimeter arc inside ``rect`` from start to end.
 
-    Projects both endpoints onto a rectangle inset by ``min(0.15, 0.25 * min(w, h))``
-    so travel connectors stay tucked under top-fill coverage. Evaluates both
-    clockwise and counter-clockwise arc lengths and subdivides along the shorter
-    path.
+    Projects both endpoints onto a rectangle inset by ``min(0.12, 0.25 * min(w, h))``
+    so travel connectors stay tucked under top-fill coverage while keeping diagonal
+    shared-corner transitions (``~0.339 mm``) within ``0.35 mm``. Evaluates both
+    clockwise and counter-clockwise arc lengths and subdivides along the shorter path.
 
     Args:
         rect: Bounding pixel rectangle in millimeters.
@@ -418,7 +421,7 @@ def walk_rect_perimeter(
     if width <= _GEOM_EPS or height <= _GEOM_EPS:
         return [((x0 + x1) * 0.5, (y0 + y1) * 0.5)]
 
-    inset = min(0.15, 0.25 * min(width, height))
+    inset = min(_PERIMETER_INSET_MAX_MM, 0.25 * min(width, height))
     inset_bounds = (x0 + inset, y0 + inset, x1 - inset, y1 - inset)
     perimeter = 2.0 * ((inset_bounds[2] - inset_bounds[0]) + (inset_bounds[3] - inset_bounds[1]))
     if perimeter <= _GEOM_EPS:

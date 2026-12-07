@@ -287,8 +287,26 @@ def _generate_scanline_fill(
     allow_stagger: bool,
     entry_hint: tuple[float, float] | None,
     exit_hint: tuple[float, float] | None,
+    exit_bounds: tuple[float, float, float, float] | None = None,
 ) -> list[StitchRun]:
-    """Generates ``auto_fill`` (Tatami stagger) or ``legacy_fill`` StitchRuns."""
+    """Generates ``auto_fill`` (Tatami stagger) or ``legacy_fill`` StitchRuns.
+
+    Args:
+        raw_rect: Local pixel rectangle bounds ``(x0, y0, x1, y1)`` in millimeters.
+        angle_deg: Scanline angle in degrees.
+        params: Normalized fill parameters.
+        allow_stagger: Whether to apply Tatami row stagger (``auto_fill``).
+        entry_hint: Previous needle coordinate ``(x, y)`` in millimeters, or None.
+        exit_hint: Next target coordinate ``(x, y)`` used for macro scanline sweep
+            orientation, or None.
+        exit_bounds: Optional ``(x0, y0, x1, y1)`` millimeter bounds of the next
+            pixel rectangle. When provided, the perimeter exit clamps to the
+            nearest point inside ``exit_bounds`` instead of detouring toward the
+            next pixel's center.
+
+    Returns:
+        Ordered list of ``StitchRun`` items (optional underlay followed by top fill).
+    """
     pull = max(0.0, params.pull_compensation_mm)
     max_stitch_len = _effective_max_stitch_len(params)
     row_spacing = max(0.05, params.row_spacing_mm)
@@ -342,8 +360,14 @@ def _generate_scanline_fill(
                 _append_leg(bridge_pts, top_pts[0], max_stitch_len)
                 top_pts = bridge_pts + top_pts[1:]
 
-    if exit_hint is not None and _dist(top_pts[-1], exit_hint) > 0.15:
-        for target in walk_rect_perimeter(raw_rect, top_pts[-1], exit_hint, max_stitch_len):
+    # Keep _sweep_rows oriented toward exit_hint (next pixel center), but clamp
+    # the final perimeter walk onto exit_bounds so adjacent pixels join directly
+    # without detouring through the next pixel's midpoint.
+    exit_target = (
+        _clamp_point_to_rect(top_pts[-1], exit_bounds) if exit_bounds is not None else exit_hint
+    )
+    if exit_target is not None and _dist(top_pts[-1], exit_target) > 0.15:
+        for target in walk_rect_perimeter(raw_rect, top_pts[-1], exit_target, max_stitch_len):
             _append_leg(top_pts, target, max_stitch_len)
 
     top_stitches = _pts_to_stitches(top_pts)
@@ -662,6 +686,7 @@ def generate_rect_stitches(
     params: FillParamsLike | object | None,
     entry_hint: tuple[float, float] | None = None,
     exit_hint: tuple[float, float] | None = None,
+    exit_bounds: tuple[float, float, float, float] | None = None,
 ) -> list[StitchRun]:
     """Digitizes one axis-aligned local pixel rectangle using ``params.fill_method``.
 
@@ -675,6 +700,9 @@ def generate_rect_stitches(
             or None if unavailable.
         exit_hint: Upcoming target coordinate ``(x, y)`` used to orient exit,
             or None if unavailable.
+        exit_bounds: Optional ``(x0, y0, x1, y1)`` millimeter bounds of the next
+            pixel rectangle used to clamp perimeter exit targets to the nearest
+            reachable point on the next pixel, or None if unavailable.
 
     Returns:
         Ordered list of ``StitchRun`` items (underlay first when enabled).
@@ -700,6 +728,7 @@ def generate_rect_stitches(
                 allow_stagger=True,
                 entry_hint=entry_hint,
                 exit_hint=exit_hint,
+                exit_bounds=exit_bounds,
             )
         case "legacy_fill":
             return _generate_scanline_fill(
@@ -709,6 +738,7 @@ def generate_rect_stitches(
                 allow_stagger=False,
                 entry_hint=entry_hint,
                 exit_hint=exit_hint,
+                exit_bounds=exit_bounds,
             )
         case "contour_fill":
             return _generate_contour_fill(raw_rect, fill_params, entry_hint, exit_hint)

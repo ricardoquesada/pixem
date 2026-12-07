@@ -16,7 +16,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
 from PySide6.QtCore import QCoreApplication, QSettings
 from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog
 
 import canvas
 import main as app_main
@@ -30,6 +30,8 @@ from document import Document
 from layer import ImageLayer
 from main import main
 from main_window import MainWindow
+from partition import Partition
+from shape import Rect
 
 
 @contextmanager
@@ -243,6 +245,77 @@ class TestMainWindowTabs(unittest.TestCase):
         finally:
             if os.path.exists(temp_filename):
                 os.remove(temp_filename)
+
+
+class TestMainWindowPartitionEdit(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self._exit_stack = ExitStack()
+        self.addCleanup(self._exit_stack.close)
+        self._exit_stack.enter_context(_isolated_preferences())
+        self.window = MainWindow()
+
+    def tearDown(self):
+        try:
+            _close_clean_window(self.window)
+        finally:
+            self._exit_stack.close()
+
+    def _setup_two_layer_project(self):
+        self.window._on_new_project()
+        layer0 = ImageLayer(QImage(8, 8, QImage.Format_ARGB32))
+        layer1 = ImageLayer(QImage(8, 8, QImage.Format_ARGB32))
+
+        p0 = Partition([Rect(0, 0)], name="sib_a", color="#dedeff")
+        p1 = Partition([Rect(1, 0)], name="unset", color=None)
+        p2 = Partition([Rect(2, 0)], name="invalid", color="not-a-color")
+        p3 = Partition([Rect(3, 0)], name="red", color="#ff0000")
+        p4 = Partition([Rect(4, 0)], name="sib_b", color="#dedeff")
+        layer0.partitions = {"u0": p0, "u1": p1, "u2": p2, "u3": p3, "u4": p4}
+
+        p_other = Partition([Rect(0, 1)], name="other_green", color="#00ff00")
+        layer1.partitions = {"u_other": p_other}
+
+        self.window.state.add_layer(layer0)
+        self.window.state.add_layer(layer1)
+        self.window.state.selected_layer_uuid = layer0.uuid
+        return layer0
+
+    def test_on_partition_edit_passes_later_same_layer_covered_colors_and_excludes_self(self):
+        layer0 = self._setup_two_layer_project()
+        layer0.selected_partition_uuid = "u0"
+
+        with patch("main_window.PartitionDialog", autospec=True) as mock_dialog_cls:
+            mock_dialog_cls.return_value.exec.return_value = QDialog.DialogCode.Rejected
+            self.window._on_partition_edit()
+
+        mock_dialog_cls.assert_called_once()
+        _, kwargs = mock_dialog_cls.call_args
+        self.assertEqual(kwargs["covered_colors"], frozenset({0xFF0000}))
+
+    def test_on_partition_edit_last_partition_and_none_color_pass_expected_covered_colors(self):
+        layer0 = self._setup_two_layer_project()
+
+        # Last partition in Layer 0 -> empty covered_colors
+        layer0.selected_partition_uuid = "u4"
+        with patch("main_window.PartitionDialog", autospec=True) as mock_dialog_cls:
+            mock_dialog_cls.return_value.exec.return_value = QDialog.DialogCode.Rejected
+            self.window._on_partition_edit()
+
+        _, kwargs = mock_dialog_cls.call_args
+        self.assertEqual(kwargs["covered_colors"], frozenset())
+
+        # Partition with color=None -> does not crash, collects later valid colors only
+        layer0.selected_partition_uuid = "u1"
+        with patch("main_window.PartitionDialog", autospec=True) as mock_dialog_cls:
+            mock_dialog_cls.return_value.exec.return_value = QDialog.DialogCode.Rejected
+            self.window._on_partition_edit()
+
+        _, kwargs = mock_dialog_cls.call_args
+        self.assertEqual(kwargs["covered_colors"], frozenset({0xFF0000, 0xDEDEFF}))
 
 
 if __name__ == "__main__":

@@ -72,20 +72,32 @@ class ImageParser:
                 reverse=True,
             )
 
-        for color in sorted_colors:
-            self._create_single_partition_for_color(color_graph[color], color)
+        for idx, color in enumerate(sorted_colors):
+            # Pass later-stitched colors so travel paths can hide beneath future fills.
+            covered_colors = frozenset(sorted_colors[idx + 1 :])
+            self._create_single_partition_for_color(
+                color_graph[color], color, covered_colors=covered_colors
+            )
 
     def _create_single_partition_for_color(
         self,
         image_graph: Mapping[tuple[int, int], list[tuple[int, int]]],
         color: int,
+        covered_colors: frozenset[int] = frozenset(),
     ) -> None:
-        """Creates and stores one ``Partition`` for a single RGB color."""
+        """Creates and stores one ``Partition`` for a single RGB color.
+
+        Args:
+            image_graph: 8-connected pixel adjacency map for ``color``.
+            color: Target 24-bit RGB integer (``0xRRGGBB``).
+            covered_colors: 24-bit RGB integers of later-stitched partitions in
+                this layer beneath which travel bridges may safely hide.
+        """
         name = f"#{color:06x}_0"
         color_str = f"#{color:06x}"
 
         rects = [Rect(x, y) for x, y in image_graph]
-        shapes = self._path_finder.optimize_route(color, rects)
+        shapes = self._path_finder.optimize_route(color, rects, covered_colors=covered_colors)
         if not shapes:
             return
 
