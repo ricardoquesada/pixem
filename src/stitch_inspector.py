@@ -7,7 +7,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from embroidery.model import StitchCommand, StitchPlan
+from embroidery.model import Stitch, StitchCommand, StitchPlan
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,23 +108,62 @@ def inspect_stitch_at(
         thread_name = block.thread.name or block.color_hex.upper()
 
         for run in block.runs:
-            stitch_pts = [s for s in run.stitches if s.command == StitchCommand.STITCH]
-            if not stitch_pts:
-                continue
+            prev_stitch: Stitch | None = None
+            first_stitch: Stitch | None = None
+            run_stitch_count = 0
+            run_start_idx = global_idx
+            hit_limit = False
 
-            if max_stitches is not None:
-                remaining = max_stitches - global_idx
-                if remaining <= 0:
-                    return best
-                if len(stitch_pts) > remaining:
-                    stitch_pts = stitch_pts[:remaining]
+            for stitch in run.stitches:
+                if stitch.command != StitchCommand.STITCH:
+                    continue
+                if max_stitches is not None and global_idx >= max_stitches:
+                    hit_limit = True
+                    break
 
-            if len(stitch_pts) == 1:
-                s0 = stitch_pts[0]
-                dist = math.hypot(x_mm - s0.x_mm, y_mm - s0.y_mm)
+                run_stitch_count += 1
+                global_idx += 1
+                if prev_stitch is None:
+                    first_stitch = stitch
+                    prev_stitch = stitch
+                    continue
+
+                min_x = min(prev_stitch.x_mm, stitch.x_mm) - max_distance_mm
+                max_x = max(prev_stitch.x_mm, stitch.x_mm) + max_distance_mm
+                if x_mm < min_x or x_mm > max_x:
+                    prev_stitch = stitch
+                    continue
+                min_y = min(prev_stitch.y_mm, stitch.y_mm) - max_distance_mm
+                max_y = max(prev_stitch.y_mm, stitch.y_mm) + max_distance_mm
+                if y_mm < min_y or y_mm > max_y:
+                    prev_stitch = stitch
+                    continue
+
+                dist = _point_to_segment_distance(
+                    x_mm, y_mm, prev_stitch.x_mm, prev_stitch.y_mm, stitch.x_mm, stitch.y_mm
+                )
                 if dist <= max_distance_mm and (best is None or dist <= best.distance_mm + 1e-6):
                     best = StitchInspectionResult(
-                        stitch_index=global_idx + 1,
+                        stitch_index=global_idx,
+                        total_stitches=total_stitches,
+                        color_index=color_idx,
+                        thread_name=thread_name,
+                        color_hex=block.color_hex,
+                        layer_uuid=block.layer_uuid,
+                        partition_uuid=run.partition_uuid,
+                        length_mm=math.hypot(
+                            stitch.x_mm - prev_stitch.x_mm, stitch.y_mm - prev_stitch.y_mm
+                        ),
+                        is_underlay=run.is_underlay,
+                        distance_mm=dist,
+                    )
+                prev_stitch = stitch
+
+            if run_stitch_count == 1 and first_stitch is not None:
+                dist = math.hypot(x_mm - first_stitch.x_mm, y_mm - first_stitch.y_mm)
+                if dist <= max_distance_mm and (best is None or dist <= best.distance_mm + 1e-6):
+                    best = StitchInspectionResult(
+                        stitch_index=run_start_idx + 1,
                         total_stitches=total_stitches,
                         color_index=color_idx,
                         thread_name=thread_name,
@@ -135,36 +174,8 @@ def inspect_stitch_at(
                         is_underlay=run.is_underlay,
                         distance_mm=dist,
                     )
-                global_idx += 1
-                continue
 
-            for idx in range(1, len(stitch_pts)):
-                s0 = stitch_pts[idx - 1]
-                s1 = stitch_pts[idx]
-                min_x = min(s0.x_mm, s1.x_mm) - max_distance_mm
-                max_x = max(s0.x_mm, s1.x_mm) + max_distance_mm
-                if x_mm < min_x or x_mm > max_x:
-                    continue
-                min_y = min(s0.y_mm, s1.y_mm) - max_distance_mm
-                max_y = max(s0.y_mm, s1.y_mm) + max_distance_mm
-                if y_mm < min_y or y_mm > max_y:
-                    continue
-
-                dist = _point_to_segment_distance(x_mm, y_mm, s0.x_mm, s0.y_mm, s1.x_mm, s1.y_mm)
-                if dist <= max_distance_mm and (best is None or dist <= best.distance_mm + 1e-6):
-                    best = StitchInspectionResult(
-                        stitch_index=global_idx + idx + 1,
-                        total_stitches=total_stitches,
-                        color_index=color_idx,
-                        thread_name=thread_name,
-                        color_hex=block.color_hex,
-                        layer_uuid=block.layer_uuid,
-                        partition_uuid=run.partition_uuid,
-                        length_mm=math.hypot(s1.x_mm - s0.x_mm, s1.y_mm - s0.y_mm),
-                        is_underlay=run.is_underlay,
-                        distance_mm=dist,
-                    )
-
-            global_idx += len(stitch_pts)
+            if hit_limit:
+                return best
 
     return best
