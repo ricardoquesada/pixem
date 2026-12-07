@@ -17,6 +17,7 @@ from undo_commands import (
     AddLayerCommand,
     DeleteLayerCommand,
     UpdateLayerImageCommand,
+    UpdateLayerOpacityCommand,
     UpdateLayerPropertiesCommand,
 )
 
@@ -99,6 +100,51 @@ class TestUndoCommands(unittest.TestCase):
         self.assertEqual(self.layer.image.width(), 10)
         self.assertEqual(self.layer.image.pixelColor(0, 0), QColor("red"))
         self.assertEqual(self.layer.partitions, {})
+
+    def test_update_layer_opacity_command_coalesces_same_layer_only(self):
+        self.state.add_layer(self.layer)
+        other_img = QImage(4, 4, QImage.Format_ARGB32)
+        other_img.fill(QColor("blue"))
+        other_layer = Layer(other_img)
+        other_layer.name = "Other Layer"
+        self.state.add_layer(other_layer)
+        self.state.undo_stack.clear()
+
+        first_props = LayerProperties(
+            name=self.layer.name,
+            opacity=0.8,
+            position=self.layer.properties.position,
+            pixel_size=self.layer.properties.pixel_size,
+        )
+        second_props = LayerProperties(
+            name=self.layer.name,
+            opacity=0.4,
+            position=self.layer.properties.position,
+            pixel_size=self.layer.properties.pixel_size,
+        )
+        self.state.set_layer_properties(self.layer, first_props)
+        self.state.set_layer_properties(self.layer, second_props)
+
+        self.assertEqual(self.state.undo_stack.count(), 1)
+        self.assertAlmostEqual(self.layer.opacity, 0.4)
+
+        other_props = LayerProperties(
+            name=other_layer.name,
+            opacity=0.5,
+            position=other_layer.properties.position,
+            pixel_size=other_layer.properties.pixel_size,
+        )
+        self.state.set_layer_properties(other_layer, other_props)
+        self.assertEqual(self.state.undo_stack.count(), 2)
+
+        self.state.undo_stack.undo()
+        self.assertAlmostEqual(other_layer.opacity, 1.0)
+        self.state.undo_stack.undo()
+        self.assertAlmostEqual(self.layer.opacity, 1.0)
+
+        first_command = UpdateLayerOpacityCommand(self.state, self.layer, 0.3, None)
+        second_command = UpdateLayerOpacityCommand(self.state, other_layer, 0.3, None)
+        self.assertFalse(first_command.mergeWith(second_command))
 
 
 class TestPartitionDialogUndo(unittest.TestCase):

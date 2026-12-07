@@ -236,7 +236,7 @@ class UpdateLayerPixelSizeCommand(UpdateLayerPropertiesCommand):
 
 
 class UpdateLayerOpacityCommand(UpdateLayerPropertiesCommand):
-    """Undoable command for updating a layer's opacity."""
+    """Mergeable undo command for updating a layer's opacity."""
 
     def __init__(
         self,
@@ -257,6 +257,21 @@ class UpdateLayerOpacityCommand(UpdateLayerPropertiesCommand):
         properties.opacity = opacity
         super().__init__(state, layer, properties, parent)
         self.setText(f"Opacity: {opacity}")
+
+    @override
+    def id(self) -> int:
+        return CommandID.OPACITY_COMMAND_ID
+
+    @override
+    def mergeWith(self, other: QUndoCommand) -> bool:
+        if not isinstance(other, UpdateLayerOpacityCommand):
+            return False
+        if self._layer != other._layer:
+            return False
+        self._new_properties = other._new_properties
+        self.setText(f"Opacity: {self._new_properties.opacity}")
+        self.setObsolete(False)
+        return True
 
 
 class UpdateLayerVisibleCommand(UpdateLayerPropertiesCommand):

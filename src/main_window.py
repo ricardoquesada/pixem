@@ -823,11 +823,13 @@ class MainWindow(QMainWindow):
 
         self._position_x_spinbox = QDoubleSpinBox()
         self._position_x_spinbox.setRange(-1000.0, 1000.0)
+        self._position_x_spinbox.setKeyboardTracking(False)
         self._position_x_spinbox.valueChanged.connect(self._on_update_layer_property)
         self._property_layout.addRow(self.tr("Position X (mm):"), self._position_x_spinbox)
 
         self._position_y_spinbox = QDoubleSpinBox()
         self._position_y_spinbox.setRange(-1000.0, 1000.0)
+        self._position_y_spinbox.setKeyboardTracking(False)
         self._position_y_spinbox.valueChanged.connect(self._on_update_layer_property)
         self._property_layout.addRow(self.tr("Position Y (mm):"), self._position_y_spinbox)
 
@@ -840,11 +842,13 @@ class MainWindow(QMainWindow):
 
         self._pixel_width_spinbox = QDoubleSpinBox()
         self._pixel_width_spinbox.setMinimum(1.0)
+        self._pixel_width_spinbox.setKeyboardTracking(False)
         self._pixel_width_spinbox.valueChanged.connect(self._on_pixel_width_changed)
         self._property_layout.addRow(self.tr("Pixel Width (mm):"), self._pixel_width_spinbox)
 
         self._pixel_height_spinbox = QDoubleSpinBox()
         self._pixel_height_spinbox.setMinimum(1.0)
+        self._pixel_height_spinbox.setKeyboardTracking(False)
         self._pixel_height_spinbox.valueChanged.connect(self._on_update_layer_property)
         self._property_layout.addRow(self.tr("Pixel Height (mm):"), self._pixel_height_spinbox)
 
@@ -856,6 +860,7 @@ class MainWindow(QMainWindow):
         self._rotation_spinbox = QSpinBox()
         self._rotation_spinbox.setRange(0, 360)
         self._rotation_spinbox.setValue(0)
+        self._rotation_spinbox.setKeyboardTracking(False)
         self._rotation_spinbox.valueChanged.connect(self._rotation_slider.setValue)
 
         hbox = QHBoxLayout()
@@ -871,7 +876,18 @@ class MainWindow(QMainWindow):
         self._opacity_slider.setRange(0, 100)
         self._opacity_slider.setValue(100)
         self._opacity_slider.valueChanged.connect(self._on_update_layer_property)
-        self._property_layout.addRow(self.tr("Opacity:"), self._opacity_slider)
+
+        self._opacity_spinbox = QSpinBox()
+        self._opacity_spinbox.setRange(0, 100)
+        self._opacity_spinbox.setValue(100)
+        self._opacity_spinbox.setSuffix("%")
+        self._opacity_spinbox.setKeyboardTracking(False)
+        self._opacity_spinbox.valueChanged.connect(self._opacity_slider.setValue)
+
+        opacity_hbox = QHBoxLayout()
+        opacity_hbox.addWidget(self._opacity_spinbox)
+        opacity_hbox.addWidget(self._opacity_slider)
+        self._property_layout.addRow(self.tr("Opacity:"), opacity_hbox)
 
         self._property_dock = QDockWidget(self.tr("Layer Properties"), self)
         self._property_dock.setObjectName("property_dock")
@@ -1509,8 +1525,10 @@ class MainWindow(QMainWindow):
             self._pixel_height_spinbox.setValue(properties.pixel_size[1])
         with block_signals(self._visible_checkbox):
             self._visible_checkbox.setChecked(properties.visible)
-        with block_signals(self._opacity_slider):
-            self._opacity_slider.setValue(round(properties.opacity * 100))
+        opacity_pct = round(properties.opacity * 100)
+        with block_signals((self._opacity_slider, self._opacity_spinbox)):
+            self._opacity_slider.setValue(opacity_pct)
+            self._opacity_spinbox.setValue(opacity_pct)
         with block_signals(self._pixel_aspect_ratio_combo):
             self._pixel_aspect_ratio_combo.setCurrentText(properties.pixel_aspect_ratio_mode)
 
