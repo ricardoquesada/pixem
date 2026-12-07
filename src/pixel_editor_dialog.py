@@ -3,6 +3,7 @@
 """Pixel-level image editor dialog for modifying layer artwork."""
 
 import logging
+import math
 from enum import IntEnum, auto
 from typing import override
 
@@ -42,9 +43,14 @@ from PySide6.QtWidgets import (
 )
 
 from image_utils import create_icon_from_svg
+from viewport_zoom import ViewportZoomController, apply_anchored_scroll_zoom
 
 logger = logging.getLogger(__name__)
 
+MIN_PIXEL_ZOOM_FACTOR = 1.0
+MAX_PIXEL_ZOOM_FACTOR = 64.0
+DEFAULT_PIXEL_ZOOM_FACTOR = 16.0
+ZOOM_STEP_FACTOR = 1.25
 ICON_SIZE = 22
 
 
@@ -148,20 +154,66 @@ class PixelImageWidget(QWidget):
         self._show_grid = show
         self.update()
 
+    def _find_parent_scroll_area(self) -> QScrollArea | None:
+        widget: object = self
+        while widget is not None and not isinstance(widget, QScrollArea):
+            widget = widget.parent() if isinstance(widget, QWidget) else None
+        return widget
+
+    def _apply_zoom(self, zoom: float) -> None:
+        self._zoom_factor = zoom
+        self._update_widget_size()
+
+    def set_zoom_factor(
+        self,
+        target_zoom: float,
+        anchor_viewport_pos: QPointF | None = None,
+    ) -> None:
+        """Sets the pixel editor zoom factor, anchored at ``anchor_viewport_pos``."""
+        if not math.isfinite(target_zoom):
+            return
+        new_zoom = max(MIN_PIXEL_ZOOM_FACTOR, min(MAX_PIXEL_ZOOM_FACTOR, float(target_zoom)))
+        old_zoom = float(self._zoom_factor)
+        if abs(new_zoom - old_zoom) < 1e-6:
+            return
+        apply_anchored_scroll_zoom(
+            self._find_parent_scroll_area(),
+            self,
+            old_zoom,
+            new_zoom,
+            self._apply_zoom,
+            anchor_viewport_pos,
+        )
+
     def zoom_in(self) -> None:
         """Increases zoom factor by 25%, clamped at 64x."""
-        self._zoom_factor = min(64.0, self._zoom_factor * 1.25)
-        self._update_widget_size()
+        self.set_zoom_factor(self._zoom_factor * ZOOM_STEP_FACTOR)
 
     def zoom_out(self) -> None:
         """Decreases zoom factor by 20%, clamped at 1x."""
-        self._zoom_factor = max(1.0, self._zoom_factor / 1.25)
-        self._update_widget_size()
+        self.set_zoom_factor(self._zoom_factor / ZOOM_STEP_FACTOR)
 
     def zoom_reset(self) -> None:
         """Resets the zoom factor back to the default 16x magnification."""
-        self._zoom_factor = 16.0
-        self._update_widget_size()
+        self.set_zoom_factor(DEFAULT_PIXEL_ZOOM_FACTOR)
+
+    @Slot(float, object, bool)
+    def zoom_by(
+        self,
+        multiplier: float,
+        anchor_viewport_pos: QPointF | None = None,
+        _interactive: bool = False,
+    ) -> None:
+        """Scales the pixel editor zoom factor multiplicatively around an anchor."""
+        self.set_zoom_factor(self._zoom_factor * multiplier, anchor_viewport_pos)
+
+    @Slot(object)
+    def smart_zoom(self, anchor_viewport_pos: QPointF | None = None) -> None:
+        """Toggles between 16x and 32x pixel magnification around the cursor."""
+        if abs(self._zoom_factor - DEFAULT_PIXEL_ZOOM_FACTOR) <= 0.5:
+            self.set_zoom_factor(DEFAULT_PIXEL_ZOOM_FACTOR * 2.0, anchor_viewport_pos)
+        else:
+            self.set_zoom_factor(DEFAULT_PIXEL_ZOOM_FACTOR, anchor_viewport_pos)
 
     def _update_widget_size(self) -> None:
         self.resize(self.sizeHint())
@@ -346,15 +398,7 @@ class PixelImageWidget(QWidget):
 
     @override
     def wheelEvent(self, event: QWheelEvent) -> None:
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            angle = event.angleDelta().y()
-            if angle > 0:
-                self.zoom_in()
-            elif angle < 0:
-                self.zoom_out()
-            event.accept()
-        else:
-            super().wheelEvent(event)
+        super().wheelEvent(event)
 
 
 class PixelEditorDialog(QDialog):
@@ -378,6 +422,13 @@ class PixelEditorDialog(QDialog):
         self._scroll_area.setWidget(self._image_widget)
         self._scroll_area.setWidgetResizable(False)
         self._scroll_area.setBackgroundRole(QPalette.ColorRole.Dark)
+
+        self._zoom_controller = ViewportZoomController(parent=self)
+        self._zoom_controller.set_viewport(self._scroll_area.viewport())
+        self._zoom_controller.zoom_by.connect(self._image_widget.zoom_by)
+        self._zoom_controller.smart_zoom_requested.connect(self._image_widget.smart_zoom)
+        self._zoom_controller.attach(self._image_widget)
+        self._zoom_controller.attach(self._scroll_area.viewport())
 
         self._mode_actions: dict[PixelImageWidget.Tool, QAction] = {}
         palette_group = self._build_palette_group()

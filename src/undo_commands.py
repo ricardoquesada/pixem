@@ -329,36 +329,6 @@ class UpdateStateHoopSizeCommand(QUndoCommand):
         self._state._set_hoop_size(self._new_hoop_size)
 
 
-class UpdateStateZoomFactorCommand(QUndoCommand):
-    """Undoable command for updating the project's canvas zoom factor."""
-
-    def __init__(
-        self,
-        state: State,
-        zoom_factor: float,
-        parent: QUndoCommand | None,
-    ):
-        """Initializes the instance.
-
-        Args:
-            state: Owning project ``State``.
-            zoom_factor: New canvas zoom multiplier.
-            parent: Optional parent ``QUndoCommand``, or None.
-        """
-        super().__init__(f"Zoom Factor: {zoom_factor}", parent)
-        self._new_zoom_factor = zoom_factor
-        self._old_zoom_factor = state.properties.zoom_factor
-        self._state = state
-
-    @override
-    def undo(self) -> None:
-        self._state._set_zoom_factor(self._old_zoom_factor)
-
-    @override
-    def redo(self) -> None:
-        self._state._set_zoom_factor(self._new_zoom_factor)
-
-
 class AddLayerCommand(QUndoCommand):
     """Undoable command for appending a layer to the project."""
 

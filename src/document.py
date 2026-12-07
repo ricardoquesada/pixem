@@ -117,6 +117,7 @@ class Document(QWidget):
 
         self._canvas = Canvas(self._state, stitch_cache=self._stitch_cache)
         self._scroll_area.setWidget(self._canvas)
+        self._canvas.bind_scroll_area(self._scroll_area)
         layout.addWidget(self._scroll_area, stretch=1)
 
         self._stitch_player = StitchPlayerWidget(self)

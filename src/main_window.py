@@ -68,6 +68,7 @@ from PySide6.QtWidgets import (
     QStyle,
     QTabWidget,
     QToolBar,
+    QToolButton,
     QUndoView,
     QWidget,
 )
@@ -129,6 +130,7 @@ _FILTER_EXTENSION_RE = re.compile(r"\*\.([a-z0-9]+)")
 # FIXME: Move to a better place
 # Matches "100%", which is the default zoom factor in a new state
 DEFAULT_ZOOM_FACTOR_IDX = 3
+ZOOM_STATUS_PRESETS: tuple[float, ...] = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 12.0)
 
 ALLOWED_EMBROIDERY_PARAM_KEYS: frozenset[str] = frozenset(
     {
@@ -976,6 +978,33 @@ class MainWindow(QMainWindow):
         self._cursor_position_label = QLabel()
         self._statusbar.addWidget(self._cursor_position_label)
 
+        self._zoom_status_button = QToolButton(self)
+        self._zoom_status_button.setAutoRaise(True)
+        self._zoom_status_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._zoom_status_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self._zoom_status_button.setMinimumWidth(68)
+        self._zoom_status_button.setToolTip(self.tr("Canvas Zoom (click for presets)"))
+
+        self._zoom_status_menu = QMenu(self._zoom_status_button)
+        self._zoom_status_menu.addAction(self._zoom_fit_action)
+        self._zoom_status_menu.addAction(self._zoom_reset_action)
+        self._zoom_status_menu.addSeparator()
+
+        self._zoom_preset_actions: list[tuple[float, QAction]] = []
+        for factor in ZOOM_STATUS_PRESETS:
+            pct = round(factor * 100)
+            action = QAction(f"{pct}%", self._zoom_status_menu)
+            action.setCheckable(True)
+            action.setData(factor)
+            action.triggered.connect(self._on_zoom_preset_action_triggered)
+            self._zoom_status_menu.addAction(action)
+            self._zoom_preset_actions.append((factor, action))
+
+        self._zoom_status_menu.aboutToShow.connect(self._sync_zoom_preset_menu_checks)
+        self._zoom_status_button.setMenu(self._zoom_status_menu)
+        self._statusbar.addPermanentWidget(self._zoom_status_button)
+        self._update_zoom_status_label()
+
     def _update_statusbar(self) -> None:
         colors: set[str] = set()
         total_partitions = 0
@@ -993,6 +1022,32 @@ class MainWindow(QMainWindow):
         )
         self._total_pixels_label.setText(self.tr("Total Pixels: {}").format(total_pixels))
         self._update_stitch_telemetry_label()
+        self._update_zoom_status_label()
+
+    def _update_zoom_status_label(self) -> None:
+        if self.state is None:
+            self._zoom_status_button.setText("—")
+            self._zoom_status_button.setEnabled(False)
+            return
+        self._zoom_status_button.setText(f"{round(self.state.zoom_factor * 100)}%")
+        self._zoom_status_button.setEnabled(True)
+
+    @Slot()
+    def _sync_zoom_preset_menu_checks(self) -> None:
+        current = self.state.zoom_factor if self.state is not None else None
+        for factor, action in self._zoom_preset_actions:
+            checked = current is not None and abs(current - factor) < 0.005
+            action.setChecked(checked)
+
+    @Slot()
+    def _on_zoom_preset_action_triggered(self) -> None:
+        sender = self.sender()
+        if isinstance(sender, QAction) and isinstance(sender.data(), (int, float)):
+            self._on_zoom_preset_triggered(float(sender.data()))
+
+    def _on_zoom_preset_triggered(self, zoom_factor: float) -> None:
+        if self.canvas and self.state:
+            self.canvas.set_zoom_factor(zoom_factor)
 
     def _update_stitch_telemetry_label(self) -> None:
         doc = self.active_document
@@ -1128,6 +1183,7 @@ class MainWindow(QMainWindow):
         self._edit_layer_pixels_action.setEnabled(is_image_layer)
 
         self._sync_view_mode_actions(self.active_document)
+        self._update_zoom_status_label()
 
     def _sync_view_mode_actions(self, doc: Document | None) -> None:
         """Sync view-mode and simulator action checked states without emitting signals."""
@@ -1863,10 +1919,12 @@ class MainWindow(QMainWindow):
     @Slot(object)
     def _on_canvas_view_mode_changed(self, _mode: object) -> None:
         self._sync_view_mode_actions(self.active_document)
+        self._update_zoom_status_label()
 
     @Slot(bool)
     def _on_document_stitch_player_visibility_changed(self, _visible: bool) -> None:
         self._sync_view_mode_actions(self.active_document)
+        self._update_zoom_status_label()
 
     @Slot(object)
     def _on_stitch_plan_updated(self, _plan: object) -> None:
@@ -2616,6 +2674,8 @@ class MainWindow(QMainWindow):
                 self.canvas.recalculate_fixed_size()
                 self.canvas.update()
                 self.update()
+                if flag == StatePropertyFlags.ZOOM_FACTOR:
+                    self._update_zoom_status_label()
             else:
                 self.canvas.update()
 

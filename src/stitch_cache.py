@@ -19,6 +19,7 @@ import contextlib
 import copy
 import hashlib
 import logging
+import math
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping
@@ -631,6 +632,69 @@ class StitchPlanCache(QObject):
             return None
         self._tier2_cache.move_to_end(key)
         return entry
+
+    def find_nearest_tier2(
+        self,
+        *,
+        layer_uuid: str,
+        view_mode: int,
+        bg_color: str,
+        dpr: float,
+        show_underlay: bool,
+        selected_partition_uuid: str | None,
+        block_hash: str,
+        target_zoom: float,
+    ) -> Tier2Entry | None:
+        """Return the closest cached Tier-2 raster tile for smooth interactive zooming.
+
+        Matches layer identity, view mode, background, DPR, underlay, selection,
+        and stitch digest without mutating LRU order or allocating new tiles.
+
+        Args:
+            layer_uuid: Owning layer UUID.
+            view_mode: Active canvas ``ViewMode`` integer value.
+            bg_color: Background hex color string.
+            dpr: Qt device pixel ratio.
+            show_underlay: Whether translucent pixel underlay is drawn.
+            selected_partition_uuid: Selected partition UUID, or None if unselected.
+            block_hash: 32-char hex digest of block stitches and underlay transform.
+            target_zoom: Desired canvas zoom factor.
+
+        Returns:
+            Closest matching ``Tier2Entry``, or ``None`` if none exists or disposed.
+        """
+        if self._disposed or not math.isfinite(target_zoom) or target_zoom <= 0.0:
+            return None
+
+        target_dpr = round(dpr, 4)
+        best_score: tuple[float, int] | None = None
+        best_entry: Tier2Entry | None = None
+
+        for key, entry in self._tier2_cache.items():
+            if not isinstance(key, Tier2CacheKey):
+                continue
+            if (
+                key.layer_uuid != layer_uuid
+                or key.view_mode != view_mode
+                or key.bg_color != bg_color
+                or key.dpr != target_dpr
+                or key.show_underlay != show_underlay
+                or key.selected_partition_uuid != selected_partition_uuid
+                or key.block_hash != block_hash
+            ):
+                continue
+            if not math.isfinite(key.zoom) or key.zoom <= 0.0:
+                continue
+
+            # Prefer minimal log-scale distance; break ties in favor of downscaling (>= target_zoom).
+            log_dist = abs(math.log(key.zoom / target_zoom))
+            upscale_penalty = 0 if key.zoom >= target_zoom else 1
+            score = (log_dist, upscale_penalty)
+            if best_score is None or score < best_score:
+                best_score = score
+                best_entry = entry
+
+        return best_entry
 
     def put_tier2(self, key: tuple, entry: Tier2Entry) -> None:
         """Insert a Tier-2 raster entry with count- and byte-bounded LRU eviction."""

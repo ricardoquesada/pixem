@@ -5,6 +5,7 @@
 
 import copy
 import logging
+import math
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, fields
@@ -46,7 +47,6 @@ from undo_commands import (
     UpdateStateLayersCommand,
     UpdateStatePartitionBackgroundColorCommand,
     UpdateStatePartitionForegroundColorCommand,
-    UpdateStateZoomFactorCommand,
     UpdateTextLayerCommand,
 )
 
@@ -541,8 +541,12 @@ class State(QObject):
 
     @zoom_factor.setter
     def zoom_factor(self, zoom_factor: float) -> None:
-        if self._properties.zoom_factor != zoom_factor:
-            self._undo_stack.push(UpdateStateZoomFactorCommand(self, zoom_factor, None))
+        # Zoom is viewport/camera state, not a document edit, so skip the undo stack.
+        val = float(zoom_factor)
+        if not math.isfinite(val) or val <= 0.0:
+            raise ValueError(f"zoom_factor must be a finite positive number, got {zoom_factor!r}")
+        if self._properties.zoom_factor != val:
+            self._set_zoom_factor(val)
 
     @property
     def project_filename(self) -> str | None:

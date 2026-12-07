@@ -3,6 +3,7 @@
 """Interactive partition route editor dialog."""
 
 import logging
+import math
 import weakref
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -61,8 +62,12 @@ from path_finder import PathFinder
 from preferences import get_global_preferences
 from qt_gc_guard import dispose_dialog
 from shape import Path, Point, Rect, Shape
+from viewport_zoom import ViewportZoomController, apply_anchored_scroll_zoom
 
 PAINT_SCALE_FACTOR = 16
+MIN_PARTITION_ZOOM_FACTOR = 0.25 * PAINT_SCALE_FACTOR
+MAX_PARTITION_ZOOM_FACTOR = 4.0 * PAINT_SCALE_FACTOR
+ZOOM_STEP_FACTOR = 1.25
 ICON_SIZE = 22
 
 logger = logging.getLogger(__name__)
@@ -313,32 +318,68 @@ class ImageWidget(QWidget):
         self.resize(self.sizeHint())
         self.update()
 
-    def zoom_in(self) -> None:
-        """Increases the zoom factor by 25%, clamped at 2.5x default scale."""
-        self._zoom_factor = min(2.5 * PAINT_SCALE_FACTOR, self._zoom_factor * 1.25)
+    def _apply_zoom(self, zoom: float) -> None:
+        self._zoom_factor = zoom
         self._update_widget_size()
+
+    def set_zoom_factor(
+        self,
+        target_zoom: float,
+        anchor_viewport_pos: QPointF | None = None,
+    ) -> None:
+        """Sets the partition editor zoom factor, anchored at ``anchor_viewport_pos``."""
+        if not math.isfinite(target_zoom):
+            return
+        new_zoom = max(
+            MIN_PARTITION_ZOOM_FACTOR, min(MAX_PARTITION_ZOOM_FACTOR, float(target_zoom))
+        )
+        old_zoom = float(self._zoom_factor)
+        if abs(new_zoom - old_zoom) < 1e-6:
+            return
+        dialog = self._partition_dialog_ref()
+        scroll_area = getattr(dialog, "_scroll_area", None) if dialog is not None else None
+        apply_anchored_scroll_zoom(
+            scroll_area,
+            self,
+            old_zoom,
+            new_zoom,
+            self._apply_zoom,
+            anchor_viewport_pos,
+        )
+
+    def zoom_in(self) -> None:
+        """Increases the zoom factor by 25%, clamped at 4.0x default scale."""
+        self.set_zoom_factor(self._zoom_factor * ZOOM_STEP_FACTOR)
 
     def zoom_out(self) -> None:
         """Decreases the zoom factor by 20%, clamped at 0.25x default scale."""
-        self._zoom_factor = max(0.25 * PAINT_SCALE_FACTOR, self._zoom_factor / 1.25)
-        self._update_widget_size()
+        self.set_zoom_factor(self._zoom_factor / ZOOM_STEP_FACTOR)
 
     def zoom_reset(self) -> None:
         """Resets the zoom factor back to the default `PAINT_SCALE_FACTOR`."""
-        self._zoom_factor = PAINT_SCALE_FACTOR
-        self._update_widget_size()
+        self.set_zoom_factor(PAINT_SCALE_FACTOR)
+
+    @Slot(float, object, bool)
+    def zoom_by(
+        self,
+        multiplier: float,
+        anchor_viewport_pos: QPointF | None = None,
+        _interactive: bool = False,
+    ) -> None:
+        """Scales the partition editor zoom factor multiplicatively around an anchor."""
+        self.set_zoom_factor(self._zoom_factor * multiplier, anchor_viewport_pos)
+
+    @Slot(object)
+    def smart_zoom(self, anchor_viewport_pos: QPointF | None = None) -> None:
+        """Toggles between default scale and 2x magnification around the cursor."""
+        if abs(self._zoom_factor - PAINT_SCALE_FACTOR) <= 0.5:
+            self.set_zoom_factor(2.0 * PAINT_SCALE_FACTOR, anchor_viewport_pos)
+        else:
+            self.set_zoom_factor(PAINT_SCALE_FACTOR, anchor_viewport_pos)
 
     @override
     def wheelEvent(self, event: QWheelEvent) -> None:
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            angle = event.angleDelta().y()
-            if angle > 0:
-                self.zoom_in()
-            elif angle < 0:
-                self.zoom_out()
-            event.accept()
-        else:
-            super().wheelEvent(event)
+        super().wheelEvent(event)
 
     @override
     def keyPressEvent(self, event: QKeyEvent) -> None:
@@ -962,6 +1003,13 @@ class PartitionDialog(QDialog):
         self._scroll_area.setWidget(self._image_widget)
         self._scroll_area.setWidgetResizable(False)
         self._scroll_area.setBackgroundRole(QPalette.ColorRole.Dark)
+
+        self._zoom_controller = ViewportZoomController(parent=self)
+        self._zoom_controller.set_viewport(self._scroll_area.viewport())
+        self._zoom_controller.zoom_by.connect(self._image_widget.zoom_by)
+        self._zoom_controller.smart_zoom_requested.connect(self._image_widget.smart_zoom)
+        self._zoom_controller.attach(self._image_widget)
+        self._zoom_controller.attach(self._scroll_area.viewport())
 
         self._list_widget = QListWidget()
         self._list_widget.setUniformItemSizes(True)

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from enum import IntEnum, auto
 from typing import override
 
-from PySide6.QtCore import QEvent, QLineF, QPointF, QRectF, QSize, QSizeF, Qt, Signal, Slot
+from PySide6.QtCore import QEvent, QLineF, QPointF, QRectF, QSize, QSizeF, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import (
     QColor,
     QFocusEvent,
@@ -36,6 +36,7 @@ from shape import Path, Rect
 from state import State
 from state_properties import StatePropertyFlags
 from stitch_cache import StitchPlanCache, Tier2CacheKey, Tier2Entry
+from viewport_zoom import ViewportZoomController, apply_anchored_scroll_zoom
 
 # Re-export extracted stitch shader symbols and private aliases for Canvas callers and tests.
 HIGH_ZOOM_DOT_SCALE_THRESHOLD = stitch_rendering.HIGH_ZOOM_DOT_SCALE_THRESHOLD
@@ -65,6 +66,11 @@ DIMMED_PARTITION_OPACITY = 0.35
 UNDERLAY_OPACITY = 0.15
 MAX_PREVIEW_IMAGE_DIM = 4096
 MAX_TIER2_TILE_DIM = 8192
+MIN_ZOOM_FACTOR = 0.1
+MAX_ZOOM_FACTOR = 12.0
+MAX_FIT_ZOOM_FACTOR = 4.0
+ZOOM_STEP_FACTOR = 1.25
+INTERACTIVE_ZOOM_SETTLE_MS = 120
 _UNSET = object()
 
 
@@ -424,6 +430,20 @@ class Canvas(QWidget):
         self._mode_status = Canvas.ModeStatus.IDLE
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
+        self._is_interactive_zooming = False
+        self._gesture_pinch_active = False
+        self._zoom_settle_timer = QTimer(self)
+        self._zoom_settle_timer.setSingleShot(True)
+        self._zoom_settle_timer.setInterval(INTERACTIVE_ZOOM_SETTLE_MS)
+        self._zoom_settle_timer.timeout.connect(self._on_zoom_settle_timeout)
+
+        self._zoom_controller = ViewportZoomController(parent=self)
+        self._zoom_controller.zoom_by.connect(self._on_zoom_by)
+        self._zoom_controller.gesture_started.connect(self._on_zoom_gesture_begin)
+        self._zoom_controller.gesture_ended.connect(self._on_zoom_gesture_end)
+        self._zoom_controller.smart_zoom_requested.connect(self.smart_zoom)
+        self._zoom_controller.attach(self)
+
         self._connect_state_signals(self._state)
         self._connect_preference_signals(preferences)
 
@@ -466,32 +486,118 @@ class Canvas(QWidget):
             widget = widget.parent() if isinstance(widget, QWidget) else None
         return widget
 
+    def bind_scroll_area(self, scroll_area: QScrollArea) -> None:
+        """Attach zoom gesture and Ctrl+Wheel listeners to ``scroll_area``'s viewport."""
+        self._zoom_controller.set_viewport(scroll_area.viewport())
+        self._zoom_controller.attach(scroll_area.viewport())
+
+    def _apply_state_zoom(self, zoom: float) -> None:
+        if not self._state:
+            return
+        self._state.zoom_factor = zoom
+        self.recalculate_fixed_size()
+
+    @Slot()
+    def _on_zoom_gesture_begin(self) -> None:
+        self._gesture_pinch_active = True
+        self._is_interactive_zooming = True
+        self._zoom_settle_timer.stop()
+
+    @Slot()
+    def _on_zoom_gesture_end(self) -> None:
+        self._gesture_pinch_active = False
+        if self._is_interactive_zooming:
+            self._is_interactive_zooming = False
+            self._zoom_settle_timer.stop()
+            self.update()
+
+    @Slot()
+    def _on_zoom_settle_timeout(self) -> None:
+        if self._gesture_pinch_active:
+            return
+        if self._is_interactive_zooming:
+            self._is_interactive_zooming = False
+            self.update()
+
+    @Slot(float, object, bool)
+    def _on_zoom_by(
+        self,
+        multiplier: float,
+        anchor_viewport_pos: QPointF | None,
+        interactive: bool,
+    ) -> None:
+        if not self._state:
+            return
+        self.set_zoom_factor(
+            self._state.zoom_factor * multiplier,
+            anchor_viewport_pos,
+            interactive=interactive,
+        )
+
+    def set_zoom_factor(
+        self,
+        target_zoom: float,
+        anchor_viewport_pos: QPointF | None = None,
+        *,
+        interactive: bool = False,
+    ) -> None:
+        """Set the canvas zoom factor, anchored at ``anchor_viewport_pos``.
+
+        Args:
+            target_zoom: Desired zoom multiplier (clamped to ``[0.1, 12.0]``).
+            anchor_viewport_pos: Anchor point in enclosing ``QScrollArea`` viewport
+                coordinates, or ``None`` to anchor around the viewport center.
+            interactive: True during continuous pinch or wheel input to enable
+                two-phase Tier-2 stitch tile scaling until input settles.
+        """
+        if not self._state or not math.isfinite(target_zoom):
+            return
+
+        new_zoom = max(MIN_ZOOM_FACTOR, min(MAX_ZOOM_FACTOR, float(target_zoom)))
+        old_zoom = float(self._state.zoom_factor)
+        if abs(new_zoom - old_zoom) < 1e-6:
+            return
+
+        if interactive:
+            self._is_interactive_zooming = True
+            if not self._gesture_pinch_active:
+                self._zoom_settle_timer.start()
+        else:
+            self._gesture_pinch_active = False
+            self._is_interactive_zooming = False
+            self._zoom_settle_timer.stop()
+
+        apply_anchored_scroll_zoom(
+            self._find_parent_scroll_area(),
+            self,
+            old_zoom,
+            new_zoom,
+            self._apply_state_zoom,
+            anchor_viewport_pos,
+        )
+
     def zoom_in(self) -> None:
-        """Increases the canvas zoom factor by 25%, clamped at 2.5x."""
+        """Increases the canvas zoom factor by 25%, clamped at 12.0x."""
         if self._state:
-            self._state.zoom_factor = min(2.5, self._state.zoom_factor * 1.25)
-            self.recalculate_fixed_size()
+            self.set_zoom_factor(self._state.zoom_factor * ZOOM_STEP_FACTOR)
 
     def zoom_out(self) -> None:
-        """Decreases the canvas zoom factor by 20%, clamped at 0.25x."""
+        """Decreases the canvas zoom factor by 20%, clamped at 0.1x."""
         if self._state:
-            self._state.zoom_factor = max(0.25, self._state.zoom_factor / 1.25)
-            self.recalculate_fixed_size()
+            self.set_zoom_factor(self._state.zoom_factor / ZOOM_STEP_FACTOR)
 
     def zoom_reset(self) -> None:
         """Resets the canvas zoom factor to 1.0."""
         if self._state:
-            self._state.zoom_factor = 1
-            self.recalculate_fixed_size()
+            self.set_zoom_factor(1.0)
 
-    def zoom_fit(self) -> None:
-        """Fits the canvas zoom to the parent scroll area viewport size."""
+    def _compute_fit_zoom(self) -> float | None:
         if not self._state:
-            return
+            return None
 
         scroll_area = self._find_parent_scroll_area()
         if not scroll_area:
-            return
+            return None
 
         viewport_w = scroll_area.viewport().width()
         viewport_h = scroll_area.viewport().height()
@@ -519,8 +625,26 @@ class Canvas(QWidget):
         target_h = max(10, viewport_h - padding)
 
         target_zoom = min(target_w / unzoomed_pixel_w, target_h / unzoomed_pixel_h)
-        self._state.zoom_factor = max(0.1, min(4.0, target_zoom))
-        self.recalculate_fixed_size()
+        return max(MIN_ZOOM_FACTOR, min(MAX_FIT_ZOOM_FACTOR, target_zoom))
+
+    def zoom_fit(self) -> None:
+        """Fits the canvas zoom to the parent scroll area viewport size."""
+        fit_zoom = self._compute_fit_zoom()
+        if fit_zoom is not None:
+            self.set_zoom_factor(fit_zoom)
+
+    @Slot(object)
+    def smart_zoom(self, anchor_viewport_pos: QPointF | None = None) -> None:
+        """Toggle between fit-to-viewport zoom and close-up inspection zoom."""
+        fit_zoom = self._compute_fit_zoom()
+        if fit_zoom is None or not self._state:
+            return
+        current = float(self._state.zoom_factor)
+        if abs(current - fit_zoom) <= 0.05 * fit_zoom:
+            target = min(MAX_ZOOM_FACTOR, max(1.0, fit_zoom * 2.0))
+            self.set_zoom_factor(target, anchor_viewport_pos, interactive=False)
+        else:
+            self.set_zoom_factor(fit_zoom, None, interactive=False)
 
     def _draw_grid(self, painter: QPainter) -> None:
         painter.save()
@@ -1225,21 +1349,56 @@ class Canvas(QWidget):
         delta_for_layer: QTransform | None,
         show_jumps: bool,
         remaining: int | None,
+        allow_async: bool = True,
     ) -> None:
         if plan is not None:
-            entry = self._get_or_build_tier2_entry(
-                layer=layer,
-                plan=plan,
-                layer_blocks=layer_blocks,
-                view_mode=view_mode,
-                bg_color=bg_color,
-                scale=scale,
-                selected_partition_uuid=effective_partition_uuid,
-                dpr=dpr,
-            )
+            entry: Tier2Entry | None = None
+            using_nearest_preview = False
+            if allow_async and self._is_interactive_zooming:
+                zoom = float(self._state.zoom_factor)
+                show_underlay = bool(self._show_pixel_underlay_in_stitch_view)
+                block_hash = self._stitch_cache.get_layer_block_hash(layer, plan, show_underlay)
+                exact_key = Tier2CacheKey(
+                    layer.uuid,
+                    int(view_mode),
+                    bg_color.name(),
+                    round(zoom, 6),
+                    round(scale, 6),
+                    round(dpr, 4),
+                    show_underlay,
+                    effective_partition_uuid,
+                    block_hash,
+                )
+                entry = self._stitch_cache.get_tier2(exact_key)
+                if entry is None:
+                    entry = self._stitch_cache.find_nearest_tier2(
+                        layer_uuid=layer.uuid,
+                        view_mode=int(view_mode),
+                        bg_color=bg_color.name(),
+                        dpr=dpr,
+                        show_underlay=show_underlay,
+                        selected_partition_uuid=effective_partition_uuid,
+                        block_hash=block_hash,
+                        target_zoom=zoom,
+                    )
+                    using_nearest_preview = entry is not None
+
+            if entry is None:
+                entry = self._get_or_build_tier2_entry(
+                    layer=layer,
+                    plan=plan,
+                    layer_blocks=layer_blocks,
+                    view_mode=view_mode,
+                    bg_color=bg_color,
+                    scale=scale,
+                    selected_partition_uuid=effective_partition_uuid,
+                    dpr=dpr,
+                )
             if entry is not None:
                 painter.save()
                 painter.setOpacity(layer.opacity)
+                if using_nearest_preview:
+                    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
                 if delta_for_layer is not None:
                     painter.setTransform(delta_for_layer, True)
                 painter.drawImage(entry.bounds_mm, entry.stitch_image)
@@ -1349,6 +1508,7 @@ class Canvas(QWidget):
                     delta_for_layer=delta_for_layer,
                     show_jumps=show_jumps,
                     remaining=remaining,
+                    allow_async=allow_async,
                 )
                 for idx, blk in indexed_blocks:
                     if blk.needle_stitch_count > 0:
@@ -1648,19 +1808,7 @@ class Canvas(QWidget):
 
     @override
     def wheelEvent(self, event: QWheelEvent) -> None:
-        if not self._state:
-            event.ignore()
-            return
-
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            angle = event.angleDelta().y()
-            if angle > 0:
-                self.zoom_in()
-            elif angle < 0:
-                self.zoom_out()
-            event.accept()
-        else:
-            super().wheelEvent(event)
+        super().wheelEvent(event)
 
     def _get_layer_handles(self, layer: Layer) -> dict[HandleType, QPointF]:
         scale = self._state.zoom_factor * DEFAULT_SCALE_FACTOR

@@ -5,11 +5,12 @@
 
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, Slot
+from PySide6.QtCore import QPointF, Qt, QTimer, Slot
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtPrintSupport import QPrintDialog, QPrinter, QPrintPreviewWidget
 from PySide6.QtWidgets import (
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QGraphicsView,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -42,6 +44,7 @@ from embroidery import (
 )
 from preferences import Preferences, get_global_preferences
 from report_renderer import EmbroideryReportRenderer, build_page_layout, export_report_pdf
+from viewport_zoom import ViewportZoomController
 
 _PREVIEW_DEBOUNCE_MS = 120
 _LEFT_PANE_MIN_WIDTH = 310
@@ -397,7 +400,46 @@ class EmbroideryReportDialog(QDialog):
         self._preview.fitInView()
         right_layout.addWidget(self._preview, 1)
 
+        self._preview_view = self._preview.findChild(QGraphicsView)
+        self._zoom_controller = ViewportZoomController(parent=self)
+        if self._preview_view is not None:
+            self._zoom_controller.set_viewport(self._preview_view.viewport())
+        self._zoom_controller.zoom_by.connect(self._on_preview_zoom_by)
+        self._zoom_controller.smart_zoom_requested.connect(self._on_preview_smart_zoom)
+        self._zoom_controller.attach(self._preview)
+        if self._preview_view is not None:
+            self._zoom_controller.attach(self._preview_view.viewport())
+
         return right_container
+
+    @Slot(float, object, bool)
+    def _on_preview_zoom_by(
+        self,
+        multiplier: float,
+        _anchor_vp_pos: QPointF | None,
+        _interactive: bool,
+    ) -> None:
+        if not math.isfinite(multiplier) or multiplier <= 0.0:
+            return
+        new_zoom = max(0.1, min(8.0, float(self._preview.zoomFactor()) * multiplier))
+        if self._preview_view is not None:
+            prev_anchor = self._preview_view.transformationAnchor()
+            self._preview_view.setTransformationAnchor(
+                QGraphicsView.ViewportAnchor.AnchorUnderMouse
+            )
+            try:
+                self._preview.setZoomFactor(new_zoom)
+            finally:
+                self._preview_view.setTransformationAnchor(prev_anchor)
+        else:
+            self._preview.setZoomFactor(new_zoom)
+
+    @Slot(object)
+    def _on_preview_smart_zoom(self, _anchor_vp_pos: QPointF | None = None) -> None:
+        if self._preview.zoomMode() == QPrintPreviewWidget.ZoomMode.FitInView:
+            self._preview.setZoomFactor(1.0)
+        else:
+            self._preview.fitInView()
 
     def _connect_signals(self) -> None:
         combos = (
