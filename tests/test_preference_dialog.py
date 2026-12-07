@@ -12,7 +12,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
 from PySide6.QtCore import QSettings
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QApplication, QColorDialog
+from PySide6.QtWidgets import QApplication, QColorDialog, QDialog
 
 import preference_dialog
 import preferences
@@ -238,6 +238,23 @@ class TestPreferenceDialog(unittest.TestCase):
 
         mock_get_color.assert_called_once_with(initial=QColor("#000000"), parent=dialog)
         self.assertIn("color: #000000", dialog._color_button.styleSheet())
+
+    def test_font_dialog_disables_ok_and_rejects_empty_text(self):
+        dialog = FontDialog("", None, "#000000")
+        self.assertFalse(dialog._ok_button.isEnabled())
+
+        dialog.accept()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Rejected)
+
+        dialog._text_edit.setText("HELLO")
+        self.assertTrue(dialog._ok_button.isEnabled())
+
+        dialog._text_edit.setText("")
+        self.assertFalse(dialog._ok_button.isEnabled())
+
+        dialog._text_edit.setText("A")
+        dialog.accept()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
 
     def test_custom_hoop_size_persisted_separately_from_preset(self):
         self.mock_global_prefs.get_custom_hoop_size.return_value = (7.25, 9.5)

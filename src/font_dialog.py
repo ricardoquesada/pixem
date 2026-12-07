@@ -126,6 +126,7 @@ class FontDialog(QDialog):
         button_box = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
+        self._ok_button = button_box.button(QDialogButtonBox.StandardButton.Ok)
         button_box.accepted.connect(self.accept)
         button_box.rejected.connect(self.reject)
 
@@ -148,6 +149,11 @@ class FontDialog(QDialog):
         main_layout.addLayout(color_layout)
         main_layout.addWidget(button_box)
         self.setLayout(main_layout)
+        self._update_ok_button_state()
+
+    def _update_ok_button_state(self) -> None:
+        if self._ok_button is not None:
+            self._ok_button.setEnabled(bool(self._text_edit.text()))
 
     def _update_color_label(self) -> None:
         self._color_button.setText(self._color.name())
@@ -172,11 +178,19 @@ class FontDialog(QDialog):
 
     @Slot(str)
     def _on_text_changed(self, _txt: str) -> None:
+        self._update_ok_button_state()
         self._regenerate_image()
 
     @Slot()
     def _current_index_changed_combobox(self) -> None:
         self._regenerate_image()
+
+    @override
+    def accept(self) -> None:
+        """Accepts the dialog only when non-empty text has been entered."""
+        if not self._text_edit.text():
+            return
+        super().accept()
 
     def get_data(self) -> tuple[str, str, str]:
         """Returns the selected text, font resource path, and hex color name."""

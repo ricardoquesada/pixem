@@ -1668,8 +1668,14 @@ class MainWindow(QMainWindow):
                     text, font_name, color_name = dialog.get_data()
             finally:
                 dispose_dialog(dialog)
-            if accepted and (
-                text != layer.text or font_name != layer.font_name or color_name != layer.color_name
+            if (
+                accepted
+                and text
+                and (
+                    text != layer.text
+                    or font_name != layer.font_name
+                    or color_name != layer.color_name
+                )
             ):
                 self.state.update_text_layer(layer, text, font_name, color_name)
         elif isinstance(layer, ImageLayer):

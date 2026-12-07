@@ -1040,6 +1040,24 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
             self.assertTrue(win._maybe_abort_operation_if_dirty(untitled_doc))
         self.assertIn("Untitled", mock_untitled_warn.call_args.args[2])
 
+    def test_double_click_text_layer_ignores_empty_text(self) -> None:
+        win = MainWindow()
+        self.addCleanup(_cleanup_window, win)
+        state = _make_sample_state()
+        win._create_document(state)
+
+        text_layer = TextLayer("Hi", ":/fonts/petscii-charset.bin", "#ffffff")
+        state.add_layer(text_layer)
+        with patch.object(main_window_mod, "FontDialog", autospec=True) as mock_font_dialog:
+            mock_font_dialog.return_value.exec.return_value = True
+            mock_font_dialog.return_value.get_data.return_value = (
+                "",
+                ":/fonts/petscii-charset.bin",
+                "#ffffff",
+            )
+            win._process_double_click_on_layer(text_layer.uuid)
+        self.assertEqual(text_layer.text, "Hi")
+
 
 if __name__ == "__main__":
     unittest.main()
