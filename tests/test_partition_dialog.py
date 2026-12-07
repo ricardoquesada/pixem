@@ -269,7 +269,10 @@ class TestPartitionDialog(unittest.TestCase):
         width, height = 60, 50  # 3,000 pixels
         large_image = QImage(width, height, QImage.Format.Format_ARGB32)
         large_image.fill(QColor("blue"))
-        large_shapes = [Rect(x, y) for y in range(height) for x in range(width)]
+        large_shapes: list[Rect] = []
+        for y in range(height):
+            for x in range(width):
+                large_shapes.append(Rect(x, y))
         large_partition = Partition(large_shapes, name="blue", color="#0000ff")
 
         self.prefs.get_delete_point_enabled.return_value = True

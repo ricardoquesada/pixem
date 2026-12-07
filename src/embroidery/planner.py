@@ -18,6 +18,7 @@ into a hierarchical, machine-ready ``StitchPlan`` using a two-tier pipeline:
 
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 import threading
@@ -236,7 +237,7 @@ def _extract_cross_stitch_unit_edges(
         grid_pts.append((rx, ry))
 
     edges: list[tuple[tuple[int, int], tuple[int, int]]] = []
-    for (ax, ay), (bx, by) in zip(grid_pts, grid_pts[1:]):
+    for (ax, ay), (bx, by) in itertools.pairwise(grid_pts):
         if (ax, ay) == (bx, by):
             continue
         if not ((ax == bx) ^ (ay == by)):
@@ -266,8 +267,7 @@ def _is_same_color_cross_stitch_path(
     if not edges:
         return False
     return all(
-        any(cell in partition_rects for cell in _adjacent_grid_cells(v0, v1))
-        for v0, v1 in edges
+        any(cell in partition_rects for cell in _adjacent_grid_cells(v0, v1)) for v0, v1 in edges
     )
 
 
@@ -318,7 +318,9 @@ def _route_cross_stitch_path_points_mm(
         else:
             cell = min(
                 same_color,
-                key=lambda c: _dist_mm(anchor, _pixel_inset_corner_mm(c, v0, pixel_size_mm, margin)),
+                key=lambda c: _dist_mm(
+                    anchor, _pixel_inset_corner_mm(c, v0, pixel_size_mm, margin)
+                ),
             )
 
         start_corner = _pixel_inset_corner_mm(cell, v0, pixel_size_mm, margin)
@@ -514,7 +516,7 @@ class StitchPlanner:
         stitch_join_tolerance_mm: float = STITCH_JOIN_TOLERANCE_MM,
         default_min_jump_mm: float = DEFAULT_MIN_JUMP_MM,
         micro_move_min_mm: float = MICRO_MOVE_MIN_MM,
-    ) -> None:
+    ):
         """Initializes the instance with thread-matching and seam-routing settings.
 
         Args:
@@ -905,10 +907,12 @@ class StitchPlanner:
             default_spm=default_spm,
         )
         stats = plan.compute_stats()
-        plan.warnings = collect_stitch_plan_warnings(
-            plan,
-            stats=stats,
-            hoop_size_mm=hoop_size_mm,
+        plan.warnings = list(
+            collect_stitch_plan_warnings(
+                plan,
+                stats=stats,
+                hoop_size_mm=hoop_size_mm,
+            )
         )
         return plan
 

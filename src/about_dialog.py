@@ -53,7 +53,7 @@ VERSION = get_git_version() or DEFAULT_VERSION
 class AboutDialog(QDialog):
     """Modal dialog showing Pixem's logo, version, copyright, and project link."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None):
         """Initializes the instance.
 
         Args:
@@ -77,7 +77,7 @@ class AboutDialog(QDialog):
                 <a href="https://github.com/ricardoquesada/pixem">
                     https://github.com/ricardoquesada/pixem
                 </a>
-                """
+                """,
             ).format(VERSION)
         )
         description_label.setWordWrap(True)

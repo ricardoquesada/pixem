@@ -243,7 +243,7 @@ class TestEmbroideryReportDomain(unittest.TestCase):
         bounds = (10.0, 20.0, 50.0, 60.0)
         self.assertEqual(resolve_origin_mm(plan, "design_center", bounds), (30.0, 40.0))
         self.assertEqual(resolve_origin_mm(plan, "hoop_center", bounds), (60.0, 40.0))
-        with self.assertRaises(EmbroideryExportError):
+        with self.assertRaisesRegex(EmbroideryExportError, r"Invalid origin_mode"):
             resolve_origin_mm(plan, "top_left", bounds)
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -275,10 +275,13 @@ class TestEmbroideryReportDomain(unittest.TestCase):
                 target = (
                     bad_pdf if bad_pdf in {"", "bad\x00.pdf"} else os.path.join(tmpdir, bad_pdf)
                 )
-                with self.assertRaises(EmbroideryExportError):
+                with self.assertRaisesRegex(
+                    EmbroideryExportError,
+                    r"Unsupported file format|non-empty valid file path|Invalid export path",
+                ):
                     validate_output_path(target, allowed_extensions=frozenset({"pdf"}))
 
-            with self.assertRaises(EmbroideryExportError):
+            with self.assertRaisesRegex(EmbroideryExportError, r"Parent directory does not exist"):
                 validate_output_path(
                     os.path.join(tmpdir, "missing_dir", "out.pdf"),
                     allowed_extensions=frozenset({"pdf"}),
@@ -286,7 +289,9 @@ class TestEmbroideryReportDomain(unittest.TestCase):
 
             subdir = Path(tmpdir) / "dir.pdf"
             subdir.mkdir()
-            with self.assertRaises(EmbroideryExportError):
+            with self.assertRaisesRegex(
+                EmbroideryExportError, r"Export path points to a directory"
+            ):
                 validate_output_path(subdir, allowed_extensions=frozenset({"pdf"}))
 
             real_file = Path(tmpdir) / "real.pdf"
@@ -303,7 +308,7 @@ class TestEmbroideryReportDomain(unittest.TestCase):
     def test_er05_build_report_data_validation_and_empty_guards(self) -> None:
         """ER-05: build_report_data rejects empty/jump-only plans and invalid option enums."""
         empty_plan = StitchPlan(hoop_size_mm=(100.0, 100.0), blocks=[])
-        with self.assertRaises(EmptyStitchPlanError):
+        with self.assertRaisesRegex(EmptyStitchPlanError, r"zero stitches"):
             build_report_data(empty_plan, ReportOptions())
 
         jump_only_plan = StitchPlan(
@@ -316,7 +321,7 @@ class TestEmbroideryReportDomain(unittest.TestCase):
                 )
             ],
         )
-        with self.assertRaises(EmptyStitchPlanError):
+        with self.assertRaisesRegex(EmptyStitchPlanError, r"zero stitches"):
             build_report_data(jump_only_plan, ReportOptions())
 
         valid_plan = StitchPlan(
@@ -335,9 +340,14 @@ class TestEmbroideryReportDomain(unittest.TestCase):
             ReportOptions(origin_mode="top_left"),
             ReportOptions(render_style="wireframe"),
         ):
-            with self.subTest(bad_opts=bad_opts):
-                with self.assertRaises((ValueError, EmbroideryExportError)):
-                    build_report_data(valid_plan, bad_opts)
+            with (
+                self.subTest(bad_opts=bad_opts),
+                self.assertRaisesRegex(
+                    (ValueError, EmbroideryExportError),
+                    r"Invalid (paper_size|orientation|origin_mode|render_style)",
+                ),
+            ):
+                build_report_data(valid_plan, bad_opts)
 
     def test_er06_coalescing_parity_with_and_without_pec_snapping(self) -> None:
         """ER-06: build_report_data coalesces across layers identically for snap_to_pec False/True."""

@@ -479,11 +479,15 @@ class TestStitchPlayerAndMcp(unittest.TestCase):
             pes_path = os.path.join(tmpdir, "out.pes")
             with (
                 patch.object(
-                    EmbroideryExportOptionsDialog, "exec", return_value=QDialog.DialogCode.Accepted
+                    EmbroideryExportOptionsDialog,
+                    "exec",
+                    autospec=True,
+                    return_value=QDialog.DialogCode.Accepted,
                 ),
                 patch.object(
                     QFileDialog,
                     "getSaveFileName",
+                    autospec=True,
                     return_value=(pes_path, "Brother PES (*.pes)"),
                 ),
             ):
@@ -499,6 +503,7 @@ class TestStitchPlayerAndMcp(unittest.TestCase):
             with patch.object(
                 QFileDialog,
                 "getSaveFileName",
+                autospec=True,
                 return_value=(svg_path, "SVG (*.svg)"),
             ):
                 win._on_export_legacy_svg()
@@ -588,14 +593,21 @@ class TestStitchPlayerAndMcp(unittest.TestCase):
             dst_out = os.path.join(tmpdir, "mcp_design.dst")
             with (
                 patch.object(
-                    QDialog, "exec", side_effect=AssertionError("No modal QDialog allowed")
+                    QDialog,
+                    "exec",
+                    autospec=True,
+                    side_effect=AssertionError("No modal QDialog allowed"),
                 ),
                 patch.object(
-                    QMessageBox, "warning", side_effect=AssertionError("No QMessageBox allowed")
+                    QMessageBox,
+                    "warning",
+                    autospec=True,
+                    side_effect=AssertionError("No QMessageBox allowed"),
                 ),
                 patch.object(
                     QFileDialog,
                     "getSaveFileName",
+                    autospec=True,
                     side_effect=AssertionError("No QFileDialog allowed"),
                 ),
             ):
@@ -677,8 +689,15 @@ class TestStitchPlayerAndMcp(unittest.TestCase):
                 {"filepath": os.path.join(tmpdir, "ok.pes"), "origin_mode": "invalid_origin"},
             ]
             with (
-                patch.object(QDialog, "exec", side_effect=AssertionError("No QDialog")),
-                patch.object(QMessageBox, "warning", side_effect=AssertionError("No QMessageBox")),
+                patch.object(
+                    QDialog, "exec", autospec=True, side_effect=AssertionError("No QDialog")
+                ),
+                patch.object(
+                    QMessageBox,
+                    "warning",
+                    autospec=True,
+                    side_effect=AssertionError("No QMessageBox"),
+                ),
             ):
                 for bad_export in invalid_exports:
                     with self.subTest(bad_export=bad_export):
@@ -745,7 +764,8 @@ class TestStitchPlayerAndMcp(unittest.TestCase):
         # 3. Updating partition route on UNSELECTED layer1 refreshes telemetry & player
         l1_keys = list(layer1.partitions.keys())
         part1 = layer1.partitions[l1_keys[0]]
-        extra_route = list(part1.route) + [
+        extra_route = [
+            *part1.route,
             Rect(0, 0),
             ShapePath([Point(0, 0), Point(3, 0)]),
         ]

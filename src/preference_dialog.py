@@ -80,7 +80,7 @@ def _configure_custom_spinbox(spinbox: QDoubleSpinBox, value: float, *, use_mm: 
 class PreferenceDialog(QDialog):
     """Modal dialog for configuring application or project settings."""
 
-    def __init__(self, settings: "Preferences | State | None" = None) -> None:
+    def __init__(self, settings: "Preferences | State | None" = None):
         """Initializes the instance.
 
         Args:

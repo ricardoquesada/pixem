@@ -330,6 +330,75 @@ def _effective_overlap_mm(
     return min(max(0.0, float(requested_overlap_mm)), 0.4 * min(usable_w, usable_h))
 
 
+def _resolve_page_indices(device: QPagedPaintDevice, total_pages: int) -> list[int]:
+    """Resolve 0-based page indices honoring ``QPrinter.PrintRange.PageRange``."""
+    if not (isinstance(device, QPrinter) and device.printRange() == QPrinter.PrintRange.PageRange):
+        return list(range(total_pages))
+
+    from_page = device.fromPage()
+    to_page = device.toPage()
+    start_page = 1 if from_page <= 0 else from_page
+    end_page = total_pages if to_page <= 0 else to_page
+    start_page = max(1, start_page)
+    end_page = min(total_pages, end_page)
+    if start_page > end_page:
+        return []
+    return list(range(start_page - 1, end_page))
+
+
+def _draw_tile_crop_and_overlap_marks(
+    painter: QPainter,
+    tile: TemplateTile,
+    overlap_mm: float,
+) -> None:
+    """Draw dashed overlap seam borders and corner L-shaped crop marks in world mm."""
+    x0, y0, x1, y1 = tile.world_rect_mm
+    if overlap_mm > 0.0:
+        overlap_pen = QPen(QColor("#9ca3af"), 0.20, Qt.PenStyle.DashLine)
+        painter.setPen(overlap_pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if tile.col > 0:
+            painter.drawLine(QPointF(x0 + overlap_mm, y0), QPointF(x0 + overlap_mm, y1))
+        if tile.col < tile.total_cols - 1:
+            painter.drawLine(QPointF(x1 - overlap_mm, y0), QPointF(x1 - overlap_mm, y1))
+        if tile.row > 0:
+            painter.drawLine(QPointF(x0, y0 + overlap_mm), QPointF(x1, y0 + overlap_mm))
+        if tile.row < tile.total_rows - 1:
+            painter.drawLine(QPointF(x0, y1 - overlap_mm), QPointF(x1, y1 - overlap_mm))
+
+    # Corner L-shaped crop marks at the tile's inner alignment corners.
+    inset_left = overlap_mm if tile.col > 0 else 1.5
+    inset_right = overlap_mm if tile.col < tile.total_cols - 1 else 1.5
+    inset_top = overlap_mm if tile.row > 0 else 1.5
+    inset_bottom = overlap_mm if tile.row < tile.total_rows - 1 else 1.5
+
+    cx0 = x0 + inset_left
+    cx1 = x1 - inset_right
+    cy0 = y0 + inset_top
+    cy1 = y1 - inset_bottom
+    arm = 4.5
+
+    crop_pen = QPen(
+        QColor("#111827"),
+        0.25,
+        Qt.PenStyle.SolidLine,
+        Qt.PenCapStyle.FlatCap,
+    )
+    painter.setPen(crop_pen)
+    # Top-left L
+    painter.drawLine(QPointF(cx0, cy0), QPointF(cx0 + arm, cy0))
+    painter.drawLine(QPointF(cx0, cy0), QPointF(cx0, cy0 + arm))
+    # Top-right L
+    painter.drawLine(QPointF(cx1, cy0), QPointF(cx1 - arm, cy0))
+    painter.drawLine(QPointF(cx1, cy0), QPointF(cx1, cy0 + arm))
+    # Bottom-left L
+    painter.drawLine(QPointF(cx0, cy1), QPointF(cx0 + arm, cy1))
+    painter.drawLine(QPointF(cx0, cy1), QPointF(cx0, cy1 - arm))
+    # Bottom-right L
+    painter.drawLine(QPointF(cx1, cy1), QPointF(cx1 - arm, cy1))
+    painter.drawLine(QPointF(cx1, cy1), QPointF(cx1, cy1 - arm))
+
+
 class EmbroideryReportRenderer:
     """Renders an ``EmbroideryReportData`` pack onto Qt paint devices or ``QImage``s.
 
@@ -340,7 +409,7 @@ class EmbroideryReportRenderer:
     rulers render inside isolated millimeter-scaled ``QPainter`` scopes.
     """
 
-    def __init__(self, data: EmbroideryReportData, options: ReportOptions) -> None:
+    def __init__(self, data: EmbroideryReportData, options: ReportOptions):
         """Initialize the renderer for an immutable report payload and options.
 
         Args:
@@ -385,7 +454,7 @@ class EmbroideryReportRenderer:
             )
         return self._ghost_qimage
 
-    def build_pages(self, paint_size_mm: tuple[float, float]) -> list[PagePaintFn]:
+    def build_pages(self, paint_size_mm: tuple[float, float]) -> Sequence[PagePaintFn]:
         """Build ordered per-page paint callables for ``paint_size_mm``.
 
         Args:
@@ -474,6 +543,8 @@ class EmbroideryReportRenderer:
             paint_size_mm: Printable area ``(paint_w_mm, paint_h_mm)`` in mm.
             dpi_x: Horizontal logical DPI. Falls back to 300.0 if ``<= 0``.
             dpi_y: Vertical logical DPI. Falls back to 300.0 if ``<= 0``.
+            _pages: Optional precomputed page callables; when ``None``, pages
+                are built from ``paint_size_mm``.
 
         Raises:
             IndexError: If ``page_index`` is outside ``[0, len(pages))``.
@@ -531,7 +602,7 @@ class EmbroideryReportRenderer:
             painter.end()
             return
 
-        page_indices = self._resolve_page_indices(device, total_pages)
+        page_indices = _resolve_page_indices(device, total_pages)
         if not page_indices:
             return
 
@@ -555,24 +626,6 @@ class EmbroideryReportRenderer:
                 )
         finally:
             painter.end()
-
-    @staticmethod
-    def _resolve_page_indices(device: QPagedPaintDevice, total_pages: int) -> list[int]:
-        """Resolve 0-based page indices honoring ``QPrinter.PrintRange.PageRange``."""
-        if not (
-            isinstance(device, QPrinter) and device.printRange() == QPrinter.PrintRange.PageRange
-        ):
-            return list(range(total_pages))
-
-        from_page = device.fromPage()
-        to_page = device.toPage()
-        start_page = 1 if from_page <= 0 else from_page
-        end_page = total_pages if to_page <= 0 else to_page
-        start_page = max(1, start_page)
-        end_page = min(total_pages, end_page)
-        if start_page > end_page:
-            return []
-        return list(range(start_page - 1, end_page))
 
     def _paint_chrome(
         self,
@@ -1415,7 +1468,7 @@ class EmbroideryReportRenderer:
 
             # 4. Multi-Page Overlap Seam Lines & Corner L-Shaped Crop Marks
             if total_tiles > 1:
-                self._draw_tile_crop_and_overlap_marks(p, tile, overlap_mm)
+                _draw_tile_crop_and_overlap_marks(p, tile, overlap_mm)
 
             # 5. Design stitches at exact 1:1 physical mm (drawn on top of guides)
             draw_color_blocks(
@@ -1449,59 +1502,6 @@ class EmbroideryReportRenderer:
             bounds_mm,
             (ox, cross_y0),
         )
-
-    @staticmethod
-    def _draw_tile_crop_and_overlap_marks(
-        painter: QPainter,
-        tile: TemplateTile,
-        overlap_mm: float,
-    ) -> None:
-        """Draw dashed overlap seam borders and corner L-shaped crop marks in world mm."""
-        x0, y0, x1, y1 = tile.world_rect_mm
-        if overlap_mm > 0.0:
-            overlap_pen = QPen(QColor("#9ca3af"), 0.20, Qt.PenStyle.DashLine)
-            painter.setPen(overlap_pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            if tile.col > 0:
-                painter.drawLine(QPointF(x0 + overlap_mm, y0), QPointF(x0 + overlap_mm, y1))
-            if tile.col < tile.total_cols - 1:
-                painter.drawLine(QPointF(x1 - overlap_mm, y0), QPointF(x1 - overlap_mm, y1))
-            if tile.row > 0:
-                painter.drawLine(QPointF(x0, y0 + overlap_mm), QPointF(x1, y0 + overlap_mm))
-            if tile.row < tile.total_rows - 1:
-                painter.drawLine(QPointF(x0, y1 - overlap_mm), QPointF(x1, y1 - overlap_mm))
-
-        # Corner L-shaped crop marks at the tile's inner alignment corners.
-        inset_left = overlap_mm if tile.col > 0 else 1.5
-        inset_right = overlap_mm if tile.col < tile.total_cols - 1 else 1.5
-        inset_top = overlap_mm if tile.row > 0 else 1.5
-        inset_bottom = overlap_mm if tile.row < tile.total_rows - 1 else 1.5
-
-        cx0 = x0 + inset_left
-        cx1 = x1 - inset_right
-        cy0 = y0 + inset_top
-        cy1 = y1 - inset_bottom
-        arm = 4.5
-
-        crop_pen = QPen(
-            QColor("#111827"),
-            0.25,
-            Qt.PenStyle.SolidLine,
-            Qt.PenCapStyle.FlatCap,
-        )
-        painter.setPen(crop_pen)
-        # Top-left L
-        painter.drawLine(QPointF(cx0, cy0), QPointF(cx0 + arm, cy0))
-        painter.drawLine(QPointF(cx0, cy0), QPointF(cx0, cy0 + arm))
-        # Top-right L
-        painter.drawLine(QPointF(cx1, cy0), QPointF(cx1 - arm, cy0))
-        painter.drawLine(QPointF(cx1, cy0), QPointF(cx1, cy0 + arm))
-        # Bottom-left L
-        painter.drawLine(QPointF(cx0, cy1), QPointF(cx0 + arm, cy1))
-        painter.drawLine(QPointF(cx0, cy1), QPointF(cx0, cy1 - arm))
-        # Bottom-right L
-        painter.drawLine(QPointF(cx1, cy1), QPointF(cx1 - arm, cy1))
-        painter.drawLine(QPointF(cx1, cy1), QPointF(cx1, cy1 - arm))
 
     def _paint_template_labels(
         self,

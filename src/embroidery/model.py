@@ -401,7 +401,7 @@ class StitchPlan:
         default=None, init=False, repr=False, compare=False
     )
 
-    def coalesced_export_blocks(self) -> list[ColorBlock]:
+    def coalesced_export_blocks(self) -> Sequence[ColorBlock]:
         """Concatenates adjacent equal-color blocks without mutating ``self.blocks``.
 
         Per-layer ``ColorBlock`` boundaries stay intact on ``self.blocks`` so
@@ -638,7 +638,7 @@ def collect_stitch_plan_warnings(
     plan: StitchPlan,
     stats: StitchStats | None = None,
     hoop_size_mm: tuple[float, float] | None = None,
-) -> list[str]:
+) -> Sequence[str]:
     """Build deduplicated canonical telemetry and structural warnings for ``plan``.
 
     Replaces stale hoop or PES color warnings in ``plan.warnings`` with fresh

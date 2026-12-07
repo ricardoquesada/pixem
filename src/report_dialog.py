@@ -45,6 +45,7 @@ from report_renderer import EmbroideryReportRenderer, build_page_layout, export_
 
 _PREVIEW_DEBOUNCE_MS = 120
 _LEFT_PANE_MIN_WIDTH = 310
+_UNSAFE_FILENAME_CHARS_RE = re.compile(r'[\\/:*?"<>|]+')
 
 
 def _data_cache_key(options: ReportOptions) -> tuple[Any, ...]:
@@ -78,7 +79,7 @@ class EmbroideryReportDialog(QDialog):
         default_pdf_path: str | None = None,
         preferences: Preferences | None = None,
         parent: QWidget | None = None,
-    ) -> None:
+    ):
         """Initialize the Embroidery Report & 1:1 Scale Printing dialog.
 
         Args:
@@ -602,7 +603,9 @@ class EmbroideryReportDialog(QDialog):
             stem = path.stem or "pixem_design"
             return str(path.with_name(f"{stem}_report.pdf"))
 
-        safe_title = re.sub(r'[\\/:*?"<>|]+', "_", self._project_title).strip() or "pixem_design"
+        safe_title = (
+            _UNSAFE_FILENAME_CHARS_RE.sub("_", self._project_title).strip() or "pixem_design"
+        )
         return f"{safe_title}_report.pdf"
 
     @Slot()

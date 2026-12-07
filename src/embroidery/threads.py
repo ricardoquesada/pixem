@@ -167,7 +167,7 @@ class ThreadMatcher:
         'Brother'
     """
 
-    def __init__(self, chart: Sequence[ThreadSpec] = BROTHER_PEC_THREADS) -> None:
+    def __init__(self, chart: Sequence[ThreadSpec] = BROTHER_PEC_THREADS):
         """Initializes the matcher with a non-empty thread chart.
 
         Args:

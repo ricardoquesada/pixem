@@ -68,7 +68,7 @@ class State(QObject):
     layers_reordered = Signal()
     layer_embroidery_params_changed = Signal(Layer)
 
-    def __init__(self) -> None:
+    def __init__(self):
         """Initializes the instance with preference defaults and an empty undo stack."""
         super().__init__()
         self._project_filename: str | None = None

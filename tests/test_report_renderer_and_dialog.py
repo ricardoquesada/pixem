@@ -10,7 +10,7 @@ import time
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import create_autospec, patch
 
 from PySide6.QtCore import QPointF, QRectF, QSettings, Qt
 from PySide6.QtGui import (
@@ -28,17 +28,17 @@ from PySide6.QtWidgets import QApplication, QDialog, QMenu
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../src")))
 
-import canvas  # noqa: E402
-import main_window  # noqa: E402
-import partition_dialog  # noqa: E402
-import preference_dialog  # noqa: E402
-import preferences  # noqa: E402
-import report_dialog  # noqa: E402
-import report_renderer  # noqa: E402
-import res.rc_resources  # noqa: F401, E402
-import state  # noqa: E402
-from document import Document  # noqa: E402
-from embroidery import (  # noqa: E402
+import canvas
+import main_window
+import partition_dialog
+import preference_dialog
+import preferences
+import report_dialog
+import report_renderer
+import res.rc_resources  # noqa: F401
+import state
+from document import Document
+from embroidery import (
     ColorBlock,
     EmbroideryExportError,
     ReportOptions,
@@ -51,12 +51,12 @@ from embroidery import (  # noqa: E402
     compute_template_bounds_mm,
     compute_template_tiles,
 )
-from embroidery.threads import ThreadMatcher  # noqa: E402
-from layer import ImageLayer, LayerProperties  # noqa: E402
-from main_window import MainWindow  # noqa: E402
-from partition import Partition  # noqa: E402
-from report_dialog import EmbroideryReportDialog  # noqa: E402
-from report_renderer import (  # noqa: E402
+from embroidery.threads import ThreadMatcher
+from layer import ImageLayer, LayerProperties
+from main_window import MainWindow
+from partition import Partition
+from report_dialog import EmbroideryReportDialog
+from report_renderer import (
     FOOTER_RESERVE_MM,
     HEADER_RESERVE_MM,
     TEMPLATE_MARGIN_MM,
@@ -64,7 +64,7 @@ from report_renderer import (  # noqa: E402
     build_page_layout,
     export_report_pdf,
 )
-from shape import Rect  # noqa: E402
+from shape import Rect
 
 _APP = QApplication.instance() or QApplication([])
 
@@ -245,11 +245,13 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
                 in_y0 = round((footer_top_mm + 9.0) * px_per_mm)
                 in_y1 = round((footer_top_mm + 13.6) * px_per_mm)
 
-                def _measure_dark_span_x(y_start: int, y_end: int) -> int:
-                    rx0, rx1 = ruler_max_x, -1
+                def _measure_dark_span_x(
+                    image: QImage, max_x: int, y_start: int, y_end: int
+                ) -> int:
+                    rx0, rx1 = max_x, -1
                     for ry in range(y_start, y_end):
-                        for rx in range(0, ruler_max_x):
-                            c = img.pixelColor(rx, ry)
+                        for rx in range(max_x):
+                            c = image.pixelColor(rx, ry)
                             if c.red() < 120 and c.green() < 120 and c.blue() < 120:
                                 rx0 = min(rx0, rx)
                                 rx1 = max(rx1, rx)
@@ -257,10 +259,14 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
                     return (rx1 - rx0) + 1
 
                 self.assertAlmostEqual(
-                    _measure_dark_span_x(mm_y0, mm_y1), expected_50mm_px, delta=3.0
+                    _measure_dark_span_x(img, ruler_max_x, mm_y0, mm_y1),
+                    expected_50mm_px,
+                    delta=3.0,
                 )
                 self.assertAlmostEqual(
-                    _measure_dark_span_x(in_y0, in_y1), expected_2in_px, delta=3.0
+                    _measure_dark_span_x(img, ruler_max_x, in_y0, in_y1),
+                    expected_2in_px,
+                    delta=3.0,
                 )
 
     def test_rr02_1200_dpi_qprinter_scaling_and_identity_typography(self) -> None:
@@ -292,7 +298,9 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
             self.assertEqual(printer.logicalDpiX(), 1200)
             self.assertEqual(printer.logicalDpiY(), 1200)
 
-            with patch.object(report_renderer, "_draw_text_box", side_effect=_spy_draw_text_box):
+            with patch.object(
+                report_renderer, "_draw_text_box", autospec=True, side_effect=_spy_draw_text_box
+            ):
                 renderer.render(printer)
 
             raw = pdf_path.read_bytes()
@@ -371,7 +379,7 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
 
         with (
             tempfile.TemporaryDirectory() as tmp_elide_dir,
-            patch.object(report_renderer, "_elide_text", side_effect=_spy_elide),
+            patch.object(report_renderer, "_elide_text", autospec=True, side_effect=_spy_elide),
         ):
             printer_1200 = QPrinter(QPrinter.PrinterMode.HighResolution)
             printer_1200.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
@@ -432,7 +440,7 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
         # Header content must start well inside y in [0, 15 mm] (not shifted down by +10 mm).
         header_end_y = round(HEADER_RESERVE_MM * px_per_mm)
         first_header_y = None
-        for y in range(0, header_end_y):
+        for y in range(header_end_y):
             for x in range(0, img.width(), 4):
                 if img.pixelColor(x, y) != QColor("#ffffff"):
                     first_header_y = y
@@ -444,12 +452,11 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
 
         # Footer calibration ruler must land inside [paint_h - 16 mm, paint_h].
         footer_start_y = round((paint_size_mm[1] - FOOTER_RESERVE_MM) * px_per_mm)
-        footer_pixels = sum(
-            1
-            for y in range(footer_start_y, img.height())
-            for x in range(0, round(60.0 * px_per_mm), 4)
-            if img.pixelColor(x, y) != QColor("#ffffff")
-        )
+        footer_pixels = 0
+        for y in range(footer_start_y, img.height()):
+            for x in range(0, round(60.0 * px_per_mm), 4):
+                if img.pixelColor(x, y) != QColor("#ffffff"):
+                    footer_pixels += 1
         self.assertGreater(footer_pixels, 0)
 
         # Design center must align horizontally with paint_w_mm / 2 (not shifted by +10 mm).
@@ -600,7 +607,9 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
 
             sample_img = None
             with (
-                patch.object(report_renderer, "_draw_text_box", side_effect=_capture_text),
+                patch.object(
+                    report_renderer, "_draw_text_box", autospec=True, side_effect=_capture_text
+                ),
                 patch.object(QPainter, "drawText", new=_capture_qpainter_text),
             ):
                 for idx in range(page_count):
@@ -716,12 +725,12 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
         tx1 = round(34.5 * px_150)
         ty_bottom_half_0 = round(45.0 * px_150)
         ty_bottom_half_1 = round(52.5 * px_150)
-        ghost_diff_colors = [
-            img_ghost_on.pixelColor(x, y)
-            for y in range(ty_bottom_half_0, ty_bottom_half_1)
-            for x in range(tx0, tx1)
-            if img_ghost_on.pixelColor(x, y) != img_ghost_off.pixelColor(x, y)
-        ]
+        ghost_diff_colors: list[QColor] = []
+        for y in range(ty_bottom_half_0, ty_bottom_half_1):
+            for x in range(tx0, tx1):
+                pixel_color = img_ghost_on.pixelColor(x, y)
+                if pixel_color != img_ghost_off.pixelColor(x, y):
+                    ghost_diff_colors.append(pixel_color)
         self.assertGreater(len(ghost_diff_colors), 5)
         # Faint ~14% opacity gray over #f9fafb stays very light (RGB >= 200), not full-strength dark stroke.
         self.assertTrue(
@@ -737,7 +746,7 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
         )
         ov_data = build_report_data(ghost_plan, ov_opts, generated_date_iso="2026-12-06")
         ov_renderer = EmbroideryReportRenderer(ov_data, ov_opts)
-        with patch.object(report_renderer, "QPixmap", return_value=QPixmap()):
+        with patch.object(report_renderer, "QPixmap", autospec=True, return_value=QPixmap()):
             null_logo_img = _render_page_to_qimage(ov_renderer, 0, p_size, dpi=150.0)
         self.assertFalse(null_logo_img.isNull())
 
@@ -836,7 +845,9 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
             return orig_qpainter_draw_text(self_painter, *args, **kwargs)
 
         with (
-            patch.object(report_renderer, "_draw_text_box", side_effect=_capture_text),
+            patch.object(
+                report_renderer, "_draw_text_box", autospec=True, side_effect=_capture_text
+            ),
             patch.object(QPainter, "drawText", new=_capture_qpainter_text),
         ):
             crest_img = _render_page_to_qimage(crest_renderer, 0, p_size, dpi=dpi_c)
@@ -910,14 +921,18 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
                     return orig_text_box(painter, rect_px, text, **kwargs)
 
                 with (
-                    patch.object(printer, "newPage", side_effect=_spy_new_page),
-                    patch.object(renderer, "paint_page", side_effect=_spy_paint_page),
-                    patch.object(report_renderer, "_draw_text_box", side_effect=_spy_text),
+                    patch.object(printer, "newPage", autospec=True, side_effect=_spy_new_page),
+                    patch.object(
+                        renderer, "paint_page", autospec=True, side_effect=_spy_paint_page
+                    ),
+                    patch.object(
+                        report_renderer, "_draw_text_box", autospec=True, side_effect=_spy_text
+                    ),
                 ):
                     if force_mock_bounds:
                         with (
-                            patch.object(printer, "fromPage", return_value=from_p),
-                            patch.object(printer, "toPage", return_value=to_p),
+                            patch.object(printer, "fromPage", autospec=True, return_value=from_p),
+                            patch.object(printer, "toPage", autospec=True, return_value=to_p),
                         ):
                             renderer.render(printer)
                     else:
@@ -1014,29 +1029,31 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
 
             # (c) Error paths & atomic preservation on QPainter.begin() -> False
             for bad_name in ("wrong.pes", "wrong.txt"):
-                with self.assertRaises(EmbroideryExportError):
+                with self.assertRaisesRegex(EmbroideryExportError, r"Unsupported file format"):
                     export_report_pdf(tmp_path / bad_name, data_std, opts_std)
 
             sub_dir = tmp_path / "folder_target.pdf"
             sub_dir.mkdir()
-            with self.assertRaises(EmbroideryExportError):
+            with self.assertRaisesRegex(
+                EmbroideryExportError, r"Export path points to a directory"
+            ):
                 export_report_pdf(sub_dir, data_std, opts_std)
 
             real_pdf = tmp_path / "real.pdf"
             real_pdf.write_bytes(b"keep-me")
             symlink_pdf = tmp_path / "link.pdf"
             os.symlink(real_pdf, symlink_pdf)
-            with self.assertRaises(EmbroideryExportError):
+            with self.assertRaisesRegex(EmbroideryExportError, r"symbolic link"):
                 export_report_pdf(symlink_pdf, data_std, opts_std)
 
-            with self.assertRaises(EmbroideryExportError):
+            with self.assertRaisesRegex(EmbroideryExportError, r"Parent directory does not exist"):
                 export_report_pdf(tmp_path / "missing_dir" / "out.pdf", data_std, opts_std)
 
             protected_pdf = tmp_path / "protected.pdf"
             protected_pdf.write_bytes(b"keep-me")
             with (
-                patch.object(QPainter, "begin", return_value=False),
-                self.assertRaises(EmbroideryExportError),
+                patch.object(QPainter, "begin", autospec=True, return_value=False),
+                self.assertRaisesRegex(EmbroideryExportError, r"Failed to initialize painter"),
             ):
                 export_report_pdf(protected_pdf, data_std, opts_std)
 
@@ -1053,6 +1070,7 @@ def _isolated_preferences():
         with patch.object(
             preferences,
             "QSettings",
+            autospec=True,
             side_effect=lambda *args, **kwargs: QSettings(ini_path, QSettings.Format.IniFormat),
         ):
             prefs = preferences.Preferences()
@@ -1106,6 +1124,7 @@ class TestReportPreferences(unittest.TestCase):
             with patch.object(
                 preferences,
                 "QSettings",
+                autospec=True,
                 side_effect=lambda *args, **kwargs: QSettings(ini_path, QSettings.Format.IniFormat),
             ):
                 prefs = preferences.Preferences()
@@ -1136,6 +1155,7 @@ class TestReportPreferences(unittest.TestCase):
             with patch.object(
                 preferences,
                 "QSettings",
+                autospec=True,
                 side_effect=lambda *args, **kwargs: QSettings(ini_path, QSettings.Format.IniFormat),
             ):
                 reloaded = preferences.Preferences()
@@ -1223,7 +1243,7 @@ class TestEmbroideryReportDialog(unittest.TestCase):
         plan = _make_multi_block_plan(count=14)
         with _isolated_preferences() as (prefs, _ini_path):
             # (a) Printerless CI fallback when QPrinter.isValid() is False
-            with patch.object(QPrinter, "isValid", return_value=False):
+            with patch.object(QPrinter, "isValid", autospec=True, return_value=False):
                 fallback_dialog = EmbroideryReportDialog(
                     plan=plan,
                     project_title="CI Fallback",
@@ -1288,6 +1308,7 @@ class TestEmbroideryReportDialog(unittest.TestCase):
                 with patch.object(
                     report_dialog,
                     "build_report_data",
+                    autospec=True,
                     wraps=build_report_data,
                 ) as spy_build:
                     dialog._render_style_combo.setCurrentIndex(
@@ -1412,6 +1433,7 @@ class TestEmbroideryReportDialog(unittest.TestCase):
                     with patch.object(
                         report_dialog.QFileDialog,
                         "getSaveFileName",
+                        autospec=True,
                         return_value=(pdf_target, "PDF Files (*.pdf)"),
                     ) as mock_save_dialog:
                         dialog._export_pdf_btn.click()
@@ -1424,14 +1446,18 @@ class TestEmbroideryReportDialog(unittest.TestCase):
                         patch.object(
                             report_dialog.QFileDialog,
                             "getSaveFileName",
+                            autospec=True,
                             return_value=(pdf_target, "PDF Files (*.pdf)"),
                         ),
                         patch.object(
                             report_dialog,
                             "export_report_pdf",
+                            autospec=True,
                             side_effect=EmbroideryExportError("disk full"),
                         ),
-                        patch.object(report_dialog.QMessageBox, "warning") as mock_warn,
+                        patch.object(
+                            report_dialog.QMessageBox, "warning", autospec=True
+                        ) as mock_warn,
                     ):
                         dialog._export_pdf_btn.click()
                         mock_warn.assert_called_once()
@@ -1447,6 +1473,7 @@ class TestEmbroideryReportDialog(unittest.TestCase):
                 with patch.object(
                     report_dialog.QFileDialog,
                     "getSaveFileName",
+                    autospec=True,
                     return_value=("", ""),
                 ) as mock_cancel_dialog:
                     dialog._export_pdf_btn.click()
@@ -1464,6 +1491,7 @@ class TestEmbroideryReportDialog(unittest.TestCase):
                 with patch.object(
                     report_dialog.QFileDialog,
                     "getSaveFileName",
+                    autospec=True,
                     return_value=("", ""),
                 ) as mock_cancel_dialog:
                     dialog._export_pdf_btn.click()
@@ -1532,8 +1560,12 @@ class TestMainWindowPrintReport(unittest.TestCase):
 
                 # (d) Zero-stitch guard shows QMessageBox.information and skips dialog
                 with (
-                    patch.object(main_window.QMessageBox, "information") as mock_info,
-                    patch.object(main_window, "EmbroideryReportDialog") as mock_dialog_cls,
+                    patch.object(
+                        main_window.QMessageBox, "information", autospec=True
+                    ) as mock_info,
+                    patch.object(
+                        main_window, "EmbroideryReportDialog", autospec=True
+                    ) as mock_dialog_cls,
                 ):
                     window._on_print_report()
                     mock_info.assert_called_once()
@@ -1554,16 +1586,20 @@ class TestMainWindowPrintReport(unittest.TestCase):
                 window.state.properties.embroidery_origin_mode = "hoop_center"
                 window.state.properties.embroidery_snap_to_pec = True
 
-                mock_dialog_instance = MagicMock()
+                mock_dialog_instance = create_autospec(
+                    main_window.EmbroideryReportDialog, instance=True
+                )
                 with (
                     patch.object(
                         window,
                         "_flush_active_stitch_plan",
+                        autospec=True,
                         wraps=window._flush_active_stitch_plan,
                     ) as spy_flush,
                     patch.object(
                         main_window,
                         "EmbroideryReportDialog",
+                        autospec=True,
                         return_value=mock_dialog_instance,
                     ) as mock_dialog_cls,
                 ):

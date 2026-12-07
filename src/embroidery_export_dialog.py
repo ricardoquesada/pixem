@@ -4,6 +4,8 @@ Displays stitch telemetry, non-blocking hoop and color-stop warnings, coordinate
 origin selection, and Brother PEC palette snapping before writing machine files.
 """
 
+from collections.abc import Sequence
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -40,7 +42,7 @@ class EmbroideryExportOptionsDialog(QDialog):
         default_origin_mode: str = "design_center",
         default_snap_to_pec: bool = False,
         parent: QWidget | None = None,
-    ) -> None:
+    ):
         """Initialize the pre-export options dialog.
 
         Args:
@@ -196,6 +198,6 @@ class EmbroideryExportOptionsDialog(QDialog):
         return self._snap_pec_checkbox.isChecked()
 
     @property
-    def warnings(self) -> list[str]:
+    def warnings(self) -> Sequence[str]:
         """Non-blocking warnings displayed in this dialog."""
         return list(self._warnings)

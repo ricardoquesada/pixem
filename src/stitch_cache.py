@@ -494,7 +494,12 @@ class StitchPlanCache(QObject):
         return len(self._tier2_cache)
 
     def bind_state(self, state: State | None) -> None:
-        """Bind cache invalidation hooks to a State instance."""
+        """Bind cache invalidation hooks to a State instance.
+
+        Args:
+            state: Project ``State`` to observe, or ``None`` to unbind the
+                current state and clear all cached plans and tiles.
+        """
         if self._disposed:
             return
         if state is not None and not shiboken6.isValid(state):
@@ -574,7 +579,14 @@ class StitchPlanCache(QObject):
         plan: StitchPlan | None,
         show_pixel_underlay: bool,
     ) -> str:
-        """Return O(1) Tier-2 block hash using cached plan digests when available."""
+        """Return O(1) Tier-2 block hash using cached plan digests when available.
+
+        Args:
+            layer: Target layer whose cache digest is requested.
+            plan: Current ``StitchPlan`` supplying cached stitch digests, or
+                ``None`` to omit stitch digest contributions.
+            show_pixel_underlay: Whether pixel underlay is rendered behind stitches.
+        """
         precomputed = (
             self._layer_stitch_digests.get(layer.uuid, b"")
             if plan is not None and plan is self._current_plan
@@ -588,7 +600,14 @@ class StitchPlanCache(QObject):
         )
 
     def get_tier2(self, key: tuple) -> Tier2Entry | None:
-        """Return a cached Tier-2 raster entry and mark it recently used."""
+        """Return a cached Tier-2 raster entry and mark it recently used.
+
+        Args:
+            key: Tier-2 raster cache lookup key.
+
+        Returns:
+            Cached ``Tier2Entry``, or ``None`` on a cache miss or when disposed.
+        """
         if self._disposed:
             return None
         entry = self._tier2_cache.get(key)
@@ -612,7 +631,12 @@ class StitchPlanCache(QObject):
             total_bytes -= evicted_entry.size_bytes
 
     def invalidate_tier2(self, layer_uuid: str | None = None) -> None:
-        """Invalidate either a specific layer's Tier-2 entries or all Tier-2 entries."""
+        """Invalidate either a specific layer's Tier-2 entries or all Tier-2 entries.
+
+        Args:
+            layer_uuid: Layer UUID whose entries should be evicted, or ``None``
+                to clear all Tier-2 entries.
+        """
         if layer_uuid is None:
             self._tier2_cache.clear()
             return
@@ -628,7 +652,8 @@ class StitchPlanCache(QObject):
         """Return the current ``StitchPlan``, computing dirty layers sync or async.
 
         Args:
-            state: Active project ``State``.
+            state: Active project ``State``, or ``None`` to return an empty
+                ``StitchPlan`` immediately.
             allow_async: When True and dirty pixels exceed ``async_pixel_threshold``,
                 start a background worker and return the previous plan immediately.
 
@@ -648,7 +673,8 @@ class StitchPlanCache(QObject):
         MCP render or summary requests.
 
         Args:
-            state: Active project ``State``.
+            state: Active project ``State``, or ``None`` to return an empty
+                ``StitchPlan`` immediately.
 
         Returns:
             Up-to-date ``StitchPlan`` reflecting all current layers.

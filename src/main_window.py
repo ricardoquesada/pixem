@@ -119,6 +119,7 @@ from state_properties import StateProperties, StatePropertyFlags
 logger = logging.getLogger(__name__)
 
 ICON_SIZE = 22
+_FILTER_EXTENSION_RE = re.compile(r"\*\.([a-z0-9]+)")
 
 # FIXME: Move to a better place
 # Matches "100%", which is the default zoom factor in a new state
@@ -242,7 +243,7 @@ def block_signals(objs: QObject | Iterable[QObject]) -> Iterator[None]:
 class MainWindow(QMainWindow):
     """Primary application window coordinating UI docks, document tabs, and MCP actions."""
 
-    def __init__(self, filename: str | None = None) -> None:
+    def __init__(self, filename: str | None = None):
         """Initializes the instance.
 
         Args:
@@ -1182,8 +1183,7 @@ class MainWindow(QMainWindow):
         prefs.set_active_file(active_filename)
 
     def _update_window_title(self):
-        """
-        Updates the main window title.
+        """Updates the main window title.
 
         The title includes the project name and an asterisk (*) if there are unsaved changes.
         """
@@ -1234,6 +1234,7 @@ class MainWindow(QMainWindow):
                 return
             self._create_document(state, filename)
         except Exception:
+            # UI boundary catch so unexpected load errors show an alert dialog.
             logger.exception("Failed to load project from %s", filename)
             QMessageBox.warning(
                 self,
@@ -1313,8 +1314,7 @@ class MainWindow(QMainWindow):
             pass
 
     def _add_layer(self, layer: Layer):
-        """
-        Adds a layer to the current state.
+        """Adds a layer to the current state.
 
         Args:
             layer: The layer to add.
@@ -1341,8 +1341,7 @@ class MainWindow(QMainWindow):
         return item
 
     def _populate_partitions(self, layer: Layer):
-        """
-        Populates the partition list widget with partitions from the given layer.
+        """Populates the partition list widget with partitions from the given layer.
 
         Args:
             layer: The layer whose partitions are to be displayed.
@@ -1380,8 +1379,7 @@ class MainWindow(QMainWindow):
                 self._partition_list.setCurrentRow(selected_partition_idx)
 
     def _populate_property_editor(self, properties: LayerProperties) -> None:
-        """
-        Populates the property editor with the properties of the selected layer.
+        """Populates the property editor with the properties of the selected layer.
 
         Args:
             properties: The layer properties to display.
@@ -1411,8 +1409,7 @@ class MainWindow(QMainWindow):
         self._pixel_height_spinbox.setEnabled(properties.pixel_aspect_ratio_mode == "Freeform")
 
     def _populate_embroidery_editor(self, embroidery_params: EmbroideryParameters):
-        """
-        Populates the embroidery editor with parameters from the selected layer.
+        """Populates the embroidery editor with parameters from the selected layer.
 
         Args:
             embroidery_params: The embroidery parameters to display.
@@ -1447,8 +1444,7 @@ class MainWindow(QMainWindow):
         self._update_embroidery_ui_state()
 
     def _maybe_abort_operation_if_dirty(self, doc: Document) -> bool:
-        """
-        Checks if there are unsaved changes in a document and asks the user for confirmation to proceed.
+        """Checks if there are unsaved changes in a document and asks the user for confirmation to proceed.
 
         Returns:
             True if the operation should be aborted, False otherwise.
@@ -1699,7 +1695,7 @@ class MainWindow(QMainWindow):
 
         suffix = FilePath(filename).suffix.lstrip(".").lower()
         if not suffix:
-            match = re.search(r"\*\.([a-z0-9]+)", selected_filter or "")
+            match = _FILTER_EXTENSION_RE.search(selected_filter or "")
             ext = match.group(1) if match and match.group(1) in SUPPORTED_EXTENSIONS else "pes"
             filename = f"{filename}.{ext}"
         return filename
@@ -1881,8 +1877,7 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _on_show_hoop_size(self, action: QAction) -> None:
-        """
-        Slot to toggle the visibility of the embroidery hoop guide.
+        """Slot to toggle the visibility of the embroidery hoop guide.
 
         Args:
             action: The action that triggered the slot.
@@ -2078,8 +2073,7 @@ class MainWindow(QMainWindow):
     def _on_layer_current_item_changed(
         self, current: QListWidgetItem, previous: QListWidgetItem
     ) -> None:
-        """
-        Slot for when the selected item in the layer list changes.
+        """Slot for when the selected item in the layer list changes.
 
         Updates the property editors and partition list for the newly selected layer.
 
@@ -2126,8 +2120,7 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _on_layer_item_double_clicked(self, item: QListWidgetItem):
-        """
-        Slot for when a layer item is double-clicked.
+        """Slot for when a layer item is double-clicked.
 
         Args:
             item: The double-clicked list widget item.
@@ -2144,8 +2137,7 @@ class MainWindow(QMainWindow):
     def _on_partition_current_item_changed(
         self, current: QListWidgetItem, previous: QListWidgetItem
     ) -> None:
-        """
-        Slot for when the selected item in the partition list changes.
+        """Slot for when the selected item in the partition list changes.
 
         Args:
             current: The newly selected partition item.
@@ -2173,8 +2165,7 @@ class MainWindow(QMainWindow):
 
     @Slot(QListWidgetItem)
     def _on_partition_item_double_clicked(self, current: QListWidgetItem) -> None:
-        """
-        Slot for when a partition item is double-clicked.
+        """Slot for when a partition item is double-clicked.
 
         Args:
             current: The double-clicked list widget item.
@@ -2353,8 +2344,7 @@ class MainWindow(QMainWindow):
 
     @Slot(QPointF)
     def _on_canvas_position_changed(self, position: QPointF):
-        """
-        Slot for when the canvas reports a change in a layer's position.
+        """Slot for when the canvas reports a change in a layer's position.
 
         Args:
             position: The new position of the layer.
@@ -2389,8 +2379,7 @@ class MainWindow(QMainWindow):
 
     @Slot(str)
     def _on_canvas_layer_selection_changed(self, layer_uuid: str):
-        """
-        Slot for when the canvas reports a change in the selected layer.
+        """Slot for when the canvas reports a change in the selected layer.
 
         Args:
             layer_uuid: The UUID of the newly selected layer.
@@ -2403,8 +2392,7 @@ class MainWindow(QMainWindow):
 
     @Slot(str)
     def _on_canvas_layer_double_clicked(self, layer_uuid: str):
-        """
-        Slot for when a layer is double-clicked on the canvas.
+        """Slot for when a layer is double-clicked on the canvas.
 
         Args:
             layer_uuid: The UUID of the double-clicked layer.
@@ -2415,8 +2403,7 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _on_state_layer_property_changed(self, layer: Layer):
-        """
-        Slot for when a layer's properties change in the application state.
+        """Slot for when a layer's properties change in the application state.
 
         Args:
             layer: The layer whose properties have changed.
@@ -2479,8 +2466,7 @@ class MainWindow(QMainWindow):
     def _on_state_state_property_changed(
         self, flag: StatePropertyFlags, properties: StateProperties
     ):
-        """
-        Slot for when a global state property changes.
+        """Slot for when a global state property changes.
 
         Args:
             flag: The flag indicating which property changed.
@@ -2521,8 +2507,7 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _on_state_layer_added(self, layer: Layer):
-        """
-        Slot for when a layer is added to the application state.
+        """Slot for when a layer is added to the application state.
 
         Args:
             layer: The newly added layer.
@@ -2559,8 +2544,7 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _on_state_layer_removed(self, layer: Layer):
-        """
-        Slot for when a layer is removed from the application state.
+        """Slot for when a layer is removed from the application state.
 
         Args:
             layer: The removed layer.
@@ -2590,8 +2574,7 @@ class MainWindow(QMainWindow):
 
     @Slot(Layer)
     def _on_state_layer_partitions_changed(self, layer: Layer):
-        """
-        Slot for when a layer's partitions are reordered.
+        """Slot for when a layer's partitions are reordered.
 
         Args:
             layer: The layer whose partitions were reordered.
@@ -2611,9 +2594,7 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _on_state_layers_reordered(self):
-        """
-        Slot for when layers are reordered in the application state.
-        """
+        """Slot for when layers are reordered in the application state."""
         # Save selection
         selected_uuid = self.state.selected_layer_uuid
 
@@ -2632,8 +2613,7 @@ class MainWindow(QMainWindow):
 
     @Slot(Layer, Partition)
     def _on_state_partition_route_updated(self, layer: Layer, partition: Partition):
-        """
-        Slot for when a partition's route is updated.
+        """Slot for when a partition's route is updated.
 
         Args:
             layer: The layer containing the partition.
@@ -2650,8 +2630,7 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _on_state_layer_pixels_changed(self, layer: Layer):
-        """
-        Slot for when a layer's pixel data has changed.
+        """Slot for when a layer's pixel data has changed.
 
         Args:
             layer: The layer whose pixels have changed.
@@ -2916,7 +2895,8 @@ class MainWindow(QMainWindow):
         layer, err = self._require_layer_for_mcp(layer_uuid)
         if err is not None or layer is None:
             return None, None, err
-        if partition_uuid not in layer.partitions:
+        partition = layer.partitions.get(partition_uuid)
+        if partition is None:
             return (
                 None,
                 None,
@@ -2925,37 +2905,37 @@ class MainWindow(QMainWindow):
                     "error": f"Partition {partition_uuid} not found in layer {layer_uuid}",
                 },
             )
-        return layer, layer.partitions[partition_uuid], None
+        return layer, partition, None
+
+    def _mcp_get_project_info(self) -> dict[str, object]:
+        if self.state is None:
+            return {"success": False, "error": "No project loaded"}
+        layers = [
+            {
+                "uuid": layer.uuid,
+                "name": layer.name,
+                "type": "text" if isinstance(layer, TextLayer) else "image",
+                "visible": layer.visible,
+            }
+            for layer in self.state.layers
+        ]
+        return {
+            "success": True,
+            "project_filename": self.state.project_filename,
+            "hoop_size": self.state.hoop_size,
+            "hoop_visible": self.state.hoop_visible,
+            "hoop_color": self.state.hoop_color,
+            "canvas_background_color": self.state.canvas_background_color,
+            "partition_foreground_color": self.state.partition_foreground_color,
+            "partition_background_color": self.state.partition_background_color,
+            "zoom_factor": self.state.zoom_factor,
+            "selected_layer_uuid": self.state.selected_layer_uuid,
+            "layers": layers,
+        }
 
     @Slot(Future)
     def _on_mcp_get_project_info(self, future: Future) -> None:
-        def run() -> dict[str, object]:
-            if self.state is None:
-                return {"success": False, "error": "No project loaded"}
-            layers = [
-                {
-                    "uuid": layer.uuid,
-                    "name": layer.name,
-                    "type": "text" if isinstance(layer, TextLayer) else "image",
-                    "visible": layer.visible,
-                }
-                for layer in self.state.layers
-            ]
-            return {
-                "success": True,
-                "project_filename": self.state.project_filename,
-                "hoop_size": self.state.hoop_size,
-                "hoop_visible": self.state.hoop_visible,
-                "hoop_color": self.state.hoop_color,
-                "canvas_background_color": self.state.canvas_background_color,
-                "partition_foreground_color": self.state.partition_foreground_color,
-                "partition_background_color": self.state.partition_background_color,
-                "zoom_factor": self.state.zoom_factor,
-                "selected_layer_uuid": self.state.selected_layer_uuid,
-                "layers": layers,
-            }
-
-        self._dispatch_mcp_future(future, run)
+        self._dispatch_mcp_future(future, self._mcp_get_project_info)
 
     @Slot(str, Future)
     def _on_mcp_get_layer_details(self, layer_uuid: str, future: Future) -> None:
@@ -3317,25 +3297,25 @@ class MainWindow(QMainWindow):
 
         self._dispatch_mcp_future(future, run)
 
+    def _mcp_undo(self) -> dict[str, object]:
+        if self.state is None:
+            return {"success": False, "error": "No project loaded"}
+        self.state.undo_stack.undo()
+        return {"success": True}
+
     @Slot(Future)
     def _on_mcp_undo(self, future: Future) -> None:
-        def run() -> dict[str, object]:
-            if self.state is None:
-                return {"success": False, "error": "No project loaded"}
-            self.state.undo_stack.undo()
-            return {"success": True}
+        self._dispatch_mcp_future(future, self._mcp_undo)
 
-        self._dispatch_mcp_future(future, run)
+    def _mcp_redo(self) -> dict[str, object]:
+        if self.state is None:
+            return {"success": False, "error": "No project loaded"}
+        self.state.undo_stack.redo()
+        return {"success": True}
 
     @Slot(Future)
     def _on_mcp_redo(self, future: Future) -> None:
-        def run() -> dict[str, object]:
-            if self.state is None:
-                return {"success": False, "error": "No project loaded"}
-            self.state.undo_stack.redo()
-            return {"success": True}
-
-        self._dispatch_mcp_future(future, run)
+        self._dispatch_mcp_future(future, self._mcp_redo)
 
     @Slot(int)
     def _on_undo_stack_index_changed(self, index: int) -> None:
@@ -3429,49 +3409,46 @@ class MainWindow(QMainWindow):
 
         self._dispatch_mcp_future(future, run)
 
+    def _mcp_get_stitch_plan_summary(self) -> dict[str, object]:
+        doc = self.active_document
+        if self.state is None or doc is None:
+            return {"success": False, "error": "No project loaded"}
+
+        plan = self._flush_active_stitch_plan()
+        if plan is None:
+            return {"success": False, "error": "No project loaded"}
+        stats = plan.compute_stats()
+        coalesced = plan.coalesced_export_blocks()
+        warnings = collect_stitch_plan_warnings(plan, stats=stats, hoop_size_mm=plan.hoop_size_mm)
+        blocks = [
+            {
+                "index": idx,
+                "color_hex": blk.color_hex,
+                "thread_name": blk.thread.name,
+                "stitch_count": blk.needle_stitch_count,
+            }
+            for idx, blk in enumerate(coalesced)
+        ]
+        return {
+            "success": True,
+            "total_stitches": stats.total_stitches,
+            "total_trims": stats.total_trims,
+            "total_jumps": stats.total_jumps,
+            "color_changes": stats.color_changes,
+            "color_stops": len(coalesced),
+            "total_thread_length_mm": round(stats.total_thread_length_mm, 3),
+            "estimated_duration_sec": round(stats.estimated_duration_sec, 3),
+            "bounds_mm": list(stats.bounds_mm) if stats.bounds_mm is not None else None,
+            "exceeds_hoop": stats.exceeds_hoop,
+            "hoop_size_mm": list(plan.hoop_size_mm),
+            "warnings": warnings,
+            "blocks": blocks,
+        }
+
     @Slot(Future)
     def _on_mcp_get_stitch_plan_summary(self, future: Future) -> None:
         """Flushes digitization and returns stitch statistics, warnings, and color blocks."""
-
-        def run() -> dict[str, object]:
-            doc = self.active_document
-            if self.state is None or doc is None:
-                return {"success": False, "error": "No project loaded"}
-
-            plan = self._flush_active_stitch_plan()
-            if plan is None:
-                return {"success": False, "error": "No project loaded"}
-            stats = plan.compute_stats()
-            coalesced = plan.coalesced_export_blocks()
-            warnings = collect_stitch_plan_warnings(
-                plan, stats=stats, hoop_size_mm=plan.hoop_size_mm
-            )
-            blocks = [
-                {
-                    "index": idx,
-                    "color_hex": blk.color_hex,
-                    "thread_name": blk.thread.name,
-                    "stitch_count": blk.needle_stitch_count,
-                }
-                for idx, blk in enumerate(coalesced)
-            ]
-            return {
-                "success": True,
-                "total_stitches": stats.total_stitches,
-                "total_trims": stats.total_trims,
-                "total_jumps": stats.total_jumps,
-                "color_changes": stats.color_changes,
-                "color_stops": len(coalesced),
-                "total_thread_length_mm": round(stats.total_thread_length_mm, 3),
-                "estimated_duration_sec": round(stats.estimated_duration_sec, 3),
-                "bounds_mm": list(stats.bounds_mm) if stats.bounds_mm is not None else None,
-                "exceeds_hoop": stats.exceeds_hoop,
-                "hoop_size_mm": list(plan.hoop_size_mm),
-                "warnings": warnings,
-                "blocks": blocks,
-            }
-
-        self._dispatch_mcp_future(future, run)
+        self._dispatch_mcp_future(future, self._mcp_get_stitch_plan_summary)
 
     @Slot(str, str, bool, Future)
     def _on_mcp_export_embroidery(
@@ -3600,7 +3577,7 @@ class ParseImageWorkerSignals(QObject):
 class ParseImageWorker(QRunnable):
     """Background runnable that segments a layer QImage into color partitions."""
 
-    def __init__(self, image: QImage, bg_color: QColor | None) -> None:
+    def __init__(self, image: QImage, bg_color: QColor | None):
         """Initializes the instance.
 
         Args:

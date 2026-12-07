@@ -28,6 +28,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QScrollArea, QWidget
 
 import image_utils
+import stitch_rendering
 from embroidery import ColorBlock, StitchCommand, StitchPlan
 from layer import Layer
 from preferences import Preferences, get_global_preferences
@@ -37,24 +38,24 @@ from state_properties import StatePropertyFlags
 from stitch_cache import StitchPlanCache, Tier2CacheKey, Tier2Entry
 
 # Re-export extracted stitch shader symbols and private aliases for Canvas callers and tests.
-from stitch_rendering import HIGH_ZOOM_DOT_SCALE_THRESHOLD as HIGH_ZOOM_DOT_SCALE_THRESHOLD
-from stitch_rendering import THREAD_WIDTH_MM as THREAD_WIDTH_MM
-from stitch_rendering import THREE_PASS_MIN_WIDTH_PX as THREE_PASS_MIN_WIDTH_PX
-from stitch_rendering import WCAG_TECHNICAL_MIN_RATIO as WCAG_TECHNICAL_MIN_RATIO
-from stitch_rendering import PrimitiveBucket as _PrimitiveBucket
-from stitch_rendering import ViewMode, contrasting_thread_color, relative_luminance
-from stitch_rendering import block_endpoints as _block_endpoints
-from stitch_rendering import (  # noqa: F401
-    build_realistic_thread_lines as _build_realistic_thread_lines,
-)
-from stitch_rendering import draw_dashed_jumps as _draw_dashed_jumps
-from stitch_rendering import draw_primitive_bucket as _draw_primitive_bucket
-from stitch_rendering import draw_realistic_segments as _draw_realistic_segments  # noqa: F401
-from stitch_rendering import draw_realistic_single_pass as _draw_realistic_single_pass  # noqa: F401
-from stitch_rendering import draw_technical_segments as _draw_technical_segments  # noqa: F401
-from stitch_rendering import extract_block_buckets as _extract_block_buckets
-from stitch_rendering import mix_color as _mix_color  # noqa: F401
-from stitch_rendering import wcag_contrast_ratio as wcag_contrast_ratio
+HIGH_ZOOM_DOT_SCALE_THRESHOLD = stitch_rendering.HIGH_ZOOM_DOT_SCALE_THRESHOLD
+THREAD_WIDTH_MM = stitch_rendering.THREAD_WIDTH_MM
+THREE_PASS_MIN_WIDTH_PX = stitch_rendering.THREE_PASS_MIN_WIDTH_PX
+WCAG_TECHNICAL_MIN_RATIO = stitch_rendering.WCAG_TECHNICAL_MIN_RATIO
+ViewMode = stitch_rendering.ViewMode
+contrasting_thread_color = stitch_rendering.contrasting_thread_color
+relative_luminance = stitch_rendering.relative_luminance
+wcag_contrast_ratio = stitch_rendering.wcag_contrast_ratio
+_PrimitiveBucket = stitch_rendering.PrimitiveBucket
+_block_endpoints = stitch_rendering.block_endpoints
+_build_realistic_thread_lines = stitch_rendering.build_realistic_thread_lines
+_draw_dashed_jumps = stitch_rendering.draw_dashed_jumps
+_draw_primitive_bucket = stitch_rendering.draw_primitive_bucket
+_draw_realistic_segments = stitch_rendering.draw_realistic_segments
+_draw_realistic_single_pass = stitch_rendering.draw_realistic_single_pass
+_draw_technical_segments = stitch_rendering.draw_technical_segments
+_extract_block_buckets = stitch_rendering.extract_block_buckets
+_mix_color = stitch_rendering.mix_color
 
 logger = logging.getLogger(__name__)
 
@@ -329,8 +330,7 @@ def _paint_layer_pixel_underlay(painter: QPainter, layer: Layer) -> None:
 
 
 class Canvas(QWidget):
-    """
-    The main drawing area of the Pixem application.
+    """The main drawing area of the Pixem application.
 
     It's responsible for rendering the image layers, handling user input for
     navigation (panning, zooming), and layer manipulation (moving, selecting).
@@ -372,7 +372,7 @@ class Canvas(QWidget):
         self,
         state: State | None,
         stitch_cache: StitchPlanCache | None = None,
-    ) -> None:
+    ):
         """Initializes the instance.
 
         Args:
@@ -704,8 +704,8 @@ class Canvas(QWidget):
 
         pixel_w = layer.pixel_size.width()
         pixel_h = layer.pixel_size.height()
-        if layer.selected_partition_uuid in layer.partitions:
-            partition = layer.partitions[layer.selected_partition_uuid]
+        partition = layer.partitions.get(layer.selected_partition_uuid)
+        if partition is not None:
             for shape in partition.route:
                 if isinstance(shape, Rect):
                     x, y = shape.x, shape.y
@@ -753,12 +753,13 @@ class Canvas(QWidget):
     ) -> None:
         """Renders pixel-art layer bitmaps, handles, and partition highlight overlay."""
         for layer in self._state.layers:
-            if selected_layer and layer.uuid == selected_layer.uuid:
-                assert (
-                    sel_offset is not None
-                    and sel_pixel_size is not None
-                    and sel_rotation is not None
-                )
+            if (
+                selected_layer
+                and layer.uuid == selected_layer.uuid
+                and sel_offset is not None
+                and sel_pixel_size is not None
+                and sel_rotation is not None
+            ):
                 offset = sel_offset
                 pixel_size = sel_pixel_size
                 rotation = sel_rotation
@@ -1315,15 +1316,14 @@ class Canvas(QWidget):
                 continue
 
             delta_for_layer = layer_delta if layer.uuid == moving_layer_uuid else None
-            effective_partition_uuid = (
-                layer.selected_partition_uuid
-                if (
-                    show_selected_partition
-                    and selected_layer is not None
-                    and layer.uuid == selected_layer.uuid
-                )
-                else None
-            )
+            if (
+                show_selected_partition
+                and selected_layer is not None
+                and layer.uuid == selected_layer.uuid
+            ):
+                effective_partition_uuid = layer.selected_partition_uuid
+            else:
+                effective_partition_uuid = None
             indexed_blocks = blocks_by_layer.get(layer.uuid, [])
             layer_blocks = [blk for _, blk in indexed_blocks]
             layer_total = sum(blk.needle_stitch_count for blk in layer_blocks)
@@ -2345,7 +2345,7 @@ class Canvas(QWidget):
 
     @property
     def stitch_limit(self) -> int | None:
-        """Optional upper limit on drawn stitches for live playback simulation."""
+        """Optional upper limit on drawn stitches, or ``None`` to draw all stitches."""
         return self._stitch_limit
 
     @stitch_limit.setter

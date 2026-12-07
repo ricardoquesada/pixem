@@ -111,6 +111,7 @@ class TestEmbroideryExporter(unittest.TestCase):
         with patch.object(
             preferences,
             "QSettings",
+            autospec=True,
             side_effect=lambda *args, **kwargs: QSettings(ini_path, QSettings.Format.IniFormat),
         ):
             prefs = preferences.Preferences()

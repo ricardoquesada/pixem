@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import os
 import sys
 import threading
@@ -107,6 +108,15 @@ def _count_non_bg_pixels(
     for y in range(y0, y1):
         for x in range(x0, x1):
             if image.pixel(x, y) != bg_rgb:
+                count += 1
+    return count
+
+
+def _count_non_transparent_pixels(image: QImage) -> int:
+    count = 0
+    for y in range(image.height()):
+        for x in range(image.width()):
+            if image.pixelColor(x, y).alpha() > 0:
                 count += 1
     return count
 
@@ -535,6 +545,7 @@ class TestStitchPreview(unittest.TestCase):
         with patch.object(
             canvas.stitch_cache._planner,
             "digitize_local_layer",
+            autospec=True,
             wraps=canvas.stitch_cache._planner.digitize_local_layer,
         ) as spy_digitize:
             # 1) Simulate MOVING mousePress + mouseMove BEFORE mouseRelease
@@ -996,6 +1007,7 @@ class TestStitchPreview(unittest.TestCase):
         with patch.object(
             cache._planner,
             "digitize_local_layer",
+            autospec=True,
             wraps=cache._planner.digitize_local_layer,
         ) as spy_digitize:
             cache.bind_state(state)
@@ -1057,7 +1069,9 @@ class TestStitchPreview(unittest.TestCase):
             release.wait(timeout=3.0)
             return orig_digitize(layer, cancel_event=cancel_event)
 
-        with patch.object(cache.planner, "digitize_local_layer", side_effect=gated_digitize):
+        with patch.object(
+            cache.planner, "digitize_local_layer", autospec=True, side_effect=gated_digitize
+        ):
             cache.request_plan(large_state, allow_async=True)
             self.assertTrue(entered.wait(timeout=2.0))
             self.assertTrue(cache.is_digitizing)
@@ -1101,7 +1115,10 @@ class TestStitchPreview(unittest.TestCase):
             return orig_unbind_digitize(layer, cancel_event=cancel_event)
 
         with patch.object(
-            cache_unbind.planner, "digitize_local_layer", side_effect=gated_unbind_digitize
+            cache_unbind.planner,
+            "digitize_local_layer",
+            autospec=True,
+            side_effect=gated_unbind_digitize,
         ):
             cache_unbind.request_plan(large_state, allow_async=True)
             self.assertTrue(entered.wait(timeout=2.0))
@@ -1142,7 +1159,10 @@ class TestStitchPreview(unittest.TestCase):
             return orig_canvas_digitize(layer, cancel_event=cancel_event)
 
         with patch.object(
-            canvas.stitch_cache.planner, "digitize_local_layer", side_effect=gated_canvas_digitize
+            canvas.stitch_cache.planner,
+            "digitize_local_layer",
+            autospec=True,
+            side_effect=gated_canvas_digitize,
         ):
             canvas.stitch_cache.request_plan(large_state, allow_async=True)
             self.assertTrue(entered.wait(timeout=2.0))
@@ -1183,7 +1203,10 @@ class TestStitchPreview(unittest.TestCase):
             return orig_sync_digitize(layer, cancel_event=cancel_event)
 
         with patch.object(
-            cache_sync.planner, "digitize_local_layer", side_effect=gated_sync_digitize
+            cache_sync.planner,
+            "digitize_local_layer",
+            autospec=True,
+            side_effect=gated_sync_digitize,
         ):
             cache_sync.request_plan(same_state, allow_async=True)
             self.assertTrue(entered.wait(timeout=2.0))
@@ -1327,7 +1350,10 @@ class TestStitchPreview(unittest.TestCase):
 
         err_cache.digitization_finished.connect(on_err_finish)
         with patch.object(
-            err_cache.planner, "digitize_local_layer", side_effect=RuntimeError("boom")
+            err_cache.planner,
+            "digitize_local_layer",
+            autospec=True,
+            side_effect=RuntimeError("boom"),
         ):
             err_cache.request_plan(err_state, allow_async=True)
             QThreadPool.globalInstance().waitForDone(3000)
@@ -1501,7 +1527,7 @@ class TestStitchRenderingPrimitives(unittest.TestCase):
         jx0 = round(2.2 * scale_1200_dpi)
         jx1 = round(11.8 * scale_1200_dpi)
         row_states = [jump_img.pixelColor(x, jy) != bg for x in range(jx0, jx1)]
-        transitions = sum(1 for a, b in zip(row_states, row_states[1:]) if a != b)
+        transitions = sum(1 for a, b in itertools.pairwise(row_states) if a != b)
         self.assertTrue(any(row_states))
         self.assertFalse(all(row_states))
         self.assertGreaterEqual(transitions, 4)
@@ -1650,12 +1676,7 @@ class TestStitchRenderingPrimitives(unittest.TestCase):
             world_bounds_mm=(5.0, 0.0, 5.0, 10.0),
             target_size_px=120,
         )
-        vert_non_empty = sum(
-            1
-            for y in range(vert_ghost.height())
-            for x in range(vert_ghost.width())
-            if vert_ghost.pixelColor(x, y).alpha() > 0
-        )
+        vert_non_empty = _count_non_transparent_pixels(vert_ghost)
         self.assertGreater(vert_non_empty, 0)
 
         # Degenerate zero-area single-point (5, 5, 5, 5)
@@ -1671,12 +1692,7 @@ class TestStitchRenderingPrimitives(unittest.TestCase):
             world_bounds_mm=(5.0, 5.0, 5.0, 5.0),
             target_size_px=120,
         )
-        pt_non_empty = sum(
-            1
-            for y in range(pt_ghost.height())
-            for x in range(pt_ghost.width())
-            if pt_ghost.pixelColor(x, y).alpha() > 0
-        )
+        pt_non_empty = _count_non_transparent_pixels(pt_ghost)
         self.assertGreater(pt_non_empty, 0)
         self.assertEqual(pt_ghost.pixelColor(0, 0).alpha(), 0)
 

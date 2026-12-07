@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 class FontCanvas(QWidget):
     """Preview widget rendering scaled 8-bit bitmap text."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None):
         """Initializes the instance.
 
         Args:
@@ -80,7 +80,7 @@ class FontDialog(QDialog):
         font_name: str | None = None,
         color_name: str | None = None,
         parent: QWidget | None = None,
-    ) -> None:
+    ):
         """Initializes the instance.
 
         Args:

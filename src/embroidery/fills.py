@@ -313,13 +313,12 @@ def _generate_scanline_fill(
     if not top_pts:
         return []
 
-    underlay_pts = (
-        _build_underlay_points(
+    if params.fill_underlay:
+        underlay_pts = _build_underlay_points(
             raw_rect, angle_deg, row_spacing, max_stitch_len, entry_hint, top_pts[0]
         )
-        if params.fill_underlay
-        else []
-    )
+    else:
+        underlay_pts = []
 
     if entry_hint is not None:
         if underlay_pts:
@@ -647,9 +646,8 @@ def _generate_cross_stitch(
 
     if exit_hint is not None:
         closest_exit = min((tl, br, bl, tr), key=lambda pt: _dist(exit_hint, pt))
-        if (
-            closest_exit != pts[-1]
-            and _dist(exit_hint, closest_exit) + 1e-6 < _dist(exit_hint, pts[-1])
+        if closest_exit != pts[-1] and _dist(exit_hint, closest_exit) + 1e-6 < _dist(
+            exit_hint, pts[-1]
         ):
             _append_leg(pts, center, max_stitch_len)
             _append_leg(pts, closest_exit, max_stitch_len)

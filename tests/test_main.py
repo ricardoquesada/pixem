@@ -18,8 +18,6 @@ from PySide6.QtCore import QCoreApplication, QSettings
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
-from about_dialog import VERSION
-
 import canvas
 import main as app_main
 import main_window
@@ -27,6 +25,7 @@ import partition_dialog
 import preference_dialog
 import preferences
 import state
+from about_dialog import VERSION
 from document import Document
 from layer import ImageLayer
 from main import main
@@ -41,6 +40,7 @@ def _isolated_preferences():
         with patch.object(
             preferences,
             "QSettings",
+            autospec=True,
             side_effect=lambda *args, **kwargs: QSettings(ini_path, QSettings.Format.IniFormat),
         ):
             prefs = preferences.Preferences()
@@ -122,7 +122,7 @@ class TestMainArgParsing(unittest.TestCase):
         mock_app.setApplicationVersion.assert_called_once_with(VERSION)
 
     def test_configure_logging_defaults_to_info_and_supports_debug(self):
-        with patch.object(logging, "basicConfig") as mock_basic_config:
+        with patch.object(logging, "basicConfig", autospec=True) as mock_basic_config:
             app_main._configure_logging()
             self.assertEqual(mock_basic_config.call_args.kwargs["level"], logging.INFO)
 

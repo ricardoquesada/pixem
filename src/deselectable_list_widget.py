@@ -17,7 +17,7 @@ class DeselectableListWidget(QListWidget):
     drag-and-drop interactions via a short double-click-interval timer.
     """
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None):
         """Initializes the instance.
 
         Args:

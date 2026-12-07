@@ -7,6 +7,7 @@ import logging
 import math
 import os.path
 from collections.abc import Mapping, Sequence
+from types import MappingProxyType
 from typing import Any
 
 from PySide6.QtCore import QByteArray, QObject, QSettings, Signal
@@ -17,34 +18,42 @@ _REPORT_PAPER_SIZES: frozenset[str] = frozenset(("letter", "a4"))
 _REPORT_ORIENTATIONS: frozenset[str] = frozenset(("portrait", "landscape"))
 _REPORT_RENDER_STYLES: frozenset[str] = frozenset(("realistic", "technical"))
 
-_REPORT_ENUM_SPECS: dict[str, tuple[frozenset[str], str]] = {
-    "paper_size": (_REPORT_PAPER_SIZES, "letter"),
-    "orientation": (_REPORT_ORIENTATIONS, "portrait"),
-    "render_style": (_REPORT_RENDER_STYLES, "realistic"),
-}
+_REPORT_ENUM_SPECS: Mapping[str, tuple[frozenset[str], str]] = MappingProxyType(
+    {
+        "paper_size": (_REPORT_PAPER_SIZES, "letter"),
+        "orientation": (_REPORT_ORIENTATIONS, "portrait"),
+        "render_style": (_REPORT_RENDER_STYLES, "realistic"),
+    }
+)
 
-_REPORT_BOOL_SPECS: dict[str, bool] = {
-    "include_overview": True,
-    "include_color_sequence": True,
-    "include_scale_template": True,
-    "show_jump_stitches": False,
-    "show_ghost_silhouette": True,
-    "include_hoop_in_template": True,
-    "auto_rotate_template": True,
-}
+_REPORT_BOOL_SPECS: Mapping[str, bool] = MappingProxyType(
+    {
+        "include_overview": True,
+        "include_color_sequence": True,
+        "include_scale_template": True,
+        "show_jump_stitches": False,
+        "show_ghost_silhouette": True,
+        "include_hoop_in_template": True,
+        "auto_rotate_template": True,
+    }
+)
 
-_REPORT_INT_SPECS: dict[str, tuple[int, int, int]] = {
-    "machine_spm": (700, 100, 2000),
-}
+_REPORT_INT_SPECS: Mapping[str, tuple[int, int, int]] = MappingProxyType(
+    {
+        "machine_spm": (700, 100, 2000),
+    }
+)
 
-_REPORT_FLOAT_SPECS: dict[str, tuple[float, float, float]] = {
-    "tile_overlap_mm": (10.0, 0.0, 30.0),
-    "trim_seconds": (10.0, 0.0, 120.0),
-    "color_change_seconds": (10.0, 0.0, 300.0),
-    "setup_seconds": (0.0, 0.0, 3600.0),
-    "upper_thread_factor": (2.0, 1.0, 10.0),
-    "bobbin_thread_factor": (1.0, 0.5, 10.0),
-}
+_REPORT_FLOAT_SPECS: Mapping[str, tuple[float, float, float]] = MappingProxyType(
+    {
+        "tile_overlap_mm": (10.0, 0.0, 30.0),
+        "trim_seconds": (10.0, 0.0, 120.0),
+        "color_change_seconds": (10.0, 0.0, 300.0),
+        "setup_seconds": (0.0, 0.0, 3600.0),
+        "upper_thread_factor": (2.0, 1.0, 10.0),
+        "bobbin_thread_factor": (1.0, 0.5, 10.0),
+    }
+)
 
 
 def _sanitize_enum(value: Any, allowed: frozenset[str], default: str) -> str:
@@ -126,7 +135,7 @@ class Preferences(QObject):
     hoop_visible_changed = Signal(bool)
     hoop_size_changed = Signal(tuple)
 
-    def __init__(self) -> None:
+    def __init__(self):
         """Initializes the instance and loads valid recent file paths."""
         super().__init__()
         self._settings = QSettings()
@@ -218,7 +227,7 @@ class Preferences(QObject):
         """Persists the list of currently open file paths."""
         self._settings.setValue("files/open_files", list(files))
 
-    def get_open_files(self) -> list[str]:
+    def get_open_files(self) -> Sequence[str]:
         """Returns the persisted list of open file paths."""
         files = self._settings.value("files/open_files", [])
         if files is None:
@@ -235,7 +244,7 @@ class Preferences(QObject):
         """Returns the persisted active file path, or None if none was recorded."""
         return self._settings.value("files/active_file", defaultValue=None)
 
-    def get_recent_files(self) -> list[str]:
+    def get_recent_files(self) -> Sequence[str]:
         """Returns the MRU list of existing recent project/image file paths."""
         return self._recent_files
 

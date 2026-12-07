@@ -788,7 +788,7 @@ class UpdateStateEmbroideryExportSettingsCommand(QUndoCommand):
         origin_mode: str,
         snap_to_pec: bool,
         parent: QUndoCommand | None = None,
-    ) -> None:
+    ):
         """Initializes the instance.
 
         Args:

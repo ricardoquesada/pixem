@@ -11,8 +11,10 @@ without importing any GUI or Qt dependencies.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
+from types import MappingProxyType
 
 from .exporter import VALID_ORIGIN_MODES, EmbroideryExporter, resolve_origin_mm
 from .model import (
@@ -26,10 +28,12 @@ from .model import (
 )
 from .threads import normalize_hex_color
 
-PAPER_SIZES_MM: dict[str, tuple[float, float]] = {
-    "letter": (215.9, 279.4),
-    "a4": (210.0, 297.0),
-}
+PAPER_SIZES_MM: Mapping[str, tuple[float, float]] = MappingProxyType(
+    {
+        "letter": (215.9, 279.4),
+        "a4": (210.0, 297.0),
+    }
+)
 
 VALID_PAPER_SIZES: frozenset[str] = frozenset(PAPER_SIZES_MM)
 VALID_ORIENTATIONS: frozenset[str] = frozenset(("portrait", "landscape"))
@@ -372,7 +376,7 @@ def compute_template_tiles(
     usable_size_mm: tuple[float, float],
     overlap_mm: float = 10.0,
     auto_rotate: bool = True,
-) -> list[TemplateTile]:
+) -> Sequence[TemplateTile]:
     """Partition ``content_bounds_mm`` into 1:1 scale ``TemplateTile`` pages.
 
     Compares unrotated and 90-degree-CW layouts and selects rotation only when
@@ -456,7 +460,7 @@ def compute_color_sequence_page_ranges(
     total_blocks: int,
     first_page_capacity: int,
     continuation_capacity: int,
-) -> list[tuple[int, int]]:
+) -> Sequence[tuple[int, int]]:
     """Compute ``(start_idx, end_idx)`` block slice ranges across Color Sequence pages.
 
     Args:

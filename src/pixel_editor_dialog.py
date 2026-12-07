@@ -68,7 +68,7 @@ class EditImageCommand(QUndoCommand):
         old_image: QImage,
         new_image: QImage,
         description: str = "Draw",
-    ) -> None:
+    ):
         """Initializes the instance.
 
         Args:
@@ -103,7 +103,7 @@ class PixelImageWidget(QWidget):
         ERASER = auto()
         COLOR_PICKER = auto()
 
-    def __init__(self, image: QImage, parent: QWidget | None = None) -> None:
+    def __init__(self, image: QImage, parent: QWidget | None = None):
         """Initializes the instance.
 
         Args:
@@ -360,7 +360,7 @@ class PixelImageWidget(QWidget):
 class PixelEditorDialog(QDialog):
     """A dialog for editing the pixel art of a layer."""
 
-    def __init__(self, image: QImage, parent: QWidget | None = None) -> None:
+    def __init__(self, image: QImage, parent: QWidget | None = None):
         """Initializes the instance.
 
         Args:

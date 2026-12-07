@@ -38,6 +38,7 @@ class TestCanvasSnapping(unittest.TestCase):
         with patch.object(
             preferences,
             "QSettings",
+            autospec=True,
             side_effect=lambda *args, **kwargs: QSettings(ini_path, QSettings.Format.IniFormat),
         ):
             self.prefs = preferences.Preferences()

@@ -7,6 +7,8 @@
 import argparse
 import logging
 import sys
+from collections.abc import Mapping
+from types import MappingProxyType
 
 from PySide6.QtCore import QLibraryInfo, QLocale, QTranslator
 from PySide6.QtGui import QIcon
@@ -18,10 +20,12 @@ from res import rc_resources  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
-_TRANSLATION_PATHS = {
-    "en": ":/translations/en/pixem_en.qm",
-    "es": ":/translations/es/pixem_es.qm",
-}
+_TRANSLATION_PATHS: Mapping[str, str] = MappingProxyType(
+    {
+        "en": ":/translations/en/pixem_en.qm",
+        "es": ":/translations/es/pixem_es.qm",
+    }
+)
 
 
 def _configure_logging(debug: bool = False) -> None:

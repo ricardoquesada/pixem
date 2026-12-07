@@ -4,8 +4,9 @@
 
 import logging
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from enum import IntEnum, auto
+from types import MappingProxyType
 from typing import TypeVar, override
 
 from PySide6.QtCore import (
@@ -128,7 +129,7 @@ class UpdateShapesCommand(QUndoCommand):
         old_original: list[Shape],
         new_selected: list[Shape],
         new_original: list[Shape],
-    ) -> None:
+    ):
         """Initializes the instance.
 
         Args:
@@ -187,6 +188,16 @@ class ImageWidget(QWidget):
         ADD_AUTO_PATH = auto()
         SELECT = auto()
 
+    _MODE_SHORTCUTS: Mapping[int, EditMode] = MappingProxyType(
+        {
+            Qt.Key.Key_P: EditMode.PAINT,
+            Qt.Key.Key_F: EditMode.FILL,
+            Qt.Key.Key_S: EditMode.SELECT,
+            Qt.Key.Key_A: EditMode.ADD_AUTO_PATH,
+            Qt.Key.Key_M: EditMode.ADD_MANUAL_PATH,
+        }
+    )
+
     class CornerPosition(IntEnum):
         """Pixel corner snap anchor used when adding manual path vertices."""
 
@@ -201,7 +212,7 @@ class ImageWidget(QWidget):
         image: QImage,
         shapes: list[Shape],
         partition_color_str: str,
-    ) -> None:
+    ):
         """Initializes the instance.
 
         Args:
@@ -325,15 +336,9 @@ class ImageWidget(QWidget):
         is_shift_pressed = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
         dialog_actions = self._partition_dialog._mode_actions
 
-        mode_shortcuts = {
-            Qt.Key.Key_P: self.EditMode.PAINT,
-            Qt.Key.Key_F: self.EditMode.FILL,
-            Qt.Key.Key_S: self.EditMode.SELECT,
-            Qt.Key.Key_A: self.EditMode.ADD_AUTO_PATH,
-            Qt.Key.Key_M: self.EditMode.ADD_MANUAL_PATH,
-        }
-        if key in mode_shortcuts:
-            dialog_actions[mode_shortcuts[key]].trigger()
+        target_mode = self._MODE_SHORTCUTS.get(key)
+        if target_mode is not None:
+            dialog_actions[target_mode].trigger()
             event.accept()
             return
 
@@ -459,15 +464,15 @@ class ImageWidget(QWidget):
                 raise TypeError(f"Unknown shape: {shape}")
         self.update()
 
-    def set_selected_shapes(self, shapes: list[Shape]) -> None:
+    def set_selected_shapes(self, shapes: Sequence[Shape]) -> None:
         """Sets the currently selected shapes and refreshes cached highlights."""
-        self._selected_shapes = shapes
+        self._selected_shapes = list(shapes)
         self._selected_keys = {_shape_key(shape) for shape in shapes}
         self._update_selected_shapes_cache()
 
-    def set_original_shapes(self, shapes: list[Shape]) -> None:
+    def set_original_shapes(self, shapes: Sequence[Shape]) -> None:
         """Updates the full ordered list of shapes and triggers a repaint."""
-        self._original_shapes = shapes
+        self._original_shapes = list(shapes)
         self.update()
 
     def delete_selection(self) -> None:
@@ -856,7 +861,7 @@ class ImageWidget(QWidget):
 class PartitionDialog(QDialog):
     """Modal dialog for editing, reordering, and optimizing partition stitch routes."""
 
-    def __init__(self, image: QImage, partition: Partition) -> None:
+    def __init__(self, image: QImage, partition: Partition):
         """Initializes the instance.
 
         Args:
@@ -1274,7 +1279,7 @@ class PartitionDialog(QDialog):
                 QItemSelectionModel.SelectionFlag.Current,
             )
 
-    def update_shapes(self, selected_shapes: list[Shape], full_shapes: list[Shape]) -> None:
+    def update_shapes(self, selected_shapes: Sequence[Shape], full_shapes: Sequence[Shape]) -> None:
         """Synchronizes the shape list widget with updated selection and route order.
 
         Args:
@@ -1316,7 +1321,7 @@ class PartitionDialog(QDialog):
             self._list_widget.setUpdatesEnabled(True)
             self._connect_list_widget()
 
-    def get_route(self) -> list[Shape]:
+    def get_route(self) -> Sequence[Shape]:
         """Returns the current ordered shape route from the list widget."""
         return [
             self._list_widget.item(i).data(Qt.UserRole) for i in range(self._list_widget.count())
@@ -1324,8 +1329,11 @@ class PartitionDialog(QDialog):
 
     @override
     def eventFilter(self, source: QObject, event: QEvent) -> bool:
-        if event.type() == QEvent.Type.KeyPress and source is self._list_widget:
-            assert isinstance(event, QKeyEvent)
+        if (
+            event.type() == QEvent.Type.KeyPress
+            and source is self._list_widget
+            and isinstance(event, QKeyEvent)
+        ):
             key = event.key()
             is_shift_pressed = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
 
@@ -1338,10 +1346,11 @@ class PartitionDialog(QDialog):
             ):
                 self._image_widget.handle_shift_selection(key)
                 return True
-        elif event.type() == QEvent.Type.MouseButtonPress and (
-            source is self._list_widget or source is self._list_widget.viewport()
+        elif (
+            event.type() == QEvent.Type.MouseButtonPress
+            and (source is self._list_widget or source is self._list_widget.viewport())
+            and isinstance(event, QMouseEvent)
         ):
-            assert isinstance(event, QMouseEvent)
             if event.button() == Qt.MouseButton.RightButton:
                 item = self._list_widget.itemAt(event.pos())
                 if item:

@@ -40,6 +40,7 @@ def _isolated_preferences():
         with patch.object(
             preferences,
             "QSettings",
+            autospec=True,
             side_effect=lambda *args, **kwargs: QSettings(ini_path, QSettings.Format.IniFormat),
         ):
             prefs = preferences.Preferences()

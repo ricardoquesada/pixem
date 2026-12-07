@@ -126,7 +126,7 @@ class PrimitiveBucket:
         "trim_points",
     )
 
-    def __init__(self) -> None:
+    def __init__(self):
         """Initializes an empty vector primitive collector."""
         self.segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
         self.dot_points: list[tuple[float, float]] = []
@@ -213,7 +213,7 @@ def extract_block_buckets(
 
 def draw_realistic_single_pass(
     painter: QPainter,
-    segments: list[tuple[tuple[float, float], tuple[float, float]]],
+    segments: Sequence[tuple[tuple[float, float], tuple[float, float]]],
     color: QColor,
     scale: float,
 ) -> None:
@@ -241,7 +241,7 @@ def draw_realistic_single_pass(
 
 
 def build_realistic_thread_lines(
-    segments: list[tuple[tuple[float, float], tuple[float, float]]],
+    segments: Sequence[tuple[tuple[float, float], tuple[float, float]]],
     scale: float,
 ) -> tuple[list[QLineF], list[QLineF]]:
     """Build inset thread-body segments and offset specular highlight segments."""
@@ -287,7 +287,7 @@ def build_realistic_thread_lines(
 
 def draw_realistic_segments(
     painter: QPainter,
-    segments: list[tuple[tuple[float, float], tuple[float, float]]],
+    segments: Sequence[tuple[tuple[float, float], tuple[float, float]]],
     color: QColor,
     scale: float,
 ) -> None:
@@ -340,10 +340,10 @@ def draw_realistic_segments(
 
 def draw_technical_segments(
     painter: QPainter,
-    segments: list[tuple[tuple[float, float], tuple[float, float]]],
-    dot_points: list[tuple[float, float]],
-    start_points: list[tuple[float, float]],
-    trim_points: list[tuple[float, float]],
+    segments: Sequence[tuple[tuple[float, float], tuple[float, float]]],
+    dot_points: Sequence[tuple[float, float]],
+    start_points: Sequence[tuple[float, float]],
+    trim_points: Sequence[tuple[float, float]],
     color: QColor,
     bg_color: QColor,
     scale: float,
@@ -414,7 +414,7 @@ def draw_technical_segments(
 
 def draw_dashed_jumps(
     painter: QPainter,
-    jump_segments: list[tuple[tuple[float, float], tuple[float, float]]],
+    jump_segments: Sequence[tuple[tuple[float, float], tuple[float, float]]],
     scale: float,
     min_stroke_mm: float = 0.0,
     *,
@@ -590,7 +590,7 @@ def render_design_ghost_silhouette(
     blocks: Sequence[ColorBlock],
     world_bounds_mm: tuple[float, float, float, float],
     target_size_px: int = 240,
-    stroke_color: QColor = QColor("#8c8c8c"),
+    stroke_color: QColor | None = None,
 ) -> QImage:
     """Render all stitch segments once at full opacity into a transparent ``QImage``.
 
@@ -602,7 +602,8 @@ def render_design_ghost_silhouette(
         blocks: Full sequence of ``ColorBlock`` objects in the design.
         world_bounds_mm: Shared world bounds ``(min_x, min_y, max_x, max_y)`` in mm.
         target_size_px: Width and height of the square output ``QImage`` in pixels.
-        stroke_color: Neutral stroke color for the silhouette.
+        stroke_color: Neutral stroke color for the silhouette, or ``None`` to
+            use the default neutral gray ``#8c8c8c``.
 
     Returns:
         Transparent ``Format_ARGB32_Premultiplied`` square ``QImage``.
@@ -636,7 +637,7 @@ def render_design_ghost_silhouette(
     if not lines and not isolated_points:
         return image
 
-    pen_color = QColor(stroke_color)
+    pen_color = QColor("#8c8c8c") if stroke_color is None else QColor(stroke_color)
     pen_w_mm = max(1.2 / scale, min(THREAD_WIDTH_MM, 0.25 * max_span))
 
     painter = QPainter(image)

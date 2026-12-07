@@ -47,7 +47,7 @@ class McpBridge(QObject):
     export_embroidery_requested = Signal(str, str, bool, Future)
     render_stitch_preview_requested = Signal(str, object, bool, Future)
 
-    def __init__(self) -> None:
+    def __init__(self):
         """Initializes the instance."""
         super().__init__()
 
@@ -69,7 +69,7 @@ class McpBridge(QObject):
 class McpServerThread(QThread):
     """Background ``QThread`` hosting Pixem's FastMCP Streamable HTTP server."""
 
-    def __init__(self, bridge: McpBridge, port: int = 8123) -> None:
+    def __init__(self, bridge: McpBridge, port: int = 8123):
         """Initializes the instance and registers all Pixem MCP tools.
 
         Args:

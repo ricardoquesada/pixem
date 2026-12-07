@@ -211,14 +211,16 @@ class Layer:
         Args:
             data: Serialized layer mapping loaded from a project file.
         """
-        if "properties" in data:
+        props_data = data.get("properties")
+        if props_data is not None:
             valid_prop_fields = {field.name for field in fields(LayerProperties)}
             filtered_props = {
-                key: value for key, value in data["properties"].items() if key in valid_prop_fields
+                key: value for key, value in props_data.items() if key in valid_prop_fields
             }
             self._properties = LayerProperties(**filtered_props)
-        if "embroidery_params" in data:
-            filtered_emb = _sanitize_embroidery_params_dict(data["embroidery_params"])
+        emb_data = data.get("embroidery_params")
+        if emb_data is not None:
+            filtered_emb = _sanitize_embroidery_params_dict(emb_data)
             self._embroidery_params = EmbroideryParameters(**filtered_emb)
         # Normalize list fields from TOML/JSON to tuples for value comparisons.
         self._properties.position = (
@@ -229,9 +231,10 @@ class Layer:
             self._properties.pixel_size[0],
             self._properties.pixel_size[1],
         )
-        if "partitions" in data:
+        partitions_data = data.get("partitions")
+        if partitions_data is not None:
             self._partitions = {}
-            for key, part_dict in data["partitions"].items():
+            for key, part_dict in partitions_data.items():
                 part = Partition.from_dict(part_dict)
                 duplicate_key = next(
                     (
@@ -392,8 +395,8 @@ class Layer:
         return self._partitions
 
     @partitions.setter
-    def partitions(self, value: dict[str, Partition]) -> None:
-        self._partitions = value
+    def partitions(self, value: Mapping[str, Partition]) -> None:
+        self._partitions = dict(value)
 
     @property
     def embroidery_params(self) -> EmbroideryParameters:

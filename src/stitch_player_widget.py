@@ -49,7 +49,7 @@ class _ColorBlockSegment:
 class ColorTimelineSlider(QSlider):
     """Horizontal slider whose groove is painted with proportional color-block bands."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None):
         """Initializes the instance.
 
         Args:
@@ -177,7 +177,7 @@ class StitchPlayerWidget(QFrame):
 
     stitch_limit_changed = Signal(object)  # emits int stitch count
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None):
         """Initializes the instance.
 
         Args:

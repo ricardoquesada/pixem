@@ -393,7 +393,7 @@ class EmbroideryExporter:
         >>> exporter.export(plan, "/tmp/design.pes", design_name="Pacman")
     """
 
-    def __init__(self, thread_matcher: ThreadMatcher | None = None) -> None:
+    def __init__(self, thread_matcher: ThreadMatcher | None = None):
         """Initializes the instance.
 
         Args:
