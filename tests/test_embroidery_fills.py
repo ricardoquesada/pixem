@@ -285,7 +285,8 @@ class TestEmbroideryFills(unittest.TestCase):
         for r_prev, r_next in itertools.pairwise(outward_radii):
             self.assertGreaterEqual(r_next + 1e-9, r_prev)
 
-        # Wide pixel (12.0, 12.0) with max_stitch_length_mm=2.0 -> ALL legs including inward leg <= 2.0.
+        # Wide pixel (12.0, 12.0) with max_stitch_length_mm=2.0 -> ALL legs
+        # including inward leg <= 2.0.
         wide_runs = generate_rect_stitches(
             (0.0, 0.0, 12.0, 12.0),
             angle_deg=0,

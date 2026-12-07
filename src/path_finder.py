@@ -187,8 +187,9 @@ def _bfs_vertex_path_to_targets(
     queue: deque[tuple[tuple[int, int], int]] = deque()
 
     for corner in _pixel_corners(start_px):
-        if corner in target_corner_map:
-            return 0, target_corner_map[corner], [corner]
+        target_px = target_corner_map.get(corner)
+        if target_px is not None:
+            return 0, target_px, [corner]
         if corner in vadj and corner not in parent:
             parent[corner] = None
             queue.append((corner, 0))
@@ -206,8 +207,8 @@ def _bfs_vertex_path_to_targets(
         for v in sorted(vadj.get(u, ()), key=lambda p: (p[1], p[0])):
             if v not in parent:
                 parent[v] = u
-                if v in target_corner_map:
-                    tp = target_corner_map[v]
+                tp = target_corner_map.get(v)
+                if tp is not None:
                     cand = (tp[1], tp[0], v, tp)
                     best_dist = nd
                     if best_hit is None or cand < best_hit:
@@ -260,8 +261,11 @@ def _transition_cost(
         return _DIAGONAL_STEP_PENALTY
 
     key = (a, b) if a <= b else (b, a)
-    if key in bfs_cache:
+    try:
         cached_d = bfs_cache[key]
+    except KeyError:
+        pass
+    else:
         if cached_d is None:
             return _UNREACHABLE_PAIR_PENALTY + dx + dy
         return cached_d + _BRIDGE_INITIATION_PENALTY
@@ -579,20 +583,20 @@ def _eval_or_opt_insertion(
     best_gain = _FLOAT_EPSILON
     best_chain: list[tuple[int, int]] | None = None
     for cand_chain in orientations:
-        left_new = (
-            _transition_cost(rem[ins - 1], cand_chain[0], vadj, bfs_cache, max_budget=budget)
-            if ins > 0
-            else 0.0
-        )
+        if ins > 0:
+            left_new = _transition_cost(
+                rem[ins - 1], cand_chain[0], vadj, bfs_cache, max_budget=budget
+            )
+        else:
+            left_new = 0.0
         if left_new >= budget - _FLOAT_EPSILON:
             continue
-        right_new = (
-            _transition_cost(
+        if ins < rem_len:
+            right_new = _transition_cost(
                 cand_chain[-1], rem[ins], vadj, bfs_cache, max_budget=budget - left_new
             )
-            if ins < rem_len
-            else 0.0
-        )
+        else:
+            right_new = 0.0
         gain = budget - (left_new + right_new)
         if gain > best_gain:
             best_gain = gain
@@ -703,6 +707,182 @@ def _run_or_opt_pass(
         return True
 
     return False
+
+
+def _min_edge_weight(w1: float | None, w2: float | None) -> float | None:
+    """Returns the smaller non-None border weight, or None if both are excluded."""
+    if w1 is None:
+        return w2
+    if w2 is None:
+        return w1
+    return min(w1, w2)
+
+
+def _dijkstra_to_targets(
+    vadj_w: dict[tuple[int, int], list[tuple[tuple[int, int], float]]],
+    start_pixels: Iterable[tuple[int, int]],
+    target_corner_map: dict[tuple[int, int], tuple[int, int]],
+) -> tuple[float, tuple[int, int], list[tuple[int, int]]] | None:
+    """Runs multi-source, multi-target Dijkstra over 4 corners of candidate pixels.
+
+    Seeding all four corners of each pixel in ``start_pixels`` at cost ``0.0``
+    avoids top-left corner bias. Guards corners absent from ``vadj_w`` and
+    tie-breaks heap entries by ``(distance, y, x)`` for full determinism.
+
+    Args:
+        vadj_w: Weighted vertex adjacency map from ``_build_weighted_vertex_adj``.
+        start_pixels: Source pixel coordinates whose corners seed the search.
+        target_corner_map: Mapping from target grid corners to deterministic
+            owner pixels from ``_build_target_corner_map``.
+
+    Returns:
+        ``(total_weight, target_pixel, vertex_path)`` for the cheapest reachable
+        target corner, or None if unreachable.
+    """
+    if not target_corner_map:
+        return None
+
+    dist: dict[tuple[int, int], float] = {}
+    parent: dict[tuple[int, int], tuple[int, int] | None] = {}
+    heap: list[tuple[float, int, int, tuple[int, int]]] = []
+
+    for px in sorted(start_pixels, key=lambda p: (p[1], p[0])):
+        for corner in _pixel_corners(px):
+            if corner not in vadj_w or corner in dist:
+                continue
+            dist[corner] = 0.0
+            parent[corner] = None
+            heapq.heappush(heap, (0.0, corner[1], corner[0], corner))
+
+    while heap:
+        d, _, _, u = heapq.heappop(heap)
+        if d > dist.get(u, float("inf")):
+            continue
+        target_px = target_corner_map.get(u)
+        if target_px is not None:
+            vpath: list[tuple[int, int]] = []
+            cur: tuple[int, int] | None = u
+            while cur is not None:
+                vpath.append(cur)
+                cur = parent[cur]
+            vpath.reverse()
+            return d, target_px, vpath
+
+        for v, w in vadj_w.get(u, ()):
+            nd = d + w
+            if nd < dist.get(v, float("inf")):
+                dist[v] = nd
+                parent[v] = u
+                heapq.heappush(heap, (nd, v[1], v[0], v))
+
+    return None
+
+
+def _component_centroids(
+    blocks: list[set[tuple[int, int]]],
+) -> list[tuple[float, float]]:
+    """Computes ``(cx, cy)`` centroids for each component."""
+    return [
+        (sum(x for x, _ in blk) / len(blk), sum(y for _, y in blk) / len(blk)) for blk in blocks
+    ]
+
+
+def _build_initial_component_order(
+    block_nodes: set[tuple[int, int]],
+    vadj_same: dict[tuple[int, int], set[tuple[int, int]]],
+    entry_pixel: tuple[int, int] | None = None,
+    exit_pixel: tuple[int, int] | None = None,
+) -> list[tuple[int, int]]:
+    """Builds an orthogonal-first Warnsdorff tour across one 8-connected component.
+
+    Always prefers 4-connected unstitched neighbors over diagonals, breaking
+    ties by ``(is_exit, deg4, deg8, dir_change, y, x)`` to avoid dead-end
+    corners, keep straight runs together, and defer ``exit_pixel`` until last.
+    Falls back to 8-connected diagonals and then multi-corner same-color BFS
+    escapes when trapped.
+
+    Args:
+        block_nodes: Pixel coordinates forming one 8-connected component.
+        vadj_same: Unweighted vertex adjacency map built from ``block_nodes``.
+        entry_pixel: Optional pinned start pixel for this component, or None.
+        exit_pixel: Optional preferred final pixel to defer until last, or None.
+
+    Returns:
+        Ordered list visiting every pixel in ``block_nodes`` exactly once.
+    """
+    nbr4: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    nbr8: dict[tuple[int, int], list[tuple[int, int]]] = {}
+    for x, y in block_nodes:
+        nbr4[(x, y)] = [
+            (x + dx, y + dy) for dx, dy in _ORTHO_DIRS if (x + dx, y + dy) in block_nodes
+        ]
+        nbr8[(x, y)] = [
+            (x + dx, y + dy) for dx, dy in _ALL_8_DIRS if (x + dx, y + dy) in block_nodes
+        ]
+
+    unstitched = set(block_nodes)
+    if entry_pixel is not None and entry_pixel in unstitched:
+        curr = entry_pixel
+    else:
+        curr = min(
+            unstitched,
+            key=lambda p: (
+                1 if (p == exit_pixel and len(unstitched) > 1) else 0,
+                len(nbr8[p]),
+                len(nbr4[p]),
+                p[1],
+                p[0],
+            ),
+        )
+
+    order: list[tuple[int, int]] = []
+    prev_dir: tuple[int, int] | None = None
+
+    while unstitched:
+        order.append(curr)
+        unstitched.remove(curr)
+        if not unstitched:
+            break
+
+        def _cand_key(
+            n: tuple[int, int],
+            cur: tuple[int, int] = curr,
+            pdir: tuple[int, int] | None = prev_dir,
+        ) -> tuple[int, int, int, int, int, int]:
+            is_exit = 1 if (n == exit_pixel and len(unstitched) > 1) else 0
+            deg4 = sum(1 for nb in nbr4[n] if nb in unstitched)
+            deg8 = sum(1 for nb in nbr8[n] if nb in unstitched)
+            step = (n[0] - cur[0], n[1] - cur[1])
+            dir_change = 0 if (pdir is not None and step == pdir) else 1
+            return (is_exit, deg4, deg8, dir_change, n[1], n[0])
+
+        ortho_cands = [n for n in nbr4[curr] if n in unstitched]
+        if ortho_cands:
+            nxt = min(ortho_cands, key=_cand_key)
+            prev_dir = (nxt[0] - curr[0], nxt[1] - curr[1])
+            curr = nxt
+            continue
+
+        diag_cands = [n for n in nbr8[curr] if n in unstitched]
+        if diag_cands:
+            nxt = min(diag_cands, key=_cand_key)
+            prev_dir = (nxt[0] - curr[0], nxt[1] - curr[1])
+            curr = nxt
+            continue
+
+        escape_targets = (
+            unstitched - {exit_pixel}
+            if (exit_pixel is not None and exit_pixel in unstitched and len(unstitched) > 1)
+            else unstitched
+        )
+        bfs_res = _bfs_vertex_path_to_targets(vadj_same, curr, escape_targets)
+        if bfs_res is not None:
+            curr = bfs_res[1]
+        else:
+            curr = min(escape_targets, key=lambda p: (p[1], p[0]))
+        prev_dir = None
+
+    return order
 
 
 class PathFinder:
@@ -1061,7 +1241,7 @@ class PathFinder:
                         allow_foreign_bridges,
                         foreign_weight_cache,
                     )
-                    w = self._min_edge_weight(w_top, w_bot)
+                    w = _min_edge_weight(w_top, w_bot)
                     if w is not None:
                         u, v = (x, y), (x + 1, y)
                         vadj.setdefault(u, []).append((v, w))
@@ -1086,7 +1266,7 @@ class PathFinder:
                         allow_foreign_bridges,
                         foreign_weight_cache,
                     )
-                    w = self._min_edge_weight(w_left, w_right)
+                    w = _min_edge_weight(w_left, w_right)
                     if w is not None:
                         u, v = (x, y), (x, y + 1)
                         vadj.setdefault(u, []).append((v, w))
@@ -1095,87 +1275,9 @@ class PathFinder:
         self._weighted_vertex_adj[cache_key] = vadj
         return vadj
 
-    @staticmethod
-    def _min_edge_weight(w1: float | None, w2: float | None) -> float | None:
-        """Returns the smaller non-None border weight, or None if both are excluded."""
-        if w1 is None:
-            return w2
-        if w2 is None:
-            return w1
-        return min(w1, w2)
-
-    @staticmethod
-    def _dijkstra_to_targets(
-        vadj_w: dict[tuple[int, int], list[tuple[tuple[int, int], float]]],
-        start_pixels: Iterable[tuple[int, int]],
-        target_corner_map: dict[tuple[int, int], tuple[int, int]],
-    ) -> tuple[float, tuple[int, int], list[tuple[int, int]]] | None:
-        """Runs multi-source, multi-target Dijkstra over 4 corners of candidate pixels.
-
-        Seeding all four corners of each pixel in ``start_pixels`` at cost
-        ``0.0`` avoids top-left corner bias. Guards corners absent from
-        ``vadj_w`` and tie-breaks heap entries by ``(distance, y, x)`` for full
-        determinism.
-
-        Args:
-            vadj_w: Weighted vertex adjacency map from ``_build_weighted_vertex_adj``.
-            start_pixels: Source pixel coordinates whose corners seed the search.
-            target_corner_map: Mapping from target grid corners to deterministic
-                owner pixels from ``_build_target_corner_map``.
-
-        Returns:
-            ``(total_weight, target_pixel, vertex_path)`` for the cheapest
-            reachable target corner, or None if unreachable.
-        """
-        if not target_corner_map:
-            return None
-
-        dist: dict[tuple[int, int], float] = {}
-        parent: dict[tuple[int, int], tuple[int, int] | None] = {}
-        heap: list[tuple[float, int, int, tuple[int, int]]] = []
-
-        for px in sorted(start_pixels, key=lambda p: (p[1], p[0])):
-            for corner in _pixel_corners(px):
-                if corner not in vadj_w or corner in dist:
-                    continue
-                dist[corner] = 0.0
-                parent[corner] = None
-                heapq.heappush(heap, (0.0, corner[1], corner[0], corner))
-
-        while heap:
-            d, _, _, u = heapq.heappop(heap)
-            if d > dist.get(u, float("inf")):
-                continue
-            target_px = target_corner_map.get(u)
-            if target_px is not None:
-                vpath: list[tuple[int, int]] = []
-                cur: tuple[int, int] | None = u
-                while cur is not None:
-                    vpath.append(cur)
-                    cur = parent[cur]
-                vpath.reverse()
-                return d, target_px, vpath
-
-            for v, w in vadj_w.get(u, ()):
-                nd = d + w
-                if nd < dist.get(v, float("inf")):
-                    dist[v] = nd
-                    parent[v] = u
-                    heapq.heappush(heap, (nd, v[1], v[0], v))
-
-        return None
-
-    @staticmethod
-    def _component_centroids(
-        blocks: list[set[tuple[int, int]]],
-    ) -> list[tuple[float, float]]:
-        """Computes ``(cx, cy)`` centroids for each component."""
-        return [
-            (sum(x for x, _ in blk) / len(blk), sum(y for _, y in blk) / len(blk)) for blk in blocks
-        ]
-
-    @staticmethod
+    @classmethod
     def _build_component_cost_matrix(
+        cls,
         blocks: list[set[tuple[int, int]]],
         centroids: list[tuple[float, float]],
         vadj_w: dict[tuple[int, int], list[tuple[tuple[int, int], float]]],
@@ -1199,20 +1301,21 @@ class PathFinder:
         """
         k = len(blocks)
         if k > _EXACT_TSP_MAX_COMPONENTS:
-            return [
-                [
-                    (
-                        0.0
-                        if i == j
-                        else math.hypot(
-                            centroids[i][0] - centroids[j][0],
-                            centroids[i][1] - centroids[j][1],
+            fallback: list[list[float]] = []
+            for i in range(k):
+                row: list[float] = []
+                for j in range(k):
+                    if i == j:
+                        row.append(0.0)
+                    else:
+                        row.append(
+                            math.hypot(
+                                centroids[i][0] - centroids[j][0],
+                                centroids[i][1] - centroids[j][1],
+                            )
                         )
-                    )
-                    for j in range(k)
-                ]
-                for i in range(k)
-            ]
+                fallback.append(row)
+            return fallback
 
         corner_to_comp: dict[tuple[int, int], int] = {}
         for comp_idx, blk in enumerate(blocks):
@@ -1303,7 +1406,7 @@ class PathFinder:
         if k <= 1:
             return list(range(k))
 
-        centroids = cls._component_centroids(blocks)
+        centroids = _component_centroids(blocks)
         cost_matrix = cls._build_component_cost_matrix(blocks, centroids, vadj_w)
 
         if k <= _MULTI_START_TSP_MAX_COMPONENTS:
@@ -1423,7 +1526,7 @@ class PathFinder:
             b_next = blocks[comp_order[idx + 1]]
 
             target_corner_map = _build_target_corner_map(b_next)
-            res = self._dijkstra_to_targets(vadj_w, b_curr, target_corner_map)
+            res = _dijkstra_to_targets(vadj_w, b_curr, target_corner_map)
             if res is not None:
                 _, _, vpath = res
                 vx, vy = vpath[0]
@@ -1460,106 +1563,9 @@ class PathFinder:
 
         return portals_exit
 
-    @staticmethod
-    def _build_initial_component_order(
-        block_nodes: set[tuple[int, int]],
-        vadj_same: dict[tuple[int, int], set[tuple[int, int]]],
-        entry_pixel: tuple[int, int] | None = None,
-        exit_pixel: tuple[int, int] | None = None,
-    ) -> list[tuple[int, int]]:
-        """Builds an orthogonal-first Warnsdorff tour across one 8-connected component.
-
-        Always prefers 4-connected unstitched neighbors over diagonals, breaking
-        ties by ``(is_exit, deg4, deg8, dir_change, y, x)`` to avoid dead-end
-        corners, keep straight runs together, and defer ``exit_pixel`` until
-        last. Falls back to 8-connected diagonals and then multi-corner
-        same-color BFS escapes when trapped.
-
-        Args:
-            block_nodes: Pixel coordinates forming one 8-connected component.
-            vadj_same: Unweighted vertex adjacency map built from ``block_nodes``.
-            entry_pixel: Optional pinned start pixel for this component.
-            exit_pixel: Optional preferred final pixel to defer until last.
-
-        Returns:
-            Ordered list visiting every pixel in ``block_nodes`` exactly once.
-        """
-        nbr4: dict[tuple[int, int], list[tuple[int, int]]] = {}
-        nbr8: dict[tuple[int, int], list[tuple[int, int]]] = {}
-        for x, y in block_nodes:
-            nbr4[(x, y)] = [
-                (x + dx, y + dy) for dx, dy in _ORTHO_DIRS if (x + dx, y + dy) in block_nodes
-            ]
-            nbr8[(x, y)] = [
-                (x + dx, y + dy) for dx, dy in _ALL_8_DIRS if (x + dx, y + dy) in block_nodes
-            ]
-
-        unstitched = set(block_nodes)
-        if entry_pixel is not None and entry_pixel in unstitched:
-            curr = entry_pixel
-        else:
-            curr = min(
-                unstitched,
-                key=lambda p: (
-                    1 if (p == exit_pixel and len(unstitched) > 1) else 0,
-                    len(nbr8[p]),
-                    len(nbr4[p]),
-                    p[1],
-                    p[0],
-                ),
-            )
-
-        order: list[tuple[int, int]] = []
-        prev_dir: tuple[int, int] | None = None
-
-        while unstitched:
-            order.append(curr)
-            unstitched.remove(curr)
-            if not unstitched:
-                break
-
-            def _cand_key(
-                n: tuple[int, int],
-                cur: tuple[int, int] = curr,
-                pdir: tuple[int, int] | None = prev_dir,
-            ) -> tuple[int, int, int, int, int, int]:
-                is_exit = 1 if (n == exit_pixel and len(unstitched) > 1) else 0
-                deg4 = sum(1 for nb in nbr4[n] if nb in unstitched)
-                deg8 = sum(1 for nb in nbr8[n] if nb in unstitched)
-                step = (n[0] - cur[0], n[1] - cur[1])
-                dir_change = 0 if (pdir is not None and step == pdir) else 1
-                return (is_exit, deg4, deg8, dir_change, n[1], n[0])
-
-            ortho_cands = [n for n in nbr4[curr] if n in unstitched]
-            if ortho_cands:
-                nxt = min(ortho_cands, key=_cand_key)
-                prev_dir = (nxt[0] - curr[0], nxt[1] - curr[1])
-                curr = nxt
-                continue
-
-            diag_cands = [n for n in nbr8[curr] if n in unstitched]
-            if diag_cands:
-                nxt = min(diag_cands, key=_cand_key)
-                prev_dir = (nxt[0] - curr[0], nxt[1] - curr[1])
-                curr = nxt
-                continue
-
-            escape_targets = (
-                unstitched - {exit_pixel}
-                if (exit_pixel is not None and exit_pixel in unstitched and len(unstitched) > 1)
-                else unstitched
-            )
-            bfs_res = _bfs_vertex_path_to_targets(vadj_same, curr, escape_targets)
-            if bfs_res is not None:
-                curr = bfs_res[1]
-            else:
-                curr = min(escape_targets, key=lambda p: (p[1], p[0]))
-            prev_dir = None
-
-        return order
-
-    @staticmethod
+    @classmethod
     def _optimize_component_order(
+        cls,
         order: list[tuple[int, int]],
         vadj: dict[tuple[int, int], set[tuple[int, int]]],
         fixed_start: bool = False,
@@ -1665,7 +1671,7 @@ class PathFinder:
                 # Resolve the incoming bridge from the *realized* previous exit pixel so
                 # the emitted Path endpoint and pinned entry_pixel (fixed_start=True) match.
                 target_corner_map = _build_target_corner_map(blk)
-                bridge_res = self._dijkstra_to_targets(vadj_w, [prev_last_px], target_corner_map)
+                bridge_res = _dijkstra_to_targets(vadj_w, [prev_last_px], target_corner_map)
                 if bridge_res is not None:
                     _, entry_pixel, vpath = bridge_res
                     if len(vpath) >= 2:
@@ -1686,7 +1692,7 @@ class PathFinder:
                 exit_pixel = None
 
             vadj_same = _build_same_color_vertex_adj(blk)
-            initial_order = self._build_initial_component_order(
+            initial_order = _build_initial_component_order(
                 blk, vadj_same, entry_pixel=entry_pixel, exit_pixel=exit_pixel
             )
             opt_order = self._optimize_component_order(
@@ -1701,7 +1707,8 @@ class PathFinder:
                     prev_px = opt_order[step_idx - 1]
                     if max(abs(px[0] - prev_px[0]), abs(px[1] - prev_px[1])) > 1:
                         # Convert 4-corner BFS vpath directly via simplify_path_to_points
-                        # (remove_redundant_points_from_start_and_end_nodes assumes top-left coords).
+                        # because remove_redundant_points_from_start_and_end_nodes
+                        # assumes top-left coords.
                         vpath_res = _bfs_vertex_path_to_targets(vadj_same, prev_px, {px})
                         if vpath_res is not None:
                             _, _, intra_vpath = vpath_res

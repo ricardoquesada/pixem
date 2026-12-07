@@ -206,7 +206,8 @@ def _elide_text(
     """Elide ``text`` with a trailing ellipsis to fit inside ``max_width_px``."""
     if max_width_px <= 1.0:
         return ""
-    # Pass the target paint device so font metrics match 300-1200 DPI printers instead of screen DPI.
+    # Pass the target paint device so font metrics match 300-1200 DPI printers
+    # rather than screen DPI.
     metrics = QFontMetricsF(font, device) if device is not None else QFontMetricsF(font)
     return metrics.elidedText(text, Qt.TextElideMode.ElideRight, max_width_px)
 
@@ -469,7 +470,12 @@ class EmbroideryReportRenderer:
         )
 
     def _get_ghost_qimage(self) -> QImage | None:
-        """Lazily build and cache the shared O(N) design ghost silhouette image."""
+        """Lazily build and cache the shared O(N) design ghost silhouette image.
+
+        Returns:
+            Cached ghost ``QImage``, or None when ``show_ghost_silhouette`` is
+            disabled.
+        """
         if not self.options.show_ghost_silhouette:
             return None
         if self._ghost_qimage is None:
@@ -519,7 +525,8 @@ class EmbroideryReportRenderer:
                 pages.append(_make_color_page())
 
         if self.options.include_scale_template:
-            # Include origin_mm so Hoop Center crosshairs stay unclipped when hoop outline is hidden.
+            # Include origin_mm so Hoop Center crosshairs stay unclipped when
+            # hoop outline is hidden.
             template_bounds = compute_template_bounds_mm(
                 self.data,
                 include_hoop=self.options.include_hoop_in_template,
@@ -932,10 +939,14 @@ class EmbroideryReportRenderer:
             "Hoop Center" if self.options.origin_mode == "hoop_center" else "Design Center"
         )
         palette_label = "Brother PEC Snapped" if self.options.snap_to_pec else "Original RGB"
+        subtitle = (
+            f"Generated {self.data.generated_date_iso}  ·  {palette_label}"
+            f"  ·  Origin: {origin_label}"
+        )
         _draw_text_box(
             painter,
             geom.rect_px(text_x, cursor_y + 7.5, max(20.0, w - text_x), 5.5),
-            f"Generated {self.data.generated_date_iso}  ·  {palette_label}  ·  Origin: {origin_label}",
+            subtitle,
             point_size=8.5,
             color=QColor("#4b5563"),
         )
@@ -989,7 +1000,9 @@ class EmbroideryReportRenderer:
 
         col_half = w * 0.5
         row_step = 7.2
-        for idx, ((l_key, l_val), (r_key, r_val)) in enumerate(zip(left_rows, right_rows)):
+        for idx, ((l_key, l_val), (r_key, r_val)) in enumerate(
+            zip(left_rows, right_rows, strict=True)
+        ):
             ry = cursor_y + 2.5 + idx * row_step
             _draw_text_box(
                 painter,
@@ -1325,10 +1338,14 @@ class EmbroideryReportRenderer:
             point_size=7.4,
             color=QColor("#374151"),
         )
+        thread_len_text = (
+            f"Upper {entry.estimated_upper_thread_m:.2f} m"
+            f" · Bobbin {entry.estimated_bobbin_thread_m:.2f} m"
+        )
         _draw_text_box(
             painter,
             geom.rect_px(tel_x, row_y_mm + 11.8, tel_w, 4.6),
-            f"Upper {entry.estimated_upper_thread_m:.2f} m · Bobbin {entry.estimated_bobbin_thread_m:.2f} m",
+            thread_len_text,
             point_size=7.3,
             color=QColor("#374151"),
         )
@@ -1633,12 +1650,14 @@ class EmbroideryReportRenderer:
                 rotation_deg=angle_deg,
             )
 
-        # TOP compass label placed cleanly beside the arrowhead tip (stays inside bounds even if rotated)
+        # TOP compass label placed cleanly beside the arrowhead tip (stays inside
+        # bounds even if rotated).
         top_world = (top_arrow_mm[0] + 16.0, top_arrow_mm[1] + 1.4)
         top_label = "TOP →" if tile.rotated_90 else "↑ TOP"
         _draw_pill_label(top_world, top_label, min_width_mm=12.0, color="#1f2937")
 
-        # Design dimension callout pills centered along top and left brackets (inside 5.0 mm margin).
+        # Design dimension callout pills centered along top and left brackets
+        # (inside 5.0 mm margin).
         d_min_x, d_min_y, d_max_x, d_max_y = bounds_mm
         width_world = (0.5 * (d_min_x + d_max_x), d_min_y - 2.6)
         height_world = (d_min_x - 2.6, 0.5 * (d_min_y + d_max_y))

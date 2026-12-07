@@ -472,7 +472,12 @@ class StitchPlan:
     def _accumulate_block_stats(
         self, coalesced: Sequence[ColorBlock]
     ) -> tuple[int, int, int, float, tuple[float, float, float, float] | None]:
-        """Accumulates stitch/trim/jump counts, thread length, and bounds."""
+        """Accumulates stitch/trim/jump counts, thread length, and bounds.
+
+        Returns:
+            Tuple ``(stitches, trims, jumps, thread_length_mm, bounds_mm)``
+            where ``bounds_mm`` is None if no block contains stitch coordinates.
+        """
         total_stitches = 0
         total_trims = 0
         total_jumps = 0

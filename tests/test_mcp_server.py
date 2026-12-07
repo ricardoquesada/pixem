@@ -76,7 +76,7 @@ class TestMcpServer(unittest.TestCase):
         pass
 
     def _run_tool_with_loop(self, tool_name, arguments=None):
-        """Helper to run a tool call in a background thread and pump Qt events on the main thread."""
+        """Runs a tool call in a background thread and pumps Qt events on main."""
         if arguments is None:
             arguments = {}
         result_future = Future()
@@ -493,7 +493,8 @@ class TestMcpServer(unittest.TestCase):
                 points = result_dict["points"]
                 self.assertGreaterEqual(len(points), 2)
 
-                # Verify the first point is one of the start pixel's vertices (0,0), (1,0), (0,1), (1,1)
+                # Verify the first point is one of the start pixel's vertices:
+                # (0, 0), (1, 0), (0, 1), (1, 1).
                 start_pixel_vertices = [
                     {"x": 0, "y": 0},
                     {"x": 1, "y": 0},
@@ -502,7 +503,8 @@ class TestMcpServer(unittest.TestCase):
                 ]
                 self.assertIn(points[0], start_pixel_vertices)
 
-                # Verify the last point is one of the end pixel's vertices (2,2), (3,2), (2,3), (3,3)
+                # Verify the last point is one of the end pixel's vertices:
+                # (2, 2), (3, 2), (2, 3), (3, 3).
                 end_pixel_vertices = [
                     {"x": 2, "y": 2},
                     {"x": 3, "y": 2},

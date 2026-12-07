@@ -321,7 +321,7 @@ class TestMainWindowPartitionEdit(unittest.TestCase):
         layer0 = self._setup_two_layer_project()
         layer0.selected_partition_uuid = "u0"
 
-        with patch("main_window.PartitionDialog", autospec=True) as mock_dialog_cls:
+        with patch.object(main_window, "PartitionDialog", autospec=True) as mock_dialog_cls:
             mock_dialog_cls.return_value.exec.return_value = QDialog.DialogCode.Rejected
             self.window._on_partition_edit()
 
@@ -334,7 +334,7 @@ class TestMainWindowPartitionEdit(unittest.TestCase):
 
         # Last partition in Layer 0 -> empty covered_colors
         layer0.selected_partition_uuid = "u4"
-        with patch("main_window.PartitionDialog", autospec=True) as mock_dialog_cls:
+        with patch.object(main_window, "PartitionDialog", autospec=True) as mock_dialog_cls:
             mock_dialog_cls.return_value.exec.return_value = QDialog.DialogCode.Rejected
             self.window._on_partition_edit()
 
@@ -343,7 +343,7 @@ class TestMainWindowPartitionEdit(unittest.TestCase):
 
         # Partition with color=None -> does not crash, collects later valid colors only
         layer0.selected_partition_uuid = "u1"
-        with patch("main_window.PartitionDialog", autospec=True) as mock_dialog_cls:
+        with patch.object(main_window, "PartitionDialog", autospec=True) as mock_dialog_cls:
             mock_dialog_cls.return_value.exec.return_value = QDialog.DialogCode.Rejected
             self.window._on_partition_edit()
 

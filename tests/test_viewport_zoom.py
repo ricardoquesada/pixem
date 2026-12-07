@@ -228,10 +228,21 @@ class TestCanvasZoomAndGestures(unittest.TestCase):
     def setUp(self) -> None:
         self.prefs = _HermeticPrefs()
         self._patchers = [
-            patch.object(state_mod, "get_global_preferences", return_value=self.prefs),
-            patch.object(canvas_mod, "get_global_preferences", return_value=self.prefs),
-            patch.object(main_window_mod, "get_global_preferences", return_value=self.prefs),
-            patch.object(partition_dialog_mod, "get_global_preferences", return_value=self.prefs),
+            patch.object(
+                state_mod, "get_global_preferences", autospec=True, return_value=self.prefs
+            ),
+            patch.object(
+                canvas_mod, "get_global_preferences", autospec=True, return_value=self.prefs
+            ),
+            patch.object(
+                main_window_mod, "get_global_preferences", autospec=True, return_value=self.prefs
+            ),
+            patch.object(
+                partition_dialog_mod,
+                "get_global_preferences",
+                autospec=True,
+                return_value=self.prefs,
+            ),
         ]
         for p in self._patchers:
             p.start()
@@ -259,9 +270,9 @@ class TestCanvasZoomAndGestures(unittest.TestCase):
         self.assertEqual(state.undo_stack.count(), 0)
         self.assertTrue(any(f == StatePropertyFlags.ZOOM_FACTOR for f in emitted))
 
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, r"finite positive number"):
             state.zoom_factor = 0.0
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, r"finite positive number"):
             state.zoom_factor = float("nan")
 
     def test_zoom_ceiling_and_fit_bounds(self) -> None:
@@ -454,10 +465,21 @@ class TestDialogZoomAndMainWindowPill(unittest.TestCase):
     def setUp(self) -> None:
         self.prefs = _HermeticPrefs()
         self._patchers = [
-            patch.object(state_mod, "get_global_preferences", return_value=self.prefs),
-            patch.object(canvas_mod, "get_global_preferences", return_value=self.prefs),
-            patch.object(main_window_mod, "get_global_preferences", return_value=self.prefs),
-            patch.object(partition_dialog_mod, "get_global_preferences", return_value=self.prefs),
+            patch.object(
+                state_mod, "get_global_preferences", autospec=True, return_value=self.prefs
+            ),
+            patch.object(
+                canvas_mod, "get_global_preferences", autospec=True, return_value=self.prefs
+            ),
+            patch.object(
+                main_window_mod, "get_global_preferences", autospec=True, return_value=self.prefs
+            ),
+            patch.object(
+                partition_dialog_mod,
+                "get_global_preferences",
+                autospec=True,
+                return_value=self.prefs,
+            ),
         ]
         for p in self._patchers:
             p.start()

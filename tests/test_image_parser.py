@@ -174,7 +174,8 @@ class TestImageParser(unittest.TestCase):
         # If the user intent was "remove background", that might be different.
         # Let's assume for now it produces the partition.
         # Wait, if I'm not sure, I should check the code.
-        # Viewing image_parser.py earlier suggests it iterates over all colors in `_create_color_graph`.
+        # Viewing image_parser.py earlier suggests it iterates over all colors
+        # in `_create_color_graph`.
         # It doesn't seem to explicitly exclude `background_color` from partition creation loop.
 
         self.assertEqual(len(partitions), 1)

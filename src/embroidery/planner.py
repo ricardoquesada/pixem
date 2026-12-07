@@ -218,11 +218,25 @@ def _adjacent_grid_cells(
     return ((x0 - 1, ey), (x0, ey))
 
 
+def _sign(delta: int) -> int:
+    """Returns 1, -1, or 0 for the sign of ``delta``."""
+    if delta > 0:
+        return 1
+    if delta < 0:
+        return -1
+    return 0
+
+
 def _extract_cross_stitch_unit_edges(
     oriented_mm: Sequence[tuple[float, float]],
     pixel_size_mm: tuple[float, float],
 ) -> list[tuple[tuple[int, int], tuple[int, int]]] | None:
-    """Decomposes an axis-aligned pixel-grid path in mm into unit grid edges."""
+    """Decomposes an axis-aligned pixel-grid path in mm into unit grid edges.
+
+    Returns:
+        Ordered list of unit grid edges, or None when the path is empty,
+        non-axis-aligned, off-grid, or ``pixel_size_mm`` is non-positive.
+    """
     pw, ph = pixel_size_mm
     if pw <= 0.0 or ph <= 0.0 or len(oriented_mm) < 2:
         return None
@@ -242,8 +256,8 @@ def _extract_cross_stitch_unit_edges(
             continue
         if not ((ax == bx) ^ (ay == by)):
             return None
-        dx = 0 if ax == bx else (1 if bx > ax else -1)
-        dy = 0 if ay == by else (1 if by > ay else -1)
+        dx = _sign(bx - ax)
+        dy = _sign(by - ay)
         cx, cy = ax, ay
         while (cx, cy) != (bx, by):
             nx, ny = cx + dx, cy + dy
@@ -722,7 +736,12 @@ class StitchPlanner:
         prev_end_pt: tuple[float, float] | None,
         partition_rects: frozenset[tuple[int, int]] | None = None,
     ) -> tuple[LocalStitchRun | None, tuple[float, float] | None]:
-        """Digitizes one connecting ``Path`` into a local running-stitch run."""
+        """Digitizes one connecting ``Path`` into a local running-stitch run.
+
+        Returns:
+            Tuple ``(run, end_pt)`` where ``run`` is None (and ``end_pt`` stays
+            ``prev_end_pt``) when the path has no emittable points.
+        """
         raw_pts = _extract_path_points_mm(shape, pixel_size_mm)
         if not raw_pts:
             return None, prev_end_pt

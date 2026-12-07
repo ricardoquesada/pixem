@@ -71,11 +71,12 @@ def inspect_stitch_at(
     Breaks distance ties in favor of later-drawn stitches since they render on top.
 
     Args:
-        plan: Assembled ``StitchPlan`` to inspect, or ``None``.
+        plan: Assembled ``StitchPlan`` to inspect, or None when no plan exists.
         x_mm: World X coordinate in millimeters.
         y_mm: World Y coordinate in millimeters.
         max_distance_mm: Maximum hit radius in millimeters.
-        max_stitches: Optional stitch cutoff when simulator playback is active.
+        max_stitches: Optional stitch cutoff during simulator playback, or
+            None to inspect all stitches.
 
     Returns:
         Matching ``StitchInspectionResult``, or ``None`` when no stitch is within range.
@@ -104,7 +105,7 @@ def inspect_stitch_at(
         if block.needle_stitch_count <= 0:
             continue
         color_idx += 1
-        thread_name = block.thread.name if block.thread.name else block.color_hex.upper()
+        thread_name = block.thread.name or block.color_hex.upper()
 
         for run in block.runs:
             stitch_pts = [s for s in run.stitches if s.command == StitchCommand.STITCH]

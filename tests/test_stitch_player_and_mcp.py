@@ -194,7 +194,7 @@ def _cleanup_window(win: MainWindow) -> None:
 
 
 class TestStitchPlayerAndMcp(unittest.TestCase):
-    """End-to-end Milestone 4 tests covering StitchPlayerWidget, MainWindow, Export Dialog, and MCP."""
+    """End-to-end tests for StitchPlayerWidget, MainWindow, Export Dialog, and MCP."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -723,7 +723,7 @@ class TestStitchPlayerAndMcp(unittest.TestCase):
         self.assertIsNone(win.active_document)
 
     def test_pm06_pixel_mode_live_telemetry_and_player_sync_across_mutations(self) -> None:
-        """All layer/partition/route mutations and flushes keep telemetry & player live in PIXEL mode."""
+        """Layer/partition/route mutations keep telemetry & player live in PIXEL mode."""
         state, layer1 = _make_two_color_state()
         win = self._new_window()
         doc = win._create_document(state)
@@ -895,7 +895,8 @@ class TestStitchPlayerAndMcp(unittest.TestCase):
             win._on_mcp_set_project_properties(bad_proj_props, fut_pp)
             self.assertFalse(fut_pp.result()["success"], msg=f"Should reject {bad_proj_props}")
 
-        # 4. _on_mcp_add_layer creates ImageLayer for image files & uses default PETSCII font for text.
+        # 4. _on_mcp_add_layer creates ImageLayer for image files and uses default
+        # PETSCII font for text.
         with tempfile.TemporaryDirectory() as tmpdir:
             png_path = os.path.join(tmpdir, "sample.png")
             img.save(png_path, "PNG")

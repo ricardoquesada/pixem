@@ -58,8 +58,8 @@ class TestExportSvg(unittest.TestCase):
 
         self.exporter.add_layer(layer)
 
-        # write_to_svg writes to file. We can capture it by mocking open?
-        # Or just write to a real temporary file and read it back. Since we are in setUp/tearDown with a file name.
+        # write_to_svg writes to file. We can capture it by mocking open, or
+        # just write to a real temporary file and read it back.
 
         self.exporter.write_to_svg()
 

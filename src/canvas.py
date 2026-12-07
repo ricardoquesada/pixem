@@ -8,6 +8,7 @@ import logging
 import math
 from dataclasses import dataclass
 from enum import IntEnum, auto
+from types import MappingProxyType
 from typing import override
 
 from PySide6.QtCore import QEvent, QLineF, QPointF, QRectF, QSize, QSizeF, Qt, QTimer, Signal, Slot
@@ -75,6 +76,14 @@ ZOOM_STEP_FACTOR = 1.25
 INTERACTIVE_ZOOM_SETTLE_MS = 120
 NUDGE_STEP_MM = 0.5
 NUDGE_SHIFT_STEP_MM = 5.0
+_NUDGE_KEY_DELTAS = MappingProxyType(
+    {
+        Qt.Key.Key_Left: (-1.0, 0.0),
+        Qt.Key.Key_Right: (1.0, 0.0),
+        Qt.Key.Key_Up: (0.0, -1.0),
+        Qt.Key.Key_Down: (0.0, 1.0),
+    }
+)
 _UNSET = object()
 
 
@@ -114,7 +123,12 @@ def _needle_position_at_limit(
     state: State,
     stitch_limit: int,
 ) -> tuple[float, float] | None:
-    """Return world ``(x_mm, y_mm)`` of the active needle at ``stitch_limit``."""
+    """Return world ``(x_mm, y_mm)`` of the active needle at ``stitch_limit``.
+
+    Returns:
+        World ``(x_mm, y_mm)`` of the active needle, or None when
+        ``stitch_limit <= 0`` or fewer visible stitches exist.
+    """
     if stitch_limit <= 0:
         return None
     blocks_by_layer: dict[str | None, list[ColorBlock]] = {}
@@ -973,7 +987,12 @@ class Canvas(QWidget):
         selected_partition_uuid: str | None,
         dpr: float = 1.0,
     ) -> Tier2Entry | None:
-        """Fetches or rasterizes the Tier-2 cache tile for a single layer."""
+        """Fetches or rasterizes the Tier-2 cache tile for a single layer.
+
+        Returns:
+            Cached or newly rasterized ``Tier2Entry``, or None when the layer
+            has no drawable stitch bounds or rasterization is skipped.
+        """
         zoom = float(self._state.zoom_factor)
         show_underlay = bool(self._show_pixel_underlay_in_stitch_view)
         block_hash = self._stitch_cache.get_layer_block_hash(layer, plan, show_underlay)
@@ -1276,7 +1295,12 @@ class Canvas(QWidget):
         layer_delta: QTransform | None,
         show_jumps: bool,
     ) -> tuple[tuple[float, float] | None, QColor | None, set[int]]:
-        """Renders a partially stitched layer up to `max_stitches` without Tier-2 pollution."""
+        """Renders a partially stitched layer up to `max_stitches` without Tier-2 pollution.
+
+        Returns:
+            Tuple ``(reticle_pt, reticle_color, drawn_indices)`` where the
+            first two items are None if no stitches are drawn.
+        """
         remaining = max_stitches
         drawn_indices: set[int] = set()
         reticle_pt: tuple[float, float] | None = None
@@ -1828,7 +1852,7 @@ class Canvas(QWidget):
                 self.update()
             event.accept()
         elif (
-            key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down)
+            key in _NUDGE_KEY_DELTAS
             and not (
                 event.modifiers()
                 & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
@@ -1840,9 +1864,10 @@ class Canvas(QWidget):
                 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier
                 else NUDGE_STEP_MM
             )
-            dx = -step if key == Qt.Key.Key_Left else (step if key == Qt.Key.Key_Right else 0.0)
-            dy = -step if key == Qt.Key.Key_Up else (step if key == Qt.Key.Key_Down else 0.0)
-            self._state.nudge_layer_position(self._state.selected_layer, dx, dy)
+            sign_x, sign_y = _NUDGE_KEY_DELTAS[key]
+            self._state.nudge_layer_position(
+                self._state.selected_layer, sign_x * step, sign_y * step
+            )
             event.accept()
         else:
             super().keyPressEvent(event)
@@ -2126,7 +2151,7 @@ class Canvas(QWidget):
             event.accept()
             return
 
-        if event.button() == Qt.MouseButton.LeftButton and getattr(self, "_space_held", False):
+        if event.button() == Qt.MouseButton.LeftButton and self._space_held:
             self._pan_last_pos = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
@@ -2225,7 +2250,7 @@ class Canvas(QWidget):
 
     def _handle_pan_move(self, event: QMouseEvent) -> bool:
         is_panning = (event.buttons() & Qt.MouseButton.MiddleButton) or (
-            (event.buttons() & Qt.MouseButton.LeftButton) and getattr(self, "_space_held", False)
+            (event.buttons() & Qt.MouseButton.LeftButton) and self._space_held
         )
         if not is_panning or self._pan_last_pos is None:
             return False
@@ -2336,10 +2361,10 @@ class Canvas(QWidget):
         if event.button() == Qt.MouseButton.MiddleButton or (
             event.button() == Qt.MouseButton.LeftButton
             and self._pan_last_pos is not None
-            and getattr(self, "_space_held", False)
+            and self._space_held
         ):
             self._pan_last_pos = None
-            if getattr(self, "_space_held", False):
+            if self._space_held:
                 self.setCursor(Qt.CursorShape.OpenHandCursor)
             else:
                 self.unsetCursor()

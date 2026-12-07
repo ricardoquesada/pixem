@@ -98,7 +98,12 @@ class CanvasRuler(QWidget):
         orientation: Qt.Orientation,
         parent: QWidget | None = None,
     ):
-        """Initialize a ruler bar for ``orientation``."""
+        """Initialize a ruler bar for ``orientation``.
+
+        Args:
+            orientation: Horizontal or vertical ruler orientation.
+            parent: Optional parent widget, or None for a top-level widget.
+        """
         super().__init__(parent)
         self._orientation = orientation
         self._scale_px_per_mm: float = 5.0
@@ -165,7 +170,12 @@ class CanvasRuler(QWidget):
 
     @Slot(object)
     def set_cursor_mm(self, coord_mm: float | None) -> None:
-        """Update the cursor indicator coordinate in millimeters."""
+        """Update the cursor indicator coordinate in millimeters.
+
+        Args:
+            coord_mm: World coordinate in millimeters, or None (or non-finite)
+                to clear the cursor indicator.
+        """
         if coord_mm is not None and not math.isfinite(coord_mm):
             coord_mm = None
         if coord_mm == self._cursor_mm:
@@ -270,7 +280,12 @@ class RulerCornerButton(QToolButton):
     """Square corner widget toggling ruler units between ``mm`` and ``in``."""
 
     def __init__(self, unit: str = "mm", parent: QWidget | None = None):
-        """Initialize the corner unit-toggle button."""
+        """Initialize the corner unit-toggle button.
+
+        Args:
+            unit: Initial unit system (``"mm"`` or ``"in"``).
+            parent: Optional parent widget, or None for a top-level widget.
+        """
         super().__init__(parent)
         self.setFixedSize(RULER_THICKNESS_PX, RULER_THICKNESS_PX)
         self.setAutoRaise(True)

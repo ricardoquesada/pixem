@@ -278,7 +278,7 @@ class ImageWidget(QWidget):
 
     @property
     def _partition_dialog(self) -> "PartitionDialog":
-        """Returns the owning ``PartitionDialog`` or raises if already destroyed."""
+        """The owning ``PartitionDialog`` (raises RuntimeError if already destroyed)."""
         dialog = self._partition_dialog_ref()
         if dialog is None:
             raise RuntimeError("Owning PartitionDialog has already been destroyed.")

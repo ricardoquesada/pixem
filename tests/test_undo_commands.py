@@ -32,9 +32,8 @@ class TestUndoCommands(unittest.TestCase):
     def test_add_layer_command(self):
         cmd = AddLayerCommand(self.state, self.layer, None)
 
-        # Initial: Layer not in state (assuming command doesn't auto-redo on init unless pushed to stack)
-        # Usually QUndoCommand doesn't executed in init.
-        # But wait, looking at typical implementations, creating it might validly do nothing until redo() is called.
+        # Initial: Layer not in state (assuming command doesn't auto-redo on init).
+        # Creating a QUndoCommand does nothing until redo() is called.
         self.assertEqual(len(self.state.layers), 0)
 
         cmd.redo()

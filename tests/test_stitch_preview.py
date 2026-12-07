@@ -693,7 +693,8 @@ class TestStitchPreview(unittest.TestCase):
             self.assertEqual(spy_digitize.call_count, 1)
             self.assertEqual([call.args[0].uuid for call in spy_digitize.call_args_list], [l1.uuid])
 
-            # Opposite TOP_LEFT anchor stays pinned and rotated drag preview aligns with committed render
+            # Opposite TOP_LEFT anchor stays pinned and rotated drag preview aligns
+            # with committed render.
             handles_after = canvas._get_layer_handles(l1)
             anchor_tl_after = handles_after[Canvas.HandleType.TOP_LEFT]
             self.assertLess(abs(anchor_tl_after.x() - anchor_tl_before.x()), 0.05)
@@ -981,7 +982,8 @@ class TestStitchPreview(unittest.TestCase):
         c_partial = img_partial.pixelColor(sx, sy)
         c_zero = img_zero.pixelColor(sx, sy)
 
-        # Effective opacity on #000000 background: round(255 * 0.5 * 0.15) == 19 (+/- 1 LSB; never 38)
+        # Effective opacity on #000000 background: round(255 * 0.5 * 0.15) == 19
+        # (+/- 1 LSB; never 38).
         for sample in (c_full, c_partial, c_zero):
             self.assertGreaterEqual(sample.red(), 17)
             self.assertLessEqual(sample.red(), 21)
@@ -1025,7 +1027,7 @@ class TestStitchPreview(unittest.TestCase):
             self.assertEqual(spy_digitize.call_count, 0)
 
     def test_async_rebind_unbind_canvas_state_and_empty_sync_reset_is_digitizing(self) -> None:
-        """Mid-worker bind_state, unbind_state, Canvas.state=, and empty sync reset is_digitizing."""
+        """Mid-worker bind/unbind, Canvas.state=, and empty sync reset is_digitizing."""
 
         def make_large_state() -> State:
             st = State()
@@ -1139,7 +1141,8 @@ class TestStitchPreview(unittest.TestCase):
             self.assertEqual(rebound_plan.compute_stats().total_stitches, 0)
             self.assertFalse(cache_unbind.is_digitizing)
 
-        # 3. Canvas.state = new_empty_state mid-async-worker resets canvas.stitch_cache.is_digitizing
+        # 3. Canvas.state = new_empty_state mid-async-worker resets
+        # canvas.stitch_cache.is_digitizing.
         canvas = Canvas(large_state)
         self.addCleanup(canvas.stitch_cache.cleanup)
         canvas_finished = 0
@@ -1225,7 +1228,8 @@ class TestStitchPreview(unittest.TestCase):
             self.assertFalse(cache_sync.is_digitizing)
             self.assertEqual(sync_finished, 1)
 
-        # 5. Superseding an in-flight worker keeps is_digitizing True continuously; cleanup is silent
+        # 5. Superseding an in-flight worker keeps is_digitizing True
+        # continuously; cleanup is silent.
         cache_replace = StitchPlanCache(large_state)
         self.addCleanup(cache_replace.cleanup)
         rep_events: list[str] = []
@@ -1641,7 +1645,8 @@ class TestStitchRenderingPrimitives(unittest.TestCase):
         self.assertEqual(ghost.width(), 240)
         self.assertEqual(ghost.height(), 240)
 
-        # Centerline y=5.0 mm maps to pixel row 120; non-overlap (0..2) & overlap (2..8) share alpha=255.
+        # Centerline y=5.0 mm maps to pixel row 120; non-overlap (0..2) &
+        # overlap (2..8) share alpha=255.
         non_overlap_alphas = {ghost.pixelColor(x, 120).alpha() for x in range(12, 36)}
         overlap_alphas = {ghost.pixelColor(x, 120).alpha() for x in range(72, 168)}
         self.assertEqual(non_overlap_alphas, {255})
@@ -1697,7 +1702,7 @@ class TestStitchRenderingPrimitives(unittest.TestCase):
         self.assertEqual(pt_ghost.pixelColor(0, 0).alpha(), 0)
 
     def test_sr05_trimless_vs_trimmed_jump_rendering_and_simulator(self) -> None:
-        """SR-05: Band-2 trimless jumps render amber and Band-3/color jumps render gray in Canvas & Simulator."""
+        """SR-05: Band-2 jumps render amber; Band-3/color jumps render gray."""
         matcher = ThreadMatcher()
         band2_block = ColorBlock(
             color_hex="#ff0000",
@@ -1773,7 +1778,9 @@ class TestStitchRenderingPrimitives(unittest.TestCase):
         self.assertEqual(stats.total_jumps, 1)
         self.assertEqual(stats.total_trims, 0)
 
-        with patch("canvas.get_global_preferences", return_value=_FakePreferences()):
+        with patch.object(
+            canvas_mod, "get_global_preferences", autospec=True, return_value=_FakePreferences()
+        ):
             canvas = Canvas(state, stitch_cache=cache)
             scale = 10.0
 
@@ -1826,9 +1833,11 @@ class TestStitchRenderingPrimitives(unittest.TestCase):
                             return True
                 return False
 
-            # Band-2 jump lies between Rect(0,0) [0..2, 0..2] and Rect(3,0) [6..8, 0..2] -> x in [25..55], y in [0..20]
+            # Band-2 jump lies between Rect(0,0) [0..2, 0..2] and Rect(3,0)
+            # [6..8, 0..2] -> x in [25..55], y in [0..20].
             band2_roi = (25, 0, 55, 22)
-            # Cross-block color jump lies between Rect(3,0) [6..8, 0..2] and Rect(3,3) [6..8, 6..8] -> x in [58..82], y in [25..55]
+            # Cross-block color jump lies between Rect(3,0) [6..8, 0..2] and
+            # Rect(3,3) [6..8, 6..8] -> x in [58..82], y in [25..55].
             cross_roi = (58, 25, 82, 55)
 
             b0_count = plan.blocks[0].needle_stitch_count

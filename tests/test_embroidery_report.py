@@ -77,7 +77,7 @@ class TestEmbroideryReportDomain(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
 
     def test_er02_compute_block_stats_trims_jumps_and_empty_blocks(self) -> None:
-        """ER-02: compute_block_stats handles empty runs, trim_before, JUMP/TRIM, and 0-stitch blocks."""
+        """ER-02: compute_block_stats handles empty runs, trims/jumps, and 0-stitch blocks."""
         t_red = self._thread("#FF0000")
         block = ColorBlock(
             color_hex="#ff0000",
@@ -93,7 +93,8 @@ class TestEmbroideryReportDomain(unittest.TestCase):
                     ],
                     trim_before=True,
                 ),
-                # (c) Second non-empty run with trim_before=True increments trims and resets prev_pos.
+                # (c) Second non-empty run with trim_before=True increments trims
+                # and resets prev_pos.
                 StitchRun(
                     stitches=[
                         Stitch(10.0, 10.0),
@@ -142,7 +143,7 @@ class TestEmbroideryReportDomain(unittest.TestCase):
         self.assertIsNone(zero_stats.bounds_mm)
 
     def test_er03_plan_accumulate_parity_and_zero_stitch_guard(self) -> None:
-        """ER-03: StitchPlan.compute_stats() equals sum of compute_block_stats and guards None bounds."""
+        """ER-03: StitchPlan.compute_stats() matches block stats sum and guards None bounds."""
         t_red_upper = self._thread("#FF0000")
         t_red_lower = self._thread("#ff0000")
         t_blue = self._thread("#0000FF")
@@ -236,7 +237,7 @@ class TestEmbroideryReportDomain(unittest.TestCase):
         self.assertFalse(empty_stats.exceeds_hoop)
 
     def test_er04_export_helper_promotion_and_path_validation(self) -> None:
-        """ER-04: Public resolve_origin_mm / validate_output_path preserve aliases and validation."""
+        """ER-04: Public resolve_origin_mm and validate_output_path keep aliases/checks."""
         self.assertIs(resolve_origin_mm, _resolve_origin_mm)
         self.assertIs(validate_output_path, _validate_output_path)
 
@@ -351,13 +352,14 @@ class TestEmbroideryReportDomain(unittest.TestCase):
                 build_report_data(valid_plan, bad_opts)
 
     def test_er06_coalescing_parity_with_and_without_pec_snapping(self) -> None:
-        """ER-06: build_report_data coalesces across layers identically for snap_to_pec False/True."""
+        """ER-06: build_report_data coalesces identically for snap_to_pec False/True."""
         t_a1 = self._thread("#fe0000")
         t_a2 = self._thread("#fe0000")
         t_b = self._thread("#ff0101")
         t_c = self._thread("#123456")
 
-        # Confirm #fe0000 and #ff0101 snap to the same Brother PEC color while #123456 stays distinct.
+        # Confirm #fe0000 and #ff0101 snap to the same Brother PEC color while
+        # #123456 stays distinct.
         pec_a = self.matcher.match("#fe0000", preserve_color=False).hex_color
         pec_b = self.matcher.match("#ff0101", preserve_color=False).hex_color
         self.assertEqual(pec_a, pec_b)
@@ -751,7 +753,7 @@ class TestEmbroideryReportDomain(unittest.TestCase):
         self.assertGreaterEqual(t11.world_rect_mm[3], 380.0)
 
     def test_er12_overlap_and_degenerate_dimension_clamping(self) -> None:
-        """ER-12: Negative/huge overlap and tiny usable dimensions clamp safely with positive stride."""
+        """ER-12: Negative/huge overlap and tiny usable dimensions clamp with positive stride."""
         neg_tiles = compute_template_tiles(
             (0.0, 0.0, 200.0, 100.0), (100.0, 120.0), overlap_mm=-5.0, auto_rotate=False
         )

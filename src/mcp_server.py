@@ -179,8 +179,9 @@ class McpServerThread(QThread):
             end_y: Y coordinate of the end pixel.
             use_weights: If True, uses color distances as weights to find the best path.
                          If False, finds the path with the fewest segments.
-            simplify: If True, simplifies the path by keeping only corner points (collinear reduction).
-                      If False, returns all intermediate pixel vertices.
+            simplify: If True, simplifies the path by keeping only corner points
+                      (collinear reduction). If False, returns all intermediate
+                      pixel vertices.
         """
         return await self._invoke_bridge(
             self.bridge.find_auto_path_requested,
@@ -201,14 +202,18 @@ class McpServerThread(QThread):
         font_name: str | None = None,
         color_name: str | None = None,
     ) -> str:
-        """Add a new image or text layer. Provide filepath for image layer, or text/font_name/color_name for text layer.
+        """Add a new image or text layer.
+
+        Provide ``filepath`` for an image layer, or ``text``/``font_name``/
+        ``color_name`` for a text layer.
 
         Args:
             filepath: Path to the image file (for image layers).
             text: Text content (for text layers).
             font_name: Name or resource path of the font to use (for text layers,
                 defaults to ':/fonts/petscii-charset.bin').
-            color_name: Hex color code, e.g., '#RRGGBB' (for text layers, defaults to black '#000000').
+            color_name: Hex color code, e.g., '#RRGGBB' (for text layers,
+                defaults to black '#000000').
         """
         args = {
             "filepath": filepath,
@@ -312,8 +317,10 @@ class McpServerThread(QThread):
         Args:
             layer_uuid: The unique identifier (UUID) of the layer containing the partition.
             partition_uuid: The unique identifier (UUID) of the partition.
-            route_json: A JSON string representing a list of shapes. Each shape should have a 'type' ('rect' or 'path').
-                       Example: '[{"type": "rect", "x": 10, "y": 12}, {"type": "path", "points": [{"x": 0, "y": 0}, {"x": 5, "y": 5}]}]'
+            route_json: A JSON string representing a list of shapes, each with
+                a 'type' ('rect' or 'path'). Example:
+                '[{"type": "rect", "x": 10, "y": 12}, {"type": "path", "points":
+                [{"x": 0, "y": 0}, {"x": 5, "y": 5}]}]'
         """
         try:
             route = json.loads(route_json)

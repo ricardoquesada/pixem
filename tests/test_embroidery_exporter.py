@@ -204,7 +204,7 @@ class TestEmbroideryExporter(unittest.TestCase):
                 self.assertGreater(cmds.count(pystitch.STITCH), 10000)
 
     def test_ex02_origin_modes_design_center_vs_hoop_center(self) -> None:
-        """EX-02: origin_mode='design_center' centers design around (0, 0); 'hoop_center' preserves offset."""
+        """EX-02: design_center centers design at (0, 0); hoop_center keeps offset."""
         thread = self.matcher.match("#FF0000", preserve_color=True)
         # Design centered at (25.0, 15.0) mm inside a 100.0 x 100.0 mm hoop
         block = ColorBlock(
@@ -235,10 +235,12 @@ class TestEmbroideryExporter(unittest.TestCase):
             self.assertEqual(dc_bounds, (-50.0, -50.0, 50.0, 50.0))
 
             hc_bounds = pystitch.read(hc_path).bounds()
-            # (20..30, 10..20) minus hoop center (50, 50) -> (-30..-20, -40..-30) mm -> (-300..-200, -400..-300)
+            # (20..30, 10..20) minus hoop center (50, 50) ->
+            # (-30..-20, -40..-30) mm -> (-300..-200, -400..-300).
             self.assertEqual(hc_bounds, (-300.0, -400.0, -200.0, -300.0))
 
-            # Asymmetric L-shape: narrow vertical leg at top (y=0..4, x=0..2), wide foot at bottom (y=6..8, x=0..8)
+            # Asymmetric L-shape: narrow vertical leg at top (y=0..4, x=0..2),
+            # wide foot at bottom (y=6..8, x=0..8).
             img = QImage(8, 8, QImage.Format.Format_RGBA8888)
             img.fill(0)
             l_part = Partition(
@@ -283,7 +285,7 @@ class TestEmbroideryExporter(unittest.TestCase):
                 self.assertGreater(bot_max_x, top_max_x + 20)
 
     def test_ex03_snap_to_pec_and_post_rounding_zero_delta_dedup(self) -> None:
-        """EX-03: snap_to_pec=False preserves hex; True snaps to Brother PEC; zero-delta NEEDLE_AT drops."""
+        """EX-03: snap_to_pec preserves/snaps hex and drops zero-delta NEEDLE_AT."""
         custom_hex = "#123456"
         expected_pec_hex = self.matcher.match(custom_hex, preserve_color=False).hex_color
         self.assertNotEqual(custom_hex, expected_pec_hex)
@@ -337,12 +339,13 @@ class TestEmbroideryExporter(unittest.TestCase):
             self.assertEqual(pat_pes.threadlist[0].hex_color().lower(), expected_pec_hex)
 
             # Deduplicated count: run 0 contributes 2 stitches (dropped (10.03, 10.03)),
-            # run 1 keeps landing stitch (18.0, 10.0) after JUMP, drops (18.02, 10.02), keeps (20.0, 10.0) -> 4 STITCHes
+            # run 1 keeps landing stitch (18.0, 10.0) after JUMP, drops
+            # (18.02, 10.02), and keeps (20.0, 10.0) -> 4 STITCHes.
             cmds = _commands(pat_raw)
             self.assertEqual(cmds.count(pystitch.STITCH), 4)
 
     def test_ex04_exact_command_lifecycle_in_csv(self) -> None:
-        """EX-04: Block 0 starts JUMP, block > 0 uses TRIM->COLOR_CHANGE->JUMP, pattern ends TRIM->END."""
+        """EX-04: Block 0 starts JUMP, later blocks TRIM->COLOR_CHANGE->JUMP, ends TRIM->END."""
         t1 = self.matcher.match("#FF0000", preserve_color=True)
         t2 = self.matcher.match("#0000FF", preserve_color=True)
         plan = StitchPlan(
@@ -401,7 +404,7 @@ class TestEmbroideryExporter(unittest.TestCase):
                 self.assertLess(bounds[1], -1000)
 
     def test_ex06_error_handling_empty_overflow_unsupported_unwritable(self) -> None:
-        """EX-06: Empty plan, >255 color changes, invalid extensions, and missing dir raise errors."""
+        """EX-06: Empty plan, >255 color changes, invalid extensions, & missing dir fail."""
         empty_plan = StitchPlan(hoop_size_mm=(100.0, 100.0), blocks=[])
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -411,7 +414,8 @@ class TestEmbroideryExporter(unittest.TestCase):
                 self.exporter.export(empty_plan, empty_out)
             self.assertFalse(os.path.exists(empty_out))
 
-            # (b) 256 stops (255 color changes) exports .pes / .pec; >= 257 stops (>255 changes) raises
+            # (b) 256 stops (255 color changes) exports .pes/.pec;
+            # >= 257 stops (>255 changes) raises.
             t_red = self.matcher.match("#FF0000", preserve_color=True)
             t_blue = self.matcher.match("#0000FF", preserve_color=True)
             max_ok_blocks = [
@@ -522,7 +526,7 @@ class TestEmbroideryExporter(unittest.TestCase):
             self.assertLess(first_trim_idx, cmds_csv.index(pystitch.COLOR_CHANGE))
 
     def test_ex08_design_name_sanitization_symlink_rejection_and_atomic_write(self) -> None:
-        """Design names are sanitized, leaf symlinks rejected, and atomic writes preserve targets."""
+        """Design names sanitize, symlinks reject, and atomic writes preserve targets."""
         t_red = self.matcher.match("#FF0000", preserve_color=True)
         plan = StitchPlan(
             hoop_size_mm=(100.0, 100.0),
@@ -664,7 +668,7 @@ class TestEmbroideryExporter(unittest.TestCase):
         self.assertTrue(resolved_long[0].runs[1].trim_before)
 
     def test_pec_band2_short_and_long_jump_safety_and_outrun(self) -> None:
-        """PES/PEC sews <=12.7mm Band-2 jumps trimless, locks >12.7mm Band-2 jumps, and fixes outrun."""
+        """PES/PEC sews <=12.7mm Band-2 trimless, locks >12.7mm, & fixes outrun."""
         # 1. Short Band-2 jump (~4.24mm <= 12.7mm) with threshold=10.0mm
         img_short = QImage(6, 2, QImage.Format.Format_ARGB32)
         img_short.fill(0)
@@ -713,7 +717,8 @@ class TestEmbroideryExporter(unittest.TestCase):
         self.assertEqual(plan_long.compute_stats().total_stitches, 14)
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            # Short Band-2: PES omits internal TRIM (0 trims, 1 initial JUMP); DST keeps JUMP without TRIM
+            # Short Band-2: PES omits internal TRIM (0 trims, 1 initial JUMP);
+            # DST keeps JUMP without TRIM.
             pes_short = Path(tmpdir) / "short_band2.pes"
             dst_short = Path(tmpdir) / "short_band2.dst"
             self.exporter.export(plan_short, pes_short)

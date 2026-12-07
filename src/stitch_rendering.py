@@ -141,7 +141,12 @@ def extract_block_buckets(
     selected_partition_uuid: str | None = None,
     max_stitches: int | None = None,
 ) -> tuple[PrimitiveBucket, PrimitiveBucket, int, tuple[float, float] | None]:
-    """Extract primary (un-dimmed) and dimmed primitives from one ColorBlock."""
+    """Extract primary (un-dimmed) and dimmed primitives from one ColorBlock.
+
+    Returns:
+        Tuple ``(primary, dimmed, emitted_count, last_pt)`` where ``last_pt``
+        is None if no stitch coordinate was emitted.
+    """
     primary = PrimitiveBucket()
     dimmed = PrimitiveBucket()
     emitted = 0
@@ -433,7 +438,8 @@ def draw_dashed_jumps(
     if not jump_segments:
         return
     safe_scale = max(scale, 1e-6)
-    # Qt dash patterns scale in multiples of pen_w_mm, so enforcing min_stroke_mm fixes dash gaps too.
+    # Qt dash patterns scale in multiples of pen_w_mm, so enforcing
+    # min_stroke_mm fixes dash gaps too.
     pen_w_mm = max(min_stroke_mm, 1.2 / safe_scale)
     color = TRIMLESS_JUMP_COLOR if trimless else TRIM_JUMP_COLOR
     dash_pattern = list(TRIMLESS_JUMP_DASH_PATTERN if trimless else TRIM_JUMP_DASH_PATTERN)
@@ -536,7 +542,8 @@ def draw_color_blocks(
         if prev_blk is not None and prev_end is not None:
             first_run = next((run for run in curr_blk.runs if run.stitches), None)
             dist = math.hypot(curr_start[0] - prev_end[0], curr_start[1] - prev_end[1])
-            # Coalesced blocks set layer_uuid=None, so also check trims, JUMP commands, and distance.
+            # Coalesced blocks set layer_uuid=None, so also check trims, JUMP
+            # commands, and distance.
             has_jump = (
                 (
                     first_run is not None

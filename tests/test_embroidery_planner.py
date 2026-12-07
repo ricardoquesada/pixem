@@ -180,7 +180,8 @@ class TestStitchPlanner(unittest.TestCase):
                         Rect(0, 1),
                     ]
                 else:
-                    # Path along bottom edge connects BL->BR exits seamlessly (<= 0.35 mm) across fills.
+                    # Path along bottom edge connects BL->BR exits seamlessly
+                    # (<= 0.35 mm) across fills.
                     path_y = 0 if method == "contour_fill" else 1
                     route = [
                         Rect(0, 0),
@@ -228,7 +229,8 @@ class TestStitchPlanner(unittest.TestCase):
         self.assertEqual(second_run.stitches[0].command, StitchCommand.JUMP)
         self.assertEqual(second_run.stitches[1].command, StitchCommand.STITCH)
 
-        # Single pixel with tie-in (2) + 5 stitches, jump (1) + 5 stitches + tie-off (2): no gap lock
+        # Single pixel with tie-in (2) + 5 stitches, jump (1) + 5 stitches +
+        # tie-off (2): no gap lock.
         self.assertEqual(stats.total_stitches, 14)
 
         # Custom larger threshold (5.0 mm) retains a ~4.24 mm gap inside Band 2
@@ -324,7 +326,7 @@ class TestStitchPlanner(unittest.TestCase):
         self.assertEqual(stats.color_changes, 2)
 
     def test_ep05_layer_visibility_opacity_rotation_and_text_layer(self) -> None:
-        """EP-05: Hidden/zero-opacity layers skip; partial opacity, rotation, and TextLayer stitch."""
+        """EP-05: Hidden/zero-opacity layers skip; partial opacity, rotation, & text stitch."""
         p_vis = Partition(name="vis", color="#112233", route=[Rect(0, 0), Rect(1, 0)])
         vis_full = _make_image_layer(
             name="vis_full",
@@ -470,8 +472,9 @@ class TestStitchPlanner(unittest.TestCase):
         self.assertGreater(s2.total_stitches, s1.total_stitches)
 
     def test_ep08_neighbor_aware_cross_layer_locks_and_coalesce_parity(self) -> None:
-        """EP-08: Cross-layer same-color boundaries honor Bands 1/2/3 & preserve 1:1 stitch count."""
-        # Single cross_stitch Rect(0, 0) (1.5 mm px) starts at (0.12, 1.38) and ends at (0.12, 0.12)
+        """EP-08: Cross-layer same-color boundaries honor Bands 1/2/3 & stitch parity."""
+        # Single cross_stitch Rect(0, 0) (1.5 mm px) starts at (0.12, 1.38) and
+        # ends at (0.12, 0.12).
         p_l1 = Partition(name="p1", color="#FF0000", route=[Rect(0, 0)])
         l1 = _make_image_layer(
             name="l1",
@@ -480,7 +483,8 @@ class TestStitchPlanner(unittest.TestCase):
             partitions={"p1": p_l1},
         )
 
-        # Case A: Band 1 across two #FF0000 layers (adjacent cell directly above at y=-1.5 -> gap=0.24 mm)
+        # Case A: Band 1 across two #FF0000 layers (adjacent cell directly
+        # above at y=-1.5 -> gap=0.24 mm).
         p_l2_band1 = Partition(name="p2", color="#FF0000", route=[Rect(0, 0)])
         l2_band1 = _make_image_layer(
             name="l2_b1",
@@ -710,7 +714,8 @@ class TestStitchPlanner(unittest.TestCase):
         self.assertEqual(len(warnings_257), 2)
         self.assertIn("export will fail", warnings_257[1])
 
-        # Case E: Overriding hoop_size_mm in collect_stitch_plan_warnings suppresses stale hoop warning
+        # Case E: Overriding hoop_size_mm in collect_stitch_plan_warnings
+        # suppresses stale hoop warning.
         overridden = collect_stitch_plan_warnings(
             plan_256, stats=stats_256, hoop_size_mm=(50.0, 50.0)
         )
@@ -722,7 +727,10 @@ class TestStitchPlanner(unittest.TestCase):
         # never duplicate or contradict overridden stats/hoop, while custom warnings deduplicate.
         plan_130.warnings.extend(
             [
-                "Design exceeds hoop (50.0 x 50.0 mm); all stitches were preserved without clipping.",
+                (
+                    "Design exceeds hoop (50.0 x 50.0 mm); all stitches were"
+                    " preserved without clipping."
+                ),
                 "Custom structural warning",
                 "Custom structural warning",
             ]

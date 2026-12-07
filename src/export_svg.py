@@ -92,9 +92,8 @@ class ExportToSvg:
             f'inkstitch:fill_underlay="{embroidery_params.fill_underlay}" '
         )
         if embroidery_params.min_jump_stitch_length_mm > 0.0:
-            file.write(
-                f'inkstitch:min_jump_stitch_length_mm="{embroidery_params.min_jump_stitch_length_mm}" '
-            )
+            min_jump = embroidery_params.min_jump_stitch_length_mm
+            file.write(f'inkstitch:min_jump_stitch_length_mm="{min_jump}" ')
         file.write("/>\n")
 
     def _write_path_to_svg(
@@ -133,9 +132,8 @@ class ExportToSvg:
             'inkstitch:lock_start="half_stitch" '
         )
         if embroidery_params.min_jump_stitch_length_mm > 0.0:
-            file.write(
-                f'inkstitch:min_jump_stitch_length_mm="{embroidery_params.min_jump_stitch_length_mm}" '
-            )
+            min_jump = embroidery_params.min_jump_stitch_length_mm
+            file.write(f'inkstitch:min_jump_stitch_length_mm="{min_jump}" ')
         file.write("/>\n")
 
     def _write_svg_header(self, file: TextIO) -> None:

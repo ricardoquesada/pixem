@@ -640,7 +640,7 @@ class State(QObject):
         self.layer_property_changed.emit(layer)
 
     def _set_layer_embroidery_params(self, layer: Layer, params: EmbroideryParameters) -> None:
-        """Applies deep-copied embroidery parameters and emits ``layer_embroidery_params_changed``."""
+        """Applies deep-copied embroidery parameters and emits layer params signal."""
         if layer.uuid not in self._layers:
             logger.error(
                 "Cannot set embroidery params. Layer %s does not belong to this state",

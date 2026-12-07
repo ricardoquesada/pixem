@@ -61,10 +61,10 @@ class TestLayer(unittest.TestCase):
         self.assertEqual(data["properties"]["name"], "Serialized Layer")
         self.assertEqual(data["properties"]["opacity"], 0.8)
 
-        # Test creation from dict
-        # Note: from_dict requires a slightly different structure or logic depending on implementation
-        # Looking at layer.py: from_dict(cls, d: dict) -> Self
-        # It seems from_dict might need 'image' path or data which is not in the simple dict we just got?
+        # Test creation from dict.
+        # from_dict requires a slightly different structure or logic depending
+        # on implementation (see layer.py: from_dict(cls, d: dict) -> Self).
+        # It may need an 'image' path or data absent from the simple dict above.
         # Let's check layer.py again.
         # layer.py:70: from_dict(cls, d: dict) -> Self
         # It creates a new instance.
@@ -157,7 +157,7 @@ class TestLayer(unittest.TestCase):
         self.assertEqual(flipped_part_v.route[1], Path([Point(1, 9), Point(2, 8)]))
 
     def test_image_layer_missing_file_raises_value_error(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, r"Invalid image"):
             ImageLayer("/nonexistent/path/missing.png")
 
 

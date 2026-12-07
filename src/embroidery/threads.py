@@ -137,7 +137,8 @@ def hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
 @lru_cache(maxsize=1024)
 def _match_default_pec_cached(norm_hex: str) -> ThreadSpec:
     """Find the nearest Brother PEC thread using a bounded module-level LRU cache."""
-    # Keep cache at module level so ThreadMatcher instances stay lightweight and garbage-collectible.
+    # Keep cache at module level so ThreadMatcher instances stay lightweight
+    # and garbage-collectible.
     target = Color(norm_hex)
     best_spec = BROTHER_PEC_THREADS[0]
     best_de = float("inf")

@@ -76,8 +76,8 @@ class MainThreadGcScheduler(QObject):
     unreachable cycles safely on the main GUI thread every ``interval_ms``.
     """
 
-    def __init__(self, parent: QObject | None = None, interval_ms: int = 5000) -> None:
-        """Initialize the scheduler and acquire the main-thread GC guard.
+    def __init__(self, parent: QObject | None = None, interval_ms: int = 5000):
+        """Initializes the scheduler and acquires the main-thread GC guard.
 
         Args:
             parent: Optional Qt parent ``QObject`` (typically ``MainWindow``).

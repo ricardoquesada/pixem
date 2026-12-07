@@ -1,6 +1,10 @@
 # Pixem
 # Copyright 2026 - Ricardo Quesada
-"""Tests for Pixem UX features: rulers, Space+Drag, nudging, peek, shuttles, Follow Needle, inspector, DnD, and menus."""
+"""Tests for Pixem UX features.
+
+Covers rulers, Space+Drag panning, nudging, peek, shuttles, Follow Needle,
+stitch inspector, drag-and-drop, and context menus.
+"""
 
 from __future__ import annotations
 
@@ -307,11 +311,24 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
     def setUp(self) -> None:
         self.prefs = _HermeticPrefs()
         self._patchers = [
-            patch.object(state_mod, "get_global_preferences", return_value=self.prefs),
-            patch.object(canvas_mod, "get_global_preferences", return_value=self.prefs),
-            patch.object(document_mod, "get_global_preferences", return_value=self.prefs),
-            patch.object(main_window_mod, "get_global_preferences", return_value=self.prefs),
-            patch.object(partition_dialog_mod, "get_global_preferences", return_value=self.prefs),
+            patch.object(
+                state_mod, "get_global_preferences", autospec=True, return_value=self.prefs
+            ),
+            patch.object(
+                canvas_mod, "get_global_preferences", autospec=True, return_value=self.prefs
+            ),
+            patch.object(
+                document_mod, "get_global_preferences", autospec=True, return_value=self.prefs
+            ),
+            patch.object(
+                main_window_mod, "get_global_preferences", autospec=True, return_value=self.prefs
+            ),
+            patch.object(
+                partition_dialog_mod,
+                "get_global_preferences",
+                autospec=True,
+                return_value=self.prefs,
+            ),
         ]
         for p in self._patchers:
             p.start()
@@ -574,9 +591,12 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
         self.assertIn("Edit Text...", [a.text() for a in tmenu.actions() if not a.isSeparator()])
 
         emitted_ctx: list[str | None] = []
-        probe = lambda _gpos, luuid: emitted_ctx.append(luuid)
+
+        def _record_ctx(_gpos, luuid) -> None:
+            emitted_ctx.append(luuid)
+
         doc.canvas.canvas_context_menu_requested.disconnect(win._on_canvas_context_menu)
-        doc.canvas.canvas_context_menu_requested.connect(probe)
+        doc.canvas.canvas_context_menu_requested.connect(_record_ctx)
         layer_px = QPoint(
             round((layer.position.x() + 1.0) * scale),
             round((layer.position.y() + 1.0) * scale),
@@ -587,7 +607,7 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
             doc.canvas.mapToGlobal(layer_px),
         )
         doc.canvas.contextMenuEvent(ctx_ev)
-        doc.canvas.canvas_context_menu_requested.disconnect(probe)
+        doc.canvas.canvas_context_menu_requested.disconnect(_record_ctx)
         doc.canvas.canvas_context_menu_requested.connect(win._on_canvas_context_menu)
         self.assertEqual(emitted_ctx, [layer.uuid])
 

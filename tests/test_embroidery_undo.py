@@ -198,7 +198,8 @@ class TestEmbroideryUndo(unittest.TestCase):
                         raw_ep.get("cross_stitch_passes", 1),
                     )
 
-        # Forward-compatibility: unknown keys in StateProperties, LayerProperties, and EmbroideryParameters
+        # Forward-compatibility: unknown keys in StateProperties, LayerProperties,
+        # and EmbroideryParameters.
         base_state = State()
         base_layer = _make_solid_layer()
         base_state.add_layer(base_layer)
@@ -229,7 +230,7 @@ class TestEmbroideryUndo(unittest.TestCase):
         self.assertEqual(reloaded_layer.embroidery_params.cross_stitch_passes, 1)
 
     def test_eu02_embroidery_params_undo_redo_and_signal(self) -> None:
-        """EU-02: set_layer_embroidery_params emits signal cleanly on push/undo/redo and skips no-op."""
+        """EU-02: set_layer_embroidery_params emits on push/undo/redo and skips no-ops."""
         state = State()
         layer = _make_solid_layer()
         state.add_layer(layer)
@@ -461,7 +462,8 @@ class TestEmbroideryUndo(unittest.TestCase):
                 self.assertFalse(window._cross_stitch_passes_spinbox.isEnabled())
                 self.assertAlmostEqual(layer1.embroidery_params.row_spacing_mm, 0.45)
 
-                # 5. Undo updates dock widgets cleanly via layer_embroidery_params_changed without re-pushing.
+                # 5. Undo updates dock widgets cleanly via
+                # layer_embroidery_params_changed without re-pushing.
                 count_before_undo = state1.undo_stack.count()
                 state1.undo_stack.undo()
                 self.assertAlmostEqual(layer1.embroidery_params.row_spacing_mm, 0.35)
@@ -496,7 +498,7 @@ class TestEmbroideryUndo(unittest.TestCase):
                 window.close()
 
     def test_eu07_corrupt_embroidery_params_and_malformed_project_sanitization(self) -> None:
-        """Corrupt project params sanitize on load, malformed TOML returns None, and export opts persist."""
+        """Corrupt params sanitize on load, bad TOML returns None, export opts persist."""
         base_state = State()
         layer = _make_solid_layer()
         base_state.add_layer(layer)

@@ -272,7 +272,7 @@ class Document(QWidget):
 
         if target:
             plan = self._stitch_cache.ensure_up_to_date(self._state)
-            if self._stitch_player._plan is not plan:
+            if self._stitch_player.plan is not plan:
                 self._stitch_player.set_plan(plan)
             self._canvas.stitch_limit = self._stitch_player.current_stitch
         else:

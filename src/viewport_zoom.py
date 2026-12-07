@@ -155,7 +155,12 @@ class ViewportZoomController(QObject):
         self._handle_smart_zoom = handle_smart_zoom
 
     def set_viewport(self, viewport: QWidget | None) -> None:
-        """Set the target ``QScrollArea`` viewport weakly for coordinate mapping."""
+        """Set the target ``QScrollArea`` viewport weakly for coordinate mapping.
+
+        Args:
+            viewport: Target viewport widget, or None to clear the tracked
+                reference.
+        """
         self._viewport_ref = weakref.ref(viewport) if viewport is not None else None
 
     def attach(self, widget: QWidget | None) -> None:
@@ -166,7 +171,7 @@ class ViewportZoomController(QObject):
 
         Args:
             widget: Target widget (typically the zoomed content widget or its
-                enclosing ``QScrollArea.viewport()``).
+                enclosing ``QScrollArea.viewport()``), or None for a no-op.
         """
         if widget is None or widget in self._attached_widgets:
             return

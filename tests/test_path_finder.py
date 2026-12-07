@@ -121,8 +121,10 @@ class TestPathFinder(unittest.TestCase):
         # (3,1) is NOT vertex of pixel (1,1)
 
         # Start pixel is defined by first point in path usually?
-        # remove_redundant_points_from_start_and_end_nodes infers start pixel from node_path[0]
-        # Wait, the method says: "Define the vertices for the start and end pixels based on the path"
+        # remove_redundant_points_from_start_and_end_nodes infers the start
+        # pixel from node_path[0].
+        # Wait, the method says:
+        # "Define the vertices for the start and end pixels based on the path"
         # sx, sy = node_path[0] implies start pixel is at x=sx, y=sy?
         # Actually logic is: start_pixel_vertices = (sx, sy) ... (sx+1, sy+1).
         # This assumes node_path[0] IS the top-left of the start pixel.
@@ -178,7 +180,12 @@ class TestPathFinder(unittest.TestCase):
             img = QImage(size, size, QImage.Format_ARGB32)
             img.fill(QColor("red"))
             pf = PathFinder(img)
-            rects = [Rect(x, y) for y in range(size) for x in range(size)]
+            rects: list[Rect] = []
+            expected_coords: set[tuple[int, int]] = set()
+            for y in range(size):
+                for x in range(size):
+                    rects.append(Rect(x, y))
+                    expected_coords.add((x, y))
             rng.shuffle(rects)
 
             optimized = pf.optimize_route(self.color_int, rects)
@@ -186,7 +193,7 @@ class TestPathFinder(unittest.TestCase):
             self.assertTrue(all(isinstance(s, Rect) for s in optimized))
 
             out_coords = [(r.x, r.y) for r in optimized]
-            self.assertEqual(set(out_coords), {(x, y) for y in range(size) for x in range(size)})
+            self.assertEqual(set(out_coords), expected_coords)
             for a, b in pairwise(out_coords):
                 self.assertEqual(abs(b[0] - a[0]) + abs(b[1] - a[1]), 1)
 
@@ -197,12 +204,11 @@ class TestPathFinder(unittest.TestCase):
         pf = PathFinder(img)
 
         black = 0x000000
-        rects = [
-            Rect(x, y)
-            for y in range(img.height())
-            for x in range(img.width())
-            if pf.get_pixel_color(x, y) == black
-        ]
+        rects: list[Rect] = []
+        for y in range(img.height()):
+            for x in range(img.width()):
+                if pf.get_pixel_color(x, y) == black:
+                    rects.append(Rect(x, y))
         self.assertGreater(len(rects), 0)
 
         optimized = pf.optimize_route(black, rects)
@@ -210,12 +216,11 @@ class TestPathFinder(unittest.TestCase):
         self.assertEqual(len(out_rects), len(rects))
         self.assertEqual({(r.x, r.y) for r in out_rects}, {(r.x, r.y) for r in rects})
 
-        path_steps = sum(
-            abs(b.x - a.x) + abs(b.y - a.y)
-            for s in optimized
-            if isinstance(s, Path)
-            for a, b in pairwise(s.path)
-        )
+        path_steps = 0
+        for s in optimized:
+            if isinstance(s, Path):
+                for a, b in pairwise(s.path):
+                    path_steps += abs(b.x - a.x) + abs(b.y - a.y)
         # Legacy baseline was 263 steps; require > 50% reduction (< 130 steps).
         self.assertLess(path_steps, 130)
 
@@ -446,7 +451,8 @@ class TestPathFinder(unittest.TestCase):
         out_rects = [s for s in optimized if isinstance(s, Rect)]
         self.assertEqual({(r.x, r.y) for r in out_rects}, {(1, 1), (3, 1), (3, 2), (5, 1)})
 
-        # Every emitted Path must start at a corner of preceding Rect and end at a corner of next Rect.
+        # Every emitted Path must start at a corner of preceding Rect and end at
+        # a corner of next Rect.
         for i, shape in enumerate(optimized):
             if isinstance(shape, Path):
                 prev_rect = optimized[i - 1]

@@ -686,7 +686,8 @@ class StitchPlanCache(QObject):
             if not math.isfinite(key.zoom) or key.zoom <= 0.0:
                 continue
 
-            # Prefer minimal log-scale distance; break ties in favor of downscaling (>= target_zoom).
+            # Prefer minimal log-scale distance; break ties in favor of
+            # downscaling (>= target_zoom).
             log_dist = abs(math.log(key.zoom / target_zoom))
             upscale_penalty = 0 if key.zoom >= target_zoom else 1
             score = (log_dist, upscale_penalty)

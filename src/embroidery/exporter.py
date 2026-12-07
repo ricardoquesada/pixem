@@ -39,7 +39,8 @@ from .model import (
 from .running import generate_lock_stitches
 from .threads import ThreadMatcher
 
-# Capture the process umask once on module import rather than mutating process-wide umask per export.
+# Capture the process umask once on module import rather than mutating
+# process-wide umask per export.
 _STARTUP_UMASK = os.umask(0o022)
 os.umask(_STARTUP_UMASK)
 _DEFAULT_EXPORT_FILE_MODE = 0o666 & ~_STARTUP_UMASK
@@ -291,7 +292,12 @@ def _emit_pec_lock_points(
     last_needle_mm: tuple[float, float] | None,
     prev_needle_mm: tuple[float, float] | None,
 ) -> tuple[tuple[int, int] | None, tuple[float, float] | None, tuple[float, float] | None]:
-    """Emit deduplicated lock needle drops for PEC/PES long trimless jumps."""
+    """Emit deduplicated lock needle drops for PEC/PES long trimless jumps.
+
+    Returns:
+        Updated ``(last_needle_xy, last_needle_mm, prev_needle_mm)`` state
+        tuple; elements remain None until a stitch is emitted.
+    """
     for x_mm, y_mm in points_mm:
         lx, ly = _mm_to_units(x_mm, y_mm, origin_mm)
         if last_needle_xy is not None and (lx, ly) == last_needle_xy:

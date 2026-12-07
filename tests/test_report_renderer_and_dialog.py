@@ -529,7 +529,8 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
             export_report_pdf(zero_pdf, portrait_data, zero_opts)
             self.assertTrue(zero_pdf.read_bytes().startswith(b"%PDF-"))
 
-        # (c) Rotated & unrotated multi-tile template indicators, header overlap, and 5 mm margin callouts
+        # (c) Rotated & unrotated multi-tile template indicators, header overlap,
+        # and 5 mm margin callouts.
         # Design 400 x 360 so rotated (2x2=4) strictly beats unrotated (3x2=6).
         matcher = ThreadMatcher()
         rot_plan = StitchPlan(
@@ -719,8 +720,10 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
         )
         self.assertNotEqual(bytes(img_ghost_on.bits()), bytes(img_ghost_off.bits()))
 
-        # Stop #1 thumbnail box is x in [18, 36] mm, y in [34.5, 52.5] mm (row 0 after 16 mm subheader).
-        # Stop #2 lies near bottom of design, so bottom half of Stop #1 thumbnail shows faint ghost only.
+        # Stop #1 thumbnail box is x in [18, 36] mm, y in [34.5, 52.5] mm
+        # (row 0 after 16 mm subheader).
+        # Stop #2 lies near bottom of design, so bottom half of Stop #1
+        # thumbnail shows faint ghost only.
         px_150 = 150.0 / 25.4
         tx0 = round(19.5 * px_150)
         tx1 = round(34.5 * px_150)
@@ -733,7 +736,8 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
                 if pixel_color != img_ghost_off.pixelColor(x, y):
                     ghost_diff_colors.append(pixel_color)
         self.assertGreater(len(ghost_diff_colors), 5)
-        # Faint ~14% opacity gray over #f9fafb stays very light (RGB >= 200), not full-strength dark stroke.
+        # Faint ~14% opacity gray over #f9fafb stays very light (RGB >= 200),
+        # not full-strength dark stroke.
         self.assertTrue(
             all(c.red() >= 200 and c.green() >= 200 and c.blue() >= 200 for c in ghost_diff_colors)
         )
@@ -752,7 +756,7 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
         self.assertFalse(null_logo_img.isNull())
 
     def test_fit_point_size_prevents_elision_for_header_labels(self) -> None:
-        """Header auto-fit shrinks wide text so _elide_text preserves Overlap & Rotated labels."""
+        """Header auto-fit shrinks wide text so _elide_text keeps Overlap & Rotated labels."""
         sample = "Tile R1C1 of 2x2 · Overlap 10 mm · Rotated 90° CW"
         probe_img = QImage(800, 100, QImage.Format.Format_ARGB32)
         base_font = report_renderer._make_font(7.8, bold=True)
@@ -776,7 +780,7 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
         self.assertIn("Rotated 90° CW", elided)
 
     def test_rr04_offcenter_crest_hoop_center_crosshair_unclipped(self) -> None:
-        """RR-04b: Off-center crest with hoop_center & hidden hoop keeps origin & ↑ TOP unclipped."""
+        """RR-04b: Off-center crest keeps hoop_center origin and ↑ TOP unclipped."""
         p_rect = build_page_layout("letter", "portrait").paintRect(
             build_page_layout("letter", "portrait").Unit.Millimeter
         )
@@ -872,7 +876,7 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
         self.assertLess(origin_color.red(), 200)
 
     def test_rr05_qprinter_page_range_filtering(self) -> None:
-        """RR-05: QPrinter.PrintRange.PageRange filters pages, newPage() calls, and clamps bounds."""
+        """RR-05: QPrinter PageRange filters pages, newPage() calls, and clamps bounds."""
         plan = _make_multi_block_plan(count=15)  # 1 overview + 2 color + 1 template = 4 pages
         opts = ReportOptions(project_title="Page Range Test")
         data = build_report_data(plan, opts, generated_date_iso="2026-12-06")
@@ -1138,7 +1142,8 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
             xform = report_renderer._build_mm_viewport_transform(
                 target_rect_px, tile.world_rect_mm, px_per_mm, px_per_mm, 1.0
             )
-            # Probe a short horizontal/vertical band around the expected top/bottom/left/right hoop edges.
+            # Probe a short horizontal/vertical band around the expected
+            # top/bottom/left/right hoop edges.
             sample_x_mm = hx0 + 0.20 * (hx1 - hx0)
             sample_y_mm = hy0 + 0.20 * (hy1 - hy0)
             probe_x = round(xform.map(QPointF(sample_x_mm, hy0)).x())
@@ -1466,7 +1471,7 @@ class TestEmbroideryReportDialog(unittest.TestCase):
 
     def test_dl01_dialog_controls_debounce_print_range_pdf_and_teardown(self) -> None:
         plan = _make_multi_block_plan(count=14)
-        with _isolated_preferences() as (prefs, _ini_path):
+        with _isolated_preferences() as (prefs, ini_path):
             # (a) Printerless CI fallback when QPrinter.isValid() is False
             with patch.object(QPrinter, "isValid", autospec=True, return_value=False):
                 fallback_dialog = EmbroideryReportDialog(
@@ -1488,7 +1493,7 @@ class TestEmbroideryReportDialog(unittest.TestCase):
                 project_title="Sunflower",
                 default_origin_mode="design_center",
                 default_snap_to_pec=False,
-                default_pdf_path="/tmp/sunflower.pixem",
+                default_pdf_path=str(Path(ini_path).with_name("sunflower.pixem")),
                 preferences=prefs,
             )
             try:

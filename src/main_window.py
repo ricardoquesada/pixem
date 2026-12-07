@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, override
 
 from coloraide import Color
 from PySide6.QtCore import (
+    QMimeData,
     QObject,
     QPoint,
     QPointF,
@@ -1551,7 +1552,7 @@ class MainWindow(QMainWindow):
         self._update_embroidery_ui_state()
 
     def _maybe_abort_operation_if_dirty(self, doc: Document) -> bool:
-        """Checks if there are unsaved changes in a document and asks the user for confirmation to proceed.
+        """Checks for unsaved changes in ``doc`` and asks whether to proceed.
 
         Returns:
             True if the operation should be aborted, False otherwise.
@@ -2160,12 +2161,7 @@ class MainWindow(QMainWindow):
         """Slot to open the preferences dialog."""
         dialog = PreferenceDialog()
         try:
-            if dialog.exec() == QDialog.Accepted and self.state:
-                # If global preferences changed, we might need to update the canvas if it uses global prefs
-                # But Canvas listens to signals, so it should be fine.
-                # However, if we want to enforce state hoop size from global (legacy behavior?), we might need logic here.
-                # But now State has its own hoop size.
-                pass
+            dialog.exec()
         finally:
             dispose_dialog(dialog)
 
@@ -2705,8 +2701,9 @@ class MainWindow(QMainWindow):
             f"{coord_text}  |  {stitch_text}" if coord_text else stitch_text
         )
 
-    @staticmethod
-    def _extract_droppable_paths(mime_data) -> list[str]:
+    @classmethod
+    def _extract_droppable_paths(cls, mime_data: QMimeData | None) -> list[str]:
+        """Returns local file paths from ``mime_data`` with supported extensions."""
         if mime_data is None or not mime_data.hasUrls():
             return []
         valid: list[str] = []
@@ -2947,7 +2944,12 @@ class MainWindow(QMainWindow):
         self._update_stitch_telemetry_label()
 
     def _flush_active_stitch_plan(self) -> StitchPlan | None:
-        """Synchronously flush dirty stitch layers and sync player & status-bar telemetry."""
+        """Synchronously flush dirty stitch layers and sync player & status-bar telemetry.
+
+        Returns:
+            The flushed ``StitchPlan``, or None if no active document or state
+            is loaded.
+        """
         doc = self.active_document
         if self.state is None or doc is None:
             return None
@@ -3762,10 +3764,11 @@ class MainWindow(QMainWindow):
                     px = pt.get("x")
                     py = pt.get("y")
                     if not (_is_finite_number(px) and _is_finite_number(py)):
-                        return (
-                            None,
-                            f"Path point {pt_idx} at index {idx} must have finite 'x' and 'y' coordinates",
+                        error_msg = (
+                            f"Path point {pt_idx} at index {idx} must have finite 'x' and 'y'"
+                            " coordinates"
                         )
+                        return None, error_msg
                     points.append(Point(float(px), float(py)))
                 shapes.append(Path(points))
             else:

@@ -205,6 +205,11 @@ class StitchPlayerWidget(QFrame):
         self._sync_controls_enabled()
         self._update_readout()
 
+    @property
+    def plan(self) -> StitchPlan | None:
+        """The currently loaded stitch plan, or None if unset."""
+        return self._plan
+
     def _build_transport_buttons(self, layout: QHBoxLayout) -> None:
         """Creates transport buttons and connects them to playback slots."""
         self._start_btn = QPushButton("|<")

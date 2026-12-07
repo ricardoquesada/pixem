@@ -9,6 +9,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
 from PySide6.QtGui import QColor, QImage
 
+import state as state_mod
 from layer import Layer
 from partition import Partition
 from shape import Rect
@@ -175,7 +176,9 @@ class TestState(unittest.TestCase):
             self.assertFalse(self.state.undo_stack.isClean())
 
             # Mid-write failure does not corrupt existing target file.
-            with patch("state.toml.dump", side_effect=RuntimeError("boom")):
+            with patch.object(
+                state_mod.toml, "dump", autospec=True, side_effect=RuntimeError("boom")
+            ):
                 self.assertFalse(self.state.save_to_filename(target))
 
             with open(target, encoding="utf-8") as f:
