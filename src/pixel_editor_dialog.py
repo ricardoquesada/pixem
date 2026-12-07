@@ -12,9 +12,11 @@ from PySide6.QtGui import (
     QAction,
     QBrush,
     QColor,
+    QFocusEvent,
     QGuiApplication,
     QIcon,
     QImage,
+    QKeyEvent,
     QKeySequence,
     QMouseEvent,
     QPainter,
@@ -125,6 +127,7 @@ class PixelImageWidget(QWidget):
         self._is_drawing = False
         self._image_before_stroke: QImage | None = None
         self._pan_last_pos: QPointF | None = None
+        self._space_held = False
         self._hover_pos: QPoint | None = None
 
         self.setMouseTracking(True)
@@ -322,7 +325,9 @@ class PixelImageWidget(QWidget):
 
     @override
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.MiddleButton:
+        if event.button() == Qt.MouseButton.MiddleButton or (
+            event.button() == Qt.MouseButton.LeftButton and self._space_held
+        ):
             self._pan_last_pos = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
@@ -350,10 +355,11 @@ class PixelImageWidget(QWidget):
 
     @override
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        if event.buttons() & Qt.MouseButton.MiddleButton and self._pan_last_pos is not None:
-            scroll_area = self
-            while scroll_area and not isinstance(scroll_area, QScrollArea):
-                scroll_area = scroll_area.parent()
+        is_panning = (event.buttons() & Qt.MouseButton.MiddleButton) or (
+            (event.buttons() & Qt.MouseButton.LeftButton) and self._space_held
+        )
+        if is_panning and self._pan_last_pos is not None:
+            scroll_area = self._find_parent_scroll_area()
             if isinstance(scroll_area, QScrollArea):
                 delta = event.position() - self._pan_last_pos
                 h_bar = scroll_area.horizontalScrollBar()
@@ -380,9 +386,16 @@ class PixelImageWidget(QWidget):
 
     @override
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.MiddleButton:
+        if event.button() == Qt.MouseButton.MiddleButton or (
+            event.button() == Qt.MouseButton.LeftButton
+            and self._pan_last_pos is not None
+            and self._space_held
+        ):
             self._pan_last_pos = None
-            self.unsetCursor()
+            if self._space_held:
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            else:
+                self.unsetCursor()
             event.accept()
             return
 
@@ -395,6 +408,34 @@ class PixelImageWidget(QWidget):
                     dialog.undo_stack.push(command)
             self._image_before_stroke = None
             event.accept()
+
+    @override
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Space:
+            if not event.isAutoRepeat():
+                self._space_held = True
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    @override
+    def keyReleaseEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Space:
+            if not event.isAutoRepeat():
+                self._space_held = False
+                if self._pan_last_pos is None:
+                    self.unsetCursor()
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
+
+    @override
+    def focusOutEvent(self, event: QFocusEvent) -> None:
+        self._space_held = False
+        self._pan_last_pos = None
+        self.unsetCursor()
+        super().focusOutEvent(event)
 
     @override
     def wheelEvent(self, event: QWheelEvent) -> None:

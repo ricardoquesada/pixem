@@ -25,6 +25,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QAction,
     QColor,
+    QFocusEvent,
     QGuiApplication,
     QIcon,
     QImage,
@@ -270,6 +271,7 @@ class ImageWidget(QWidget):
 
         self._zoom_factor: float = PAINT_SCALE_FACTOR
         self._pan_last_pos = None
+        self._space_held = False
 
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._update_widget_size()
@@ -423,8 +425,31 @@ class ImageWidget(QWidget):
         elif key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
             self.delete_selection()
             event.accept()
+        elif key == Qt.Key.Key_Space:
+            if not event.isAutoRepeat():
+                self._space_held = True
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            event.accept()
         else:
             super().keyPressEvent(event)
+
+    @override
+    def keyReleaseEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Space:
+            if not event.isAutoRepeat():
+                self._space_held = False
+                if self._pan_last_pos is None:
+                    self.unsetCursor()
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
+
+    @override
+    def focusOutEvent(self, event: QFocusEvent) -> None:
+        self._space_held = False
+        self._pan_last_pos = None
+        self.unsetCursor()
+        super().focusOutEvent(event)
 
     def handle_shift_selection(self, key: Qt.Key) -> None:
         """Updates ordered shape selection when Shift plus an arrow key is pressed.
@@ -767,7 +792,9 @@ class ImageWidget(QWidget):
 
     @override
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.MiddleButton:
+        if event.button() == Qt.MouseButton.MiddleButton or (
+            event.button() == Qt.MouseButton.LeftButton and self._space_held
+        ):
             self._pan_last_pos = event.position().toPoint()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
@@ -811,7 +838,10 @@ class ImageWidget(QWidget):
 
     @override
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        if event.buttons() & Qt.MouseButton.MiddleButton and self._pan_last_pos:
+        is_panning = (event.buttons() & Qt.MouseButton.MiddleButton) or (
+            (event.buttons() & Qt.MouseButton.LeftButton) and self._space_held
+        )
+        if is_panning and self._pan_last_pos is not None:
             scroll_area = self._partition_dialog._scroll_area
             h_bar = scroll_area.horizontalScrollBar()
             v_bar = scroll_area.verticalScrollBar()
@@ -837,9 +867,16 @@ class ImageWidget(QWidget):
 
     @override
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.MiddleButton:
+        if event.button() == Qt.MouseButton.MiddleButton or (
+            event.button() == Qt.MouseButton.LeftButton
+            and self._pan_last_pos is not None
+            and self._space_held
+        ):
             self._pan_last_pos = None
-            self.unsetCursor()
+            if self._space_held:
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            else:
+                self.unsetCursor()
             event.accept()
             return
 
