@@ -132,9 +132,6 @@ logger = logging.getLogger(__name__)
 ICON_SIZE = 22
 _FILTER_EXTENSION_RE = re.compile(r"\*\.([a-z0-9]+)")
 
-# FIXME: Move to a better place
-# Matches "100%", which is the default zoom factor in a new state
-DEFAULT_ZOOM_FACTOR_IDX = 3
 ZOOM_STATUS_PRESETS: tuple[float, ...] = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 12.0)
 DROPPABLE_PROJECT_EXTENSIONS: frozenset[str] = frozenset({".pixemproj"})
 DROPPABLE_IMAGE_EXTENSIONS: frozenset[str] = frozenset(
@@ -1667,7 +1664,8 @@ class MainWindow(QMainWindow):
             self.tr("Open File"),
             "",
             self.tr(
-                "All Supported Files (*.pixemproj *.png *.jpg *.bmp );;Pixem project (*.pixemproj);;All files (*)"
+                "All Supported Files (*.pixemproj *.png *.jpg *.jpeg *.bmp *.webp *.gif);;"
+                "Pixem project (*.pixemproj);;All files (*)"
             ),
             options=options,
         )
@@ -1714,7 +1712,7 @@ class MainWindow(QMainWindow):
         )
         if filename:
             _, ext = os.path.splitext(filename)
-            if ext != ".pixemproj":
+            if ext.lower() != ".pixemproj":
                 filename = filename + ".pixemproj"
             if not self.state.save_to_filename(filename):
                 QMessageBox.critical(
@@ -1904,9 +1902,14 @@ class MainWindow(QMainWindow):
         )
         if filename:
             _, ext = os.path.splitext(filename)
-            if ext != ".svg":
+            if ext.lower() != ".svg":
                 filename = filename + ".svg"
-            self.state.export_to_svg(filename)
+            if not self.state.export_to_svg(filename):
+                QMessageBox.critical(
+                    self,
+                    self.tr("Export Error"),
+                    self.tr("Could not write SVG file:\n{}").format(filename),
+                )
 
     @Slot(QAction)
     def _on_view_mode_action_triggered(self, action: QAction) -> None:
@@ -2006,9 +2009,14 @@ class MainWindow(QMainWindow):
             )
             return
         _, ext = os.path.splitext(filename)
-        if ext != ".png":
+        if ext.lower() != ".png":
             filename = filename + ".png"
-        self.state.export_to_png(filename, image)
+        if not self.state.export_to_png(filename, image):
+            QMessageBox.critical(
+                self,
+                self.tr("Export Error"),
+                self.tr("Could not write PNG file:\n{}").format(filename),
+            )
 
     @Slot()
     def _on_close_project(self) -> None:
@@ -2147,14 +2155,16 @@ class MainWindow(QMainWindow):
         self.restoreGeometry(default_geometry)
         self.restoreState(default_state, prefs.STATE_VERSION)
 
-        self.setGeometry(
-            QStyle.alignedRect(
-                Qt.LayoutDirection.LeftToRight,
-                Qt.AlignmentFlag.AlignCenter,
-                self.size(),
-                QGuiApplication.primaryScreen().geometry(),
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            self.setGeometry(
+                QStyle.alignedRect(
+                    Qt.LayoutDirection.LeftToRight,
+                    Qt.AlignmentFlag.AlignCenter,
+                    self.size(),
+                    screen.geometry(),
+                )
             )
-        )
 
     @Slot()
     def _on_preferences(self) -> None:
@@ -2182,7 +2192,10 @@ class MainWindow(QMainWindow):
         if self.state is None:
             return
         file_name, _ = QFileDialog.getOpenFileName(
-            self, self.tr("Open Image"), "", self.tr("Images (*.png *.jpg *.bmp);;All files (*)")
+            self,
+            self.tr("Open Image"),
+            "",
+            self.tr("Images (*.png *.jpg *.jpeg *.bmp *.webp *.gif);;All files (*)"),
         )
         if file_name:
             try:
@@ -3360,6 +3373,12 @@ class MainWindow(QMainWindow):
     def set_mcp_server_thread(self, server_thread: "McpServerThread") -> None:
         """Registers the background MCP server thread for clean shutdown on close."""
         self._mcp_server_thread = server_thread
+        server_thread.server_error.connect(self._on_mcp_server_error)
+
+    @Slot(str)
+    def _on_mcp_server_error(self, message: str) -> None:
+        self._mcp_server_thread = None
+        QMessageBox.warning(self, self.tr("MCP Server Error"), message)
 
     def setup_mcp_bridge(self, bridge: McpBridge) -> None:
         """Connects main-thread UI slots to signals emitted by the MCP bridge."""
@@ -3397,7 +3416,7 @@ class MainWindow(QMainWindow):
             result = handler()
             if result is not None and not future.done():
                 future.set_result(result)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # Cross-thread Future must receive any main-thread handler exception.
             if not future.done():
                 future.set_exception(exc)
@@ -4119,7 +4138,8 @@ class ParseImageWorker(QRunnable):
         try:
             parser = ImageParser(self.image, self.bg_color)
             self.signals.finished.emit(parser.partitions)
-        except Exception as exc:  # noqa: BLE001 - worker runnable must emit errors across threads
+        except Exception as exc:
+            # Worker runnable must emit errors across threads.
             self.signals.error.emit(str(exc))
 
 

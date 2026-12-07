@@ -205,21 +205,31 @@ class State(QObject):
         self._undo_stack.setClean()
         return True
 
-    def export_to_svg(self, filename: str) -> None:
-        """Exports all project layers to an Ink/Stitch-compatible SVG file.
+    def export_to_svg(self, filename: str) -> bool:
+        """Exports all visible project layers to an Ink/Stitch-compatible SVG file.
 
         Args:
             filename: Destination SVG file path.
+
+        Returns:
+            True if the SVG file was written successfully, False if no visible
+            layers exist or writing fails.
         """
-        if not self._layers:
-            logger.warning("No layers found. Cannot export file")
-            return
+        visible_layers = [layer for layer in self._layers.values() if layer.visible]
+        if not visible_layers:
+            logger.warning("No visible layers found. Cannot export SVG file")
+            return False
 
         exporter = ExportToSvg(filename, self._properties.hoop_size)
-        for layer in self._layers.values():
+        for layer in visible_layers:
             exporter.add_layer(layer)
-        exporter.write_to_svg()
+        try:
+            exporter.write_to_svg()
+        except OSError as exc:
+            logger.error("Failed to write SVG to %s. Error: %s", filename, exc)
+            return False
         self._properties.export_filename = filename
+        return True
 
     def export_to_embroidery(
         self,
@@ -271,19 +281,23 @@ class State(QObject):
             )
         return plan
 
-    def export_to_png(self, filename: str, image: QImage) -> None:
+    def export_to_png(self, filename: str, image: QImage) -> bool:
         """Writes a pre-rendered ``QImage`` to a PNG file.
 
         Args:
             filename: Destination PNG path.
             image: Rendered image to save.
+
+        Returns:
+            True if the PNG file was written successfully, False otherwise.
         """
         writer = QImageWriter(filename)
         writer.setFormat(QByteArray(b"PNG"))
         if writer.write(image):
             logger.info("QImage saved successfully to %s", filename)
-        else:
-            logger.error("Failed to save QImage to %s. Error: %s", filename, writer.errorString())
+            return True
+        logger.error("Failed to save QImage to %s. Error: %s", filename, writer.errorString())
+        return False
 
     def add_layer(self, layer: Layer) -> None:
         """Pushes an undoable command to append ``layer``."""

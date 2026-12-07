@@ -185,6 +185,49 @@ class TestState(unittest.TestCase):
                 self.assertEqual(f.read(), original_content)
             self.assertFalse(self.state.undo_stack.isClean())
 
+    def test_export_to_png_returns_status(self):
+        image = QImage(4, 4, QImage.Format_ARGB32)
+        image.fill(QColor("red"))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ok_path = os.path.join(tmpdir, "out.png")
+            self.assertTrue(self.state.export_to_png(ok_path, image))
+            self.assertTrue(os.path.exists(ok_path))
+
+            missing_path = os.path.join(tmpdir, "missing_dir", "out.png")
+            with self.assertLogs(state_mod.__name__, level="ERROR"):
+                self.assertFalse(self.state.export_to_png(missing_path, image))
+
+    def test_export_to_svg_skips_hidden_layers_and_handles_errors(self):
+        self.state.add_layer(self.layer)
+        self.layer.partitions = {"p1": Partition([Rect(0, 0)], "P1", "#0000ff")}
+
+        hidden_img = QImage(4, 4, QImage.Format_ARGB32)
+        hidden_img.fill(QColor("green"))
+        hidden_layer = Layer(hidden_img)
+        hidden_layer.name = "Hidden Layer"
+        hidden_layer.properties.visible = False
+        hidden_layer.partitions = {"p2": Partition([Rect(1, 1)], "P2", "#00ff00")}
+        self.state.add_layer(hidden_layer)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            svg_path = os.path.join(tmpdir, "visible_only.svg")
+            self.assertTrue(self.state.export_to_svg(svg_path))
+            self.assertEqual(self.state.properties.export_filename, svg_path)
+            with open(svg_path, encoding="utf-8") as f:
+                svg_content = f.read()
+            self.assertIn("Test Layer", svg_content)
+            self.assertNotIn("Hidden Layer", svg_content)
+
+            missing_svg = os.path.join(tmpdir, "missing_dir", "fail.svg")
+            with self.assertLogs(state_mod.__name__, level="ERROR"):
+                self.assertFalse(self.state.export_to_svg(missing_svg))
+            self.assertEqual(self.state.properties.export_filename, svg_path)
+
+            self.layer.properties.visible = False
+            with self.assertLogs(state_mod.__name__, level="WARNING"):
+                self.assertFalse(self.state.export_to_svg(svg_path))
+
 
 if __name__ == "__main__":
     unittest.main()

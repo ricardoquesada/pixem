@@ -19,7 +19,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
 from PySide6.QtCore import QCoreApplication, QSettings
 from PySide6.QtGui import QColor, QImage
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 import canvas
 import main_window
@@ -540,14 +540,56 @@ class TestMcpServer(unittest.TestCase):
     def test_main_window_close_event_stops_mcp_server_thread(self):
         with _isolated_preferences():
             window = MainWindow()
-            mock_thread = create_autospec(McpServerThread, instance=True)
-            window.set_mcp_server_thread(mock_thread)
-
-            window.close()
-            QApplication.processEvents()
+            try:
+                mock_thread = create_autospec(McpServerThread, instance=True)
+                mock_thread.server_error = McpServerThread(McpBridge(), port=8126).server_error
+                window.set_mcp_server_thread(mock_thread)
+            finally:
+                window.close()
+                QApplication.processEvents()
 
         mock_thread.stop.assert_called_once_with()
         self.assertIsNone(window._mcp_server_thread)
+
+    def test_mcp_server_thread_emits_error_when_port_already_in_use(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+            occupied.bind(("127.0.0.1", 0))
+            occupied.listen(1)
+            busy_port = occupied.getsockname()[1]
+
+            server_thread = McpServerThread(McpBridge(), port=busy_port)
+            self.addCleanup(server_thread.stop)
+            errors: list[str] = []
+            server_thread.server_error.connect(errors.append)
+
+            server_thread.start()
+            deadline = time.time() + 5.0
+            while server_thread.isRunning() and time.time() < deadline:
+                QCoreApplication.processEvents()
+                time.sleep(0.02)
+            QCoreApplication.processEvents()
+
+            self.assertFalse(server_thread.isRunning())
+            self.assertEqual(len(errors), 1)
+            self.assertIn(str(busy_port), errors[0])
+
+    def test_main_window_shows_warning_on_mcp_server_error(self):
+        with (
+            _isolated_preferences(),
+            patch.object(QMessageBox, "warning", autospec=True) as mock_warning,
+        ):
+            window = MainWindow()
+            try:
+                mock_thread = create_autospec(McpServerThread, instance=True)
+                mock_thread.server_error = McpServerThread(McpBridge(), port=8126).server_error
+                window.set_mcp_server_thread(mock_thread)
+
+                window._on_mcp_server_error("port busy")
+                mock_warning.assert_called_once()
+                self.assertIsNone(window._mcp_server_thread)
+            finally:
+                window.close()
+                QApplication.processEvents()
 
 
 if __name__ == "__main__":

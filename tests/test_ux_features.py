@@ -24,11 +24,12 @@ from PySide6.QtGui import (
     QDragEnterEvent,
     QDropEvent,
     QFocusEvent,
+    QGuiApplication,
     QImage,
     QKeyEvent,
     QMouseEvent,
 )
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 import canvas as canvas_mod
 import document as document_mod
@@ -290,6 +291,57 @@ class TestRulersAndStitchInspectorUnits(unittest.TestCase):
         self.assertEqual(hit_third_visible.stitch_index, 3)
 
         self.assertIsNone(inspect_stitch_at(plan, 50.0, 50.0, max_distance_mm=1.0))
+
+    def test_inspect_stitch_at_single_stitch_truncation_and_tiebreak(self) -> None:
+        plan = StitchPlan(
+            hoop_size_mm=(100.0, 100.0),
+            blocks=[
+                ColorBlock(
+                    color_hex="#ff0000",
+                    thread=ThreadSpec(hex_color="#ff0000", rgb=(255, 0, 0), name="Red"),
+                    layer_uuid="layer-1",
+                    partition_uuids=("part-1",),
+                    runs=[
+                        StitchRun(
+                            stitches=[Stitch(5.0, 5.0, StitchCommand.STITCH)],
+                            is_underlay=False,
+                            partition_uuid="part-1",
+                        )
+                    ],
+                ),
+                ColorBlock(
+                    color_hex="#0000ff",
+                    thread=ThreadSpec(hex_color="#0000ff", rgb=(0, 0, 255), name="Blue"),
+                    layer_uuid="layer-2",
+                    partition_uuids=("part-2",),
+                    runs=[
+                        StitchRun(
+                            stitches=[
+                                Stitch(20.0, 20.0, StitchCommand.STITCH),
+                                Stitch(24.0, 20.0, StitchCommand.STITCH),
+                            ],
+                            is_underlay=False,
+                            partition_uuid="part-2",
+                        )
+                    ],
+                ),
+            ],
+        )
+
+        single_hit = inspect_stitch_at(plan, 5.2, 5.0, max_distance_mm=1.0)
+        self.assertIsNotNone(single_hit)
+        assert single_hit is not None
+        self.assertEqual(single_hit.stitch_index, 1)
+        self.assertEqual(single_hit.length_mm, 0.0)
+
+        # Limiting a 2-stitch run to 1 stitch leaves its single penetration point.
+        truncated_hit = inspect_stitch_at(plan, 20.1, 20.0, max_distance_mm=1.0, max_stitches=2)
+        self.assertIsNotNone(truncated_hit)
+        assert truncated_hit is not None
+        self.assertEqual(truncated_hit.stitch_index, 2)
+        self.assertEqual(truncated_hit.thread_name, "Blue")
+        self.assertEqual(truncated_hit.length_mm, 0.0)
+        self.assertIsNone(inspect_stitch_at(plan, 23.0, 20.0, max_distance_mm=1.0, max_stitches=2))
 
 
 def _cleanup_window(win: MainWindow) -> None:
@@ -655,6 +707,61 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
 
             self.assertEqual(len(state.layers), before_layers + 1)
             self.assertIsInstance(state.layers[-1], ImageLayer)
+
+    def test_export_dialogs_preserve_uppercase_ext_and_alert_on_failure(self) -> None:
+        state = _make_sample_state()
+        win = MainWindow()
+        self.addCleanup(_cleanup_window, win)
+        win._create_document(state, None)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            png_target = os.path.join(tmpdir, "missing_dir", "SPRITE.PNG")
+            with (
+                patch.object(
+                    QFileDialog,
+                    "getSaveFileName",
+                    autospec=True,
+                    return_value=(png_target, "PNG (*.png)"),
+                ),
+                patch.object(QMessageBox, "critical", autospec=True) as mock_crit,
+            ):
+                win._on_export_to_png_as()
+            mock_crit.assert_called_once()
+            self.assertIn("SPRITE.PNG", mock_crit.call_args.args[2])
+            self.assertNotIn("SPRITE.PNG.png", mock_crit.call_args.args[2])
+
+            svg_target = os.path.join(tmpdir, "missing_dir", "OUT.SVG")
+            with (
+                patch.object(
+                    QFileDialog,
+                    "getSaveFileName",
+                    autospec=True,
+                    return_value=(svg_target, "SVG (*.svg)"),
+                ),
+                patch.object(QMessageBox, "critical", autospec=True) as mock_crit_svg,
+            ):
+                win._on_export_legacy_svg()
+            mock_crit_svg.assert_called_once()
+            self.assertIn("OUT.SVG", mock_crit_svg.call_args.args[2])
+            self.assertNotIn("OUT.SVG.svg", mock_crit_svg.call_args.args[2])
+
+    def test_primary_screen_none_guards_do_not_crash(self) -> None:
+        img = QImage(8, 8, QImage.Format.Format_ARGB32)
+        img.fill(QColor("#ff0000"))
+        part = Partition([Rect(0, 0)], name="Red", color="#ff0000")
+
+        with patch.object(QGuiApplication, "primaryScreen", autospec=True, return_value=None):
+            win = MainWindow()
+            self.addCleanup(_cleanup_window, win)
+            win._on_reset_layout()
+
+            ped = PixelEditorDialog(img)
+            self.addCleanup(ped.close)
+            ped._resize_dialog()
+
+            pd = PartitionDialog(img, part)
+            self.addCleanup(pd.close)
+            pd._resize_dialog()
 
 
 if __name__ == "__main__":

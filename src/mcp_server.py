@@ -70,6 +70,8 @@ class McpBridge(QObject):
 class McpServerThread(QThread):
     """Background ``QThread`` hosting Pixem's FastMCP Streamable HTTP server."""
 
+    server_error = Signal(str)
+
     def __init__(self, bridge: McpBridge, port: int = 8123):
         """Initializes the instance and registers all Pixem MCP tools.
 
@@ -92,7 +94,7 @@ class McpServerThread(QThread):
         try:
             result = await self.bridge.call_main_thread(signal, *args)
             return json.dumps(result)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # MCP boundary catch so tool failures always return structured JSON errors.
             return json.dumps({"success": False, "error": str(exc)})
 
@@ -547,6 +549,19 @@ class McpServerThread(QThread):
                 server.should_exit = True
         try:
             asyncio.run(server.serve())
+        except SystemExit as exc:
+            if exc.code not in (None, 0):
+                logger.error(
+                    "MCP Server failed to start on 127.0.0.1:%d (port may already be in use)",
+                    self.port,
+                )
+                self.server_error.emit(
+                    f"MCP server could not bind to 127.0.0.1:{self.port} "
+                    "(port may already be in use)."
+                )
+        except OSError as exc:
+            logger.error("MCP Server failed on 127.0.0.1:%d: %s", self.port, exc)
+            self.server_error.emit(f"MCP server error on 127.0.0.1:{self.port}: {exc}")
         finally:
             with self._server_lock:
                 self._uvicorn_server = None
