@@ -1345,7 +1345,27 @@ class MainWindow(QMainWindow):
         if doc == self.active_document:
             self._update_window_title()
 
+    def _find_open_document_index(self, filename: str) -> int | None:
+        """Returns the tab index matching ``filename``, or None if not open."""
+        target = os.path.realpath(os.path.abspath(filename))
+        for i in range(self._tab_widget.count()):
+            doc = self._tab_widget.widget(i)
+            if isinstance(doc, Document) and doc.state.project_filename:
+                existing = os.path.realpath(os.path.abspath(doc.state.project_filename))
+                if existing == target:
+                    return i
+        return None
+
     def _open_filename(self, filename: str) -> None:
+        existing_idx = self._find_open_document_index(filename)
+        if existing_idx is not None:
+            self._tab_widget.setCurrentIndex(existing_idx)
+            self.statusBar().showMessage(
+                self.tr("Switched to already open project {}").format(os.path.basename(filename)),
+                3000,
+            )
+            return
+
         try:
             state = State.load_from_filename(filename)
             if state is None:
@@ -1599,25 +1619,37 @@ class MainWindow(QMainWindow):
 
         self._update_embroidery_ui_state()
 
-    def _maybe_abort_operation_if_dirty(self, doc: Document) -> bool:
-        """Checks for unsaved changes in ``doc`` and asks whether to proceed.
+    def _maybe_abort_operation_if_dirty(self, doc: Document | None) -> bool:
+        """Prompts to save, discard, or cancel when ``doc`` has unsaved changes.
+
+        Args:
+            doc: Document being closed, or None (no-op returning False).
 
         Returns:
-            True if the operation should be aborted, False otherwise.
+            True if closing/aborting should be canceled, False if it may proceed.
         """
-        # Returns true if it should abort
-        if doc and not doc.state.undo_stack.isClean():
-            reply = QMessageBox.question(
-                self,
-                self.tr("Warning"),
-                self.tr("Changes will be lost. Continue?"),
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
-            )
-            if reply == QMessageBox.No:
-                # Yes, abort
-                return True
-        return False
+        if doc is None or doc.state.undo_stack.isClean():
+            return False
+
+        project_filename = doc.state.project_filename
+        if project_filename:
+            doc_name = os.path.basename(project_filename)
+        else:
+            doc_name = self.tr("Untitled")
+        reply = QMessageBox.warning(
+            self,
+            self.tr("Unsaved Changes"),
+            self.tr("Save changes to '{}' before closing?").format(doc_name),
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Save,
+        )
+        if reply == QMessageBox.StandardButton.Save:
+            return not self._save_document(doc)
+        if reply == QMessageBox.StandardButton.Discard:
+            return False
+        return True
 
     def _process_double_click_on_layer(self, layer_uuid: str) -> None:
         if self.state is None:
@@ -1737,50 +1769,65 @@ class MainWindow(QMainWindow):
         get_global_preferences().clear_recent_files()
         self._populate_recent_menu()
 
-    @Slot()
-    def _on_save_project(self) -> None:
-        """Slot for saving the current project."""
-        if self.state is None:
-            return
-        filename = self.state.project_filename
+    def _save_document(self, doc: Document) -> bool:
+        """Saves ``doc`` to its existing path, or prompts for one if untitled."""
+        filename = doc.state.project_filename
         if filename is None:
-            self._on_save_project_as()
-            return
-        if not self.state.save_to_filename(filename):
+            return self._save_document_as(doc)
+        if not doc.state.save_to_filename(filename):
             QMessageBox.critical(
                 self,
                 self.tr("Error"),
                 self.tr("Could not save project to {}").format(filename),
             )
+            return False
+        return True
+
+    def _save_document_as(self, doc: Document) -> bool:
+        """Prompts for a destination path and saves ``doc``."""
+        filename, _ = QFileDialog.getSaveFileName(
+            self, self.tr("Save Project"), "", self.tr("Pixem files (*.pixemproj);;All files (*)")
+        )
+        if not filename:
+            return False
+
+        _, ext = os.path.splitext(filename)
+        if ext.lower() != ".pixemproj":
+            filename = f"{filename}.pixemproj"
+        if not doc.state.save_to_filename(filename):
+            QMessageBox.critical(
+                self,
+                self.tr("Error"),
+                self.tr("Could not save project to {}").format(filename),
+            )
+            return False
+
+        if doc is self.active_document:
+            self._update_window_title()
+
+        index = self._tab_widget.indexOf(doc)
+        if index != -1:
+            self._update_tab_title(index)
+
+        get_global_preferences().add_recent_file(filename)
+        self._populate_recent_menu()
+        return True
+
+    @Slot()
+    def _on_save_project(self) -> None:
+        """Slot for saving the current project."""
+        doc = self.active_document
+        if doc is None:
+            return
+        self._save_document(doc)
 
     @Slot()
     def _on_save_project_as(self) -> None:
         """Slot for saving the current project to a new file."""
-        if self.state is None:
+        doc = self.active_document
+        if doc is None:
             return
-        filename, _ = QFileDialog.getSaveFileName(
-            self, self.tr("Save Project"), "", self.tr("Pixem files (*.pixemproj);;All files (*)")
-        )
-        if filename:
-            _, ext = os.path.splitext(filename)
-            if ext.lower() != ".pixemproj":
-                filename = filename + ".pixemproj"
-            if not self.state.save_to_filename(filename):
-                QMessageBox.critical(
-                    self,
-                    self.tr("Error"),
-                    self.tr("Could not save project to {}").format(filename),
-                )
-                return
-            self._update_window_title()
-
-            # Update tab title because filename changed
-            index = self._tab_widget.currentIndex()
-            if index != -1:
-                self._update_tab_title(index)
-
-            get_global_preferences().add_recent_file(filename)
-            self._populate_recent_menu()
+        self._save_document_as(doc)
 
     @Slot()
     def _on_export_embroidery(self) -> None:

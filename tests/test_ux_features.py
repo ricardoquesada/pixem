@@ -954,6 +954,7 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
         self.assertAlmostEqual(layer_b.opacity, 0.4)
         self.assertEqual(win._opacity_slider.value(), 40)
         self.assertEqual(state.undo_stack.count(), 1)
+
         self.assertEqual(state.undo_stack.count(), 0)
         self.assertEqual(layer.position, orig_pos)
         self.assertEqual(layer.pixel_size, orig_pixel_size)
