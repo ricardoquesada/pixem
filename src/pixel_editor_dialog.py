@@ -4,10 +4,11 @@
 
 import logging
 import math
+from collections.abc import Iterator
 from enum import IntEnum, auto
 from typing import override
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal, Slot
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal, Slot
 from PySide6.QtGui import (
     QAction,
     QBrush,
@@ -34,6 +35,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QGroupBox,
     QHBoxLayout,
+    QLabel,
     QListWidget,
     QListWidgetItem,
     QMessageBox,
@@ -54,6 +56,51 @@ MAX_PIXEL_ZOOM_FACTOR = 64.0
 DEFAULT_PIXEL_ZOOM_FACTOR = 16.0
 ZOOM_STEP_FACTOR = 1.25
 ICON_SIZE = 22
+
+
+def _bresenham_line(x0: int, y0: int, x1: int, y1: int) -> Iterator[tuple[int, int]]:
+    """Yields inclusive integer coordinates along a 2D pixel segment.
+
+    Args:
+        x0: Starting pixel X coordinate.
+        y0: Starting pixel Y coordinate.
+        x1: Ending pixel X coordinate.
+        y1: Ending pixel Y coordinate.
+
+    Yields:
+        ``(x, y)`` integer pixel pairs from ``(x0, y0)`` through ``(x1, y1)``.
+    """
+    dx = abs(x1 - x0)
+    dy = abs(y1 - y0)
+    sx = 1 if x0 < x1 else -1
+    sy = 1 if y0 < y1 else -1
+    err = dx - dy
+    cx, cy = x0, y0
+    while True:
+        yield (cx, cy)
+        if cx == x1 and cy == y1:
+            break
+        e2 = 2 * err
+        if e2 > -dy:
+            err -= dy
+            cx += sx
+        if e2 < dx:
+            err += dx
+            cy += sy
+
+
+def _create_checkerboard_brush(size: int = 8) -> QBrush:
+    """Builds a repeating light/dark checkerboard ``QBrush`` for transparent pixels."""
+    pixmap = QPixmap(size * 2, size * 2)
+    painter = QPainter(pixmap)
+    light_color = QColor(240, 240, 240)
+    dark_color = QColor(200, 200, 200)
+    painter.fillRect(0, 0, size, size, light_color)
+    painter.fillRect(size, size, size, size, light_color)
+    painter.fillRect(size, 0, size, size, dark_color)
+    painter.fillRect(0, size, size, size, dark_color)
+    painter.end()
+    return QBrush(pixmap)
 
 
 def _extract_unique_colors(image: QImage) -> list[QColor]:
@@ -103,6 +150,8 @@ class PixelImageWidget(QWidget):
     """A widget for editing a QImage at the pixel level."""
 
     color_picked = Signal(QColor)
+    hover_position_changed = Signal(object, object)
+    zoom_changed = Signal(float)
 
     class Tool(IntEnum):
         """Interactive drawing and sampling tools for the pixel canvas."""
@@ -126,13 +175,20 @@ class PixelImageWidget(QWidget):
         self._show_grid = False
         self._is_drawing = False
         self._image_before_stroke: QImage | None = None
+        self._last_draw_pos: QPoint | None = None
         self._pan_last_pos: QPointF | None = None
         self._space_held = False
         self._hover_pos: QPoint | None = None
+        self._checkerboard_brush = _create_checkerboard_brush()
 
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._update_widget_size()
+
+    @property
+    def zoom_factor(self) -> float:
+        """Current magnification factor of the pixel editor canvas."""
+        return self._zoom_factor
 
     def get_image(self) -> QImage:
         """Returns the current edited QImage."""
@@ -166,6 +222,7 @@ class PixelImageWidget(QWidget):
     def _apply_zoom(self, zoom: float) -> None:
         self._zoom_factor = zoom
         self._update_widget_size()
+        self.zoom_changed.emit(zoom)
 
     def set_zoom_factor(
         self,
@@ -254,19 +311,10 @@ class PixelImageWidget(QWidget):
 
         painter.end()
 
-    def _draw_checkerboard(self, painter: QPainter, rect: QRect, size: int = 8) -> None:
+    def _draw_checkerboard(self, painter: QPainter, rect: QRect) -> None:
         painter.save()
         painter.setPen(Qt.PenStyle.NoPen)
-        pm = QPixmap(size * 2, size * 2)
-        p = QPainter(pm)
-        c1 = QColor(240, 240, 240)
-        c2 = QColor(200, 200, 200)
-        p.fillRect(0, 0, size, size, c1)
-        p.fillRect(size, size, size, size, c1)
-        p.fillRect(size, 0, size, size, c2)
-        p.fillRect(0, size, size, size, c2)
-        p.end()
-        painter.setBrush(QBrush(pm))
+        painter.setBrush(self._checkerboard_brush)
         painter.drawRect(rect)
         painter.restore()
 
@@ -309,10 +357,9 @@ class PixelImageWidget(QWidget):
         painter.drawRect(rect)
         painter.restore()
 
-    def _apply_tool(self, pos: QPoint) -> None:
-        x, y = pos.x(), pos.y()
+    def _apply_tool_at_pixel(self, x: int, y: int) -> bool:
         if x < 0 or x >= self._image.width() or y < 0 or y >= self._image.height():
-            return
+            return False
 
         if self._tool == self.Tool.PENCIL:
             self._image.setPixelColor(x, y, self._active_color)
@@ -321,7 +368,11 @@ class PixelImageWidget(QWidget):
         elif self._tool == self.Tool.COLOR_PICKER:
             color = self._image.pixelColor(x, y)
             self.color_picked.emit(color)
-        self.update()
+        return True
+
+    def _apply_tool(self, pos: QPoint) -> None:
+        if self._apply_tool_at_pixel(pos.x(), pos.y()):
+            self.update()
 
     @override
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -351,37 +402,63 @@ class PixelImageWidget(QWidget):
             pos = event.position()
             x = int(pos.x() / self._zoom_factor)
             y = int(pos.y() / self._zoom_factor)
-            self._apply_tool(QPoint(x, y))
+            self._last_draw_pos = QPoint(x, y)
+            self._apply_tool(self._last_draw_pos)
 
-    @override
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+    def _handle_pan_move(self, event: QMouseEvent) -> bool:
         is_panning = (event.buttons() & Qt.MouseButton.MiddleButton) or (
             (event.buttons() & Qt.MouseButton.LeftButton) and self._space_held
         )
-        if is_panning and self._pan_last_pos is not None:
-            scroll_area = self._find_parent_scroll_area()
-            if isinstance(scroll_area, QScrollArea):
-                delta = event.position() - self._pan_last_pos
-                h_bar = scroll_area.horizontalScrollBar()
-                v_bar = scroll_area.verticalScrollBar()
-                h_bar.setValue(h_bar.value() - delta.x())
-                v_bar.setValue(v_bar.value() - delta.y())
-                self._pan_last_pos = event.position()
-                event.accept()
-                return
+        if not is_panning or self._pan_last_pos is None:
+            return False
+        scroll_area = self._find_parent_scroll_area()
+        if not isinstance(scroll_area, QScrollArea):
+            return False
+        delta = event.position() - self._pan_last_pos
+        h_bar = scroll_area.horizontalScrollBar()
+        v_bar = scroll_area.verticalScrollBar()
+        h_bar.setValue(h_bar.value() - delta.x())
+        v_bar.setValue(v_bar.value() - delta.y())
+        self._pan_last_pos = event.position()
+        event.accept()
+        return True
+
+    def _draw_stroke_to(self, x: int, y: int) -> None:
+        if self._tool in (self.Tool.PENCIL, self.Tool.ERASER) and self._last_draw_pos is not None:
+            changed = False
+            for px, py in _bresenham_line(self._last_draw_pos.x(), self._last_draw_pos.y(), x, y):
+                if self._apply_tool_at_pixel(px, py):
+                    changed = True
+            self._last_draw_pos = QPoint(x, y)
+            if changed:
+                self.update()
+            return
+        self._apply_tool(QPoint(x, y))
+
+    @override
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._handle_pan_move(event):
+            return
 
         pos = event.position()
         x = int(pos.x() / self._zoom_factor)
         y = int(pos.y() / self._zoom_factor)
 
         if 0 <= x < self._image.width() and 0 <= y < self._image.height():
-            self._hover_pos = QPoint(x, y)
+            new_hover: QPoint | None = QPoint(x, y)
         else:
-            self._hover_pos = None
+            new_hover = None
+
+        if new_hover != self._hover_pos:
+            self._hover_pos = new_hover
+            if new_hover is None:
+                self.hover_position_changed.emit(None, None)
+            else:
+                self.hover_position_changed.emit(new_hover.x(), new_hover.y())
         self.update()
 
         if self._is_drawing and event.buttons() & Qt.MouseButton.LeftButton:
-            self._apply_tool(QPoint(x, y))
+            self._draw_stroke_to(x, y)
             event.accept()
 
     @override
@@ -401,6 +478,7 @@ class PixelImageWidget(QWidget):
 
         if event.button() == Qt.MouseButton.LeftButton and self._is_drawing:
             self._is_drawing = False
+            self._last_draw_pos = None
             if self._image_before_stroke is not None and self._image != self._image_before_stroke:
                 dialog = self.window()
                 if isinstance(dialog, PixelEditorDialog):
@@ -410,8 +488,29 @@ class PixelImageWidget(QWidget):
             event.accept()
 
     @override
+    def leaveEvent(self, event: QEvent) -> None:
+        if self._hover_pos is not None:
+            self._hover_pos = None
+            self.hover_position_changed.emit(None, None)
+            self.update()
+        super().leaveEvent(event)
+
+    @override
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.key() == Qt.Key.Key_Space:
+        key = event.key()
+        if key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+            self.zoom_in()
+            event.accept()
+            return
+        if key == Qt.Key.Key_Minus:
+            self.zoom_out()
+            event.accept()
+            return
+        if key == Qt.Key.Key_0:
+            self.zoom_reset()
+            event.accept()
+            return
+        if key == Qt.Key.Key_Space:
             if not event.isAutoRepeat():
                 self._space_held = True
                 self.setCursor(Qt.CursorShape.OpenHandCursor)
@@ -434,6 +533,7 @@ class PixelImageWidget(QWidget):
     def focusOutEvent(self, event: QFocusEvent) -> None:
         self._space_held = False
         self._pan_last_pos = None
+        self._last_draw_pos = None
         self.unsetCursor()
         super().focusOutEvent(event)
 
@@ -471,12 +571,15 @@ class PixelEditorDialog(QDialog):
         self._zoom_controller.attach(self._image_widget)
         self._zoom_controller.attach(self._scroll_area.viewport())
 
+        self._hover_coords: tuple[int | None, int | None] = (None, None)
         self._mode_actions: dict[PixelImageWidget.Tool, QAction] = {}
         palette_group = self._build_palette_group()
         toolbar = self._build_toolbar()
         self._setup_layout(toolbar, palette_group)
 
         self._image_widget.color_picked.connect(self._on_color_picked)
+        self._image_widget.hover_position_changed.connect(self._on_hover_position_changed)
+        self._image_widget.zoom_changed.connect(self._on_zoom_changed)
         # Populate palette after toolbar actions exist so initial selection triggers pencil.
         self._populate_palette()
         self._resize_dialog()
@@ -544,6 +647,16 @@ class PixelEditorDialog(QDialog):
         zoom_out_action.triggered.connect(self._image_widget.zoom_out)
         toolbar.addAction(zoom_out_action)
 
+        self._zoom_reset_action = QAction(
+            QIcon.fromTheme("zoom-original"),
+            self.tr("Reset Zoom"),
+            self,
+        )
+        self._zoom_reset_action.setShortcut(QKeySequence("Ctrl+0"))
+        self._zoom_reset_action.setToolTip(self.tr("Reset Zoom (0 / Ctrl+0)"))
+        self._zoom_reset_action.triggered.connect(self._image_widget.zoom_reset)
+        toolbar.addAction(self._zoom_reset_action)
+
         show_grid_action = QAction(
             create_icon_from_svg(":/icons/svg/actions/show-grid-symbolic.svg", ICON_SIZE),
             self.tr("Show Grid"),
@@ -566,9 +679,17 @@ class PixelEditorDialog(QDialog):
         return toolbar
 
     def _setup_layout(self, toolbar: QToolBar, palette_group: QGroupBox) -> None:
+        self._status_label = QLabel()
+        self._update_status_label()
+
         button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         button_box.accepted.connect(self.accept)
         button_box.rejected.connect(self.reject)
+
+        bottom_layout = QHBoxLayout()
+        bottom_layout.setContentsMargins(10, 0, 10, 0)
+        bottom_layout.addWidget(self._status_label, 1)
+        bottom_layout.addWidget(button_box)
 
         image_palette_layout = QHBoxLayout()
         image_palette_layout.addWidget(self._scroll_area, 1)
@@ -578,8 +699,25 @@ class PixelEditorDialog(QDialog):
         main_layout.setContentsMargins(0, 0, 0, 10)
         main_layout.addWidget(toolbar)
         main_layout.addLayout(image_palette_layout)
-        main_layout.addWidget(button_box)
+        main_layout.addLayout(bottom_layout)
         self.setLayout(main_layout)
+
+    def _update_status_label(self) -> None:
+        x, y = self._hover_coords
+        zoom_pct = round(self._image_widget.zoom_factor * 100)
+        if x is not None and y is not None:
+            self._status_label.setText(f"X: {x}, Y: {y} · {zoom_pct}%")
+        else:
+            self._status_label.setText(f"{zoom_pct}%")
+
+    @Slot(object, object)
+    def _on_hover_position_changed(self, x: int | None, y: int | None) -> None:
+        self._hover_coords = (x, y)
+        self._update_status_label()
+
+    @Slot(float)
+    def _on_zoom_changed(self, _zoom: float) -> None:
+        self._update_status_label()
 
     @property
     def undo_stack(self) -> QUndoStack:

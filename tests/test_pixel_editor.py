@@ -10,11 +10,27 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
 from unittest.mock import patch
 
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QColor, QImage, QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from pixel_editor_dialog import PixelEditorDialog, PixelImageWidget
+
+
+def _send_mouse_event(
+    target,
+    event_type: QMouseEvent.Type,
+    pos: QPointF,
+    button: Qt.MouseButton,
+    buttons: Qt.MouseButton,
+) -> None:
+    event = QMouseEvent(event_type, pos, pos, button, buttons, Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(target, event)
+
+
+def _send_key_event(target, key: Qt.Key) -> None:
+    event = QKeyEvent(QKeyEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(target, event)
 
 
 class TestPixelEditor(unittest.TestCase):
@@ -135,6 +151,73 @@ class TestPixelEditor(unittest.TestCase):
         widget.set_tool(PixelImageWidget.Tool.ERASER)
         widget._apply_tool(QPoint(1, 1))
         self.assertEqual(widget.get_image().pixelColor(1, 1).alpha(), 0)
+
+    def test_fast_mouse_drag_interpolates_bresenham_stroke(self):
+        dialog = PixelEditorDialog(self.image)
+        widget = dialog._image_widget
+        widget.set_tool(PixelImageWidget.Tool.PENCIL)
+        widget.set_active_color(QColor("green"))
+        zoom = widget.zoom_factor
+
+        start = QPointF(0.5 * zoom, 0.5 * zoom)
+        end = QPointF(3.5 * zoom, 3.5 * zoom)
+        _send_mouse_event(
+            widget,
+            QMouseEvent.Type.MouseButtonPress,
+            start,
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+        )
+        _send_mouse_event(
+            widget,
+            QMouseEvent.Type.MouseMove,
+            end,
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.LeftButton,
+        )
+        _send_mouse_event(
+            widget,
+            QMouseEvent.Type.MouseButtonRelease,
+            end,
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.NoButton,
+        )
+
+        for coord in range(4):
+            self.assertEqual(widget.get_image().pixelColor(coord, coord), QColor("green"))
+        self.assertEqual(dialog.undo_stack.count(), 1)
+
+    def test_keyboard_zoom_reset_and_status_label(self):
+        dialog = PixelEditorDialog(self.image)
+        widget = dialog._image_widget
+        initial_zoom = widget.zoom_factor
+        self.assertEqual(dialog._status_label.text(), f"{round(initial_zoom * 100)}%")
+
+        _send_key_event(widget, Qt.Key.Key_Plus)
+        self.assertGreater(widget.zoom_factor, initial_zoom)
+        self.assertIn(f"{round(widget.zoom_factor * 100)}%", dialog._status_label.text())
+
+        _send_key_event(widget, Qt.Key.Key_0)
+        self.assertAlmostEqual(widget.zoom_factor, initial_zoom)
+
+        _send_key_event(widget, Qt.Key.Key_Minus)
+        self.assertLess(widget.zoom_factor, initial_zoom)
+
+        dialog._zoom_reset_action.trigger()
+        self.assertAlmostEqual(widget.zoom_factor, initial_zoom)
+
+        hover_pos = QPointF(2.5 * widget.zoom_factor, 1.5 * widget.zoom_factor)
+        _send_mouse_event(
+            widget,
+            QMouseEvent.Type.MouseMove,
+            hover_pos,
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton,
+        )
+        self.assertEqual(dialog._status_label.text(), f"X: 2, Y: 1 · {round(initial_zoom * 100)}%")
+
+        QApplication.sendEvent(widget, QEvent(QEvent.Type.Leave))
+        self.assertEqual(dialog._status_label.text(), f"{round(initial_zoom * 100)}%")
 
 
 if __name__ == "__main__":
