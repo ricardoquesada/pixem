@@ -8,10 +8,17 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 jobs:
   lint-and-test:
-    name: Lint and Test
-    runs-on: ubuntu-latest
+    name: Lint and Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
 
     steps:
       - name: Checkout code
@@ -23,6 +30,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install Linux system dependencies
+        if: matrix.os == 'ubuntu-latest'
         run: |
           sudo apt-get update
           sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0
@@ -41,9 +49,11 @@ jobs:
         run: pyside6-rcc src/res/resources.qrc -o src/res/rc_resources.py
 
       - name: Lint with ruff
+        if: matrix.os == 'ubuntu-latest'
         run: ruff check --line-length=100 --exclude src/res/rc_resources.py src tests
 
       - name: Check formatting with black
+        if: matrix.os == 'ubuntu-latest'
         run: black --check --extend-exclude 'rc_resources\.py' --line-length=100 src tests
 
       - name: Run Tests
