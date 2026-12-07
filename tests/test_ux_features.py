@@ -1,0 +1,641 @@
+# Pixem
+# Copyright 2026 - Ricardo Quesada
+"""Tests for Pixem UX features: rulers, Space+Drag, nudging, peek, shuttles, Follow Needle, inspector, DnD, and menus."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
+
+from PySide6.QtCore import QMimeData, QObject, QPoint, QPointF, Qt, QUrl, Signal
+from PySide6.QtGui import (
+    QColor,
+    QContextMenuEvent,
+    QDragEnterEvent,
+    QDropEvent,
+    QFocusEvent,
+    QImage,
+    QKeyEvent,
+    QMouseEvent,
+)
+from PySide6.QtWidgets import QApplication
+
+import canvas as canvas_mod
+import document as document_mod
+import main_window as main_window_mod
+import partition_dialog as partition_dialog_mod
+import state as state_mod
+from canvas import DEFAULT_SCALE_FACTOR, NUDGE_SHIFT_STEP_MM, NUDGE_STEP_MM, Canvas, ViewMode
+from document import Document
+from embroidery.model import ColorBlock, Stitch, StitchCommand, StitchPlan, StitchRun, ThreadSpec
+from layer import ImageLayer, Layer, LayerProperties, TextLayer
+from main_window import MainWindow
+from partition import Partition
+from partition_dialog import PartitionDialog
+from pixel_editor_dialog import PixelEditorDialog
+from res import rc_resources  # noqa: F401
+from rulers import RULER_THICKNESS_PX, CanvasRuler, choose_ruler_step, format_ruler_label
+from shape import Rect
+from state import State
+from stitch_inspector import inspect_stitch_at
+
+
+class _HermeticPrefs(QObject):
+    """Isolated preferences double so GUI tests never touch user QSettings."""
+
+    STATE_VERSION = 1
+
+    partition_background_color_changed = Signal(str)
+    canvas_background_color_changed = Signal(str)
+    canvas_hoop_color_changed = Signal(str)
+    canvas_handle_color_changed = Signal(str)
+    hoop_visible_changed = Signal(bool)
+    hoop_size_changed = Signal(tuple)
+    grid_visible_changed = Signal(bool)
+    grid_size_changed = Signal(float)
+    snap_to_grid_changed = Signal(bool)
+    snap_to_hoop_changed = Signal(bool)
+    snap_to_layers_changed = Signal(bool)
+    rulers_visible_changed = Signal(bool)
+    ruler_unit_changed = Signal(str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._rulers_visible = True
+        self._ruler_unit = "mm"
+
+    def get_hoop_size(self) -> tuple[float, float]:
+        return (5.0, 7.0)
+
+    def get_hoop_color_name(self) -> str:
+        return "#ff0000"
+
+    def get_hoop_visible(self) -> bool:
+        return True
+
+    def get_canvas_background_color_name(self) -> str:
+        return "#000000"
+
+    def get_partition_foreground_color_name(self) -> str:
+        return "#ffffff"
+
+    def get_partition_background_color_name(self) -> str:
+        return "#00ff00"
+
+    def get_canvas_handle_color_name(self) -> str:
+        return "#ffaa00"
+
+    def get_grid_visible(self) -> bool:
+        return False
+
+    def get_grid_size_mm(self) -> float:
+        return 10.0
+
+    def get_snap_to_grid(self) -> bool:
+        return False
+
+    def get_snap_to_hoop(self) -> bool:
+        return False
+
+    def get_snap_to_layers(self) -> bool:
+        return False
+
+    def get_rulers_visible(self) -> bool:
+        return self._rulers_visible
+
+    def set_rulers_visible(self, visible: bool) -> None:
+        flag = bool(visible)
+        if flag != self._rulers_visible:
+            self._rulers_visible = flag
+            self.rulers_visible_changed.emit(flag)
+
+    def get_ruler_unit(self) -> str:
+        return self._ruler_unit
+
+    def set_ruler_unit(self, unit: str) -> None:
+        norm = unit if unit in ("mm", "in") else "mm"
+        if norm != self._ruler_unit:
+            self._ruler_unit = norm
+            self.ruler_unit_changed.emit(norm)
+
+    def get_open_file_on_startup(self) -> bool:
+        return False
+
+    def get_recent_files(self) -> list[str]:
+        return []
+
+    def add_recent_file(self, filename: str) -> None:
+        pass
+
+    def save_recent_files(self) -> None:
+        pass
+
+    def get_window_geometry(self):
+        return None
+
+    def get_window_state(self):
+        return None
+
+    def set_window_geometry(self, geometry) -> None:
+        pass
+
+    def set_window_state(self, state) -> None:
+        pass
+
+    def get_default_window_geometry(self):
+        return None
+
+    def get_default_window_state(self):
+        return None
+
+    def set_default_window_geometry(self, geometry) -> None:
+        pass
+
+    def set_default_window_state(self, state) -> None:
+        pass
+
+    def set_open_files(self, files: list[str]) -> None:
+        pass
+
+    def set_active_file(self, filename: str | None) -> None:
+        pass
+
+    def get_delete_point_enabled(self) -> bool:
+        return False
+
+
+def _make_sample_state() -> State:
+    state = State()
+    state.hoop_size = (5.0, 7.0)
+    img = QImage(4, 2, QImage.Format.Format_ARGB32)
+    img.fill(QColor("#00000000"))
+    for x in range(4):
+        img.setPixelColor(x, 0, QColor("#ff0000"))
+        img.setPixelColor(x, 1, QColor("#0044ff"))
+    layer = Layer(img)
+    layer.properties = LayerProperties(name="Hero", position=(20.0, 20.0), pixel_size=(3.0, 3.0))
+    layer.create_partitions(QColor(0, 0, 0, 0))
+    state.add_layer(layer)
+    state.undo_stack.clear()
+    return state
+
+
+def _send_key(
+    target,
+    event_type: QKeyEvent.Type,
+    key: Qt.Key,
+    modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
+    text: str = "",
+) -> None:
+    ev = QKeyEvent(event_type, key, modifiers, text)
+    QApplication.sendEvent(target, ev)
+
+
+def _send_mouse(
+    target,
+    event_type: QMouseEvent.Type,
+    pos: QPointF,
+    button: Qt.MouseButton,
+    buttons: Qt.MouseButton,
+) -> None:
+    ev = QMouseEvent(event_type, pos, pos, button, buttons, Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(target, ev)
+
+
+class TestRulersAndStitchInspectorUnits(unittest.TestCase):
+    """Pure logic tests for physical rulers and stitch hit-testing."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_choose_ruler_step_and_label_formatting(self) -> None:
+        step_mm, sub_mm = choose_ruler_step(5.0, "mm")
+        self.assertGreaterEqual(step_mm * 5.0, 48.0)
+        self.assertGreaterEqual(sub_mm, 2)
+
+        step_hi, _ = choose_ruler_step(60.0, "mm")
+        self.assertEqual(step_hi, 1.0)
+
+        step_in, sub_in = choose_ruler_step(5.0, "in")
+        self.assertGreaterEqual(step_in * 25.4 * 5.0, 56.0)
+        self.assertGreaterEqual(sub_in, 2)
+
+        self.assertEqual(format_ruler_label(0.0, "mm"), "0")
+        self.assertEqual(format_ruler_label(10.0, "mm"), "10")
+        self.assertEqual(format_ruler_label(0.5, "in"), "0.5")
+        self.assertEqual(format_ruler_label(0.125, "in"), "0.125")
+
+    def test_canvas_ruler_painting_and_cursor_tracking(self) -> None:
+        ruler = CanvasRuler(Qt.Orientation.Horizontal)
+        ruler.resize(300, RULER_THICKNESS_PX)
+        ruler.set_scale(10.0)
+        ruler.set_scroll_offset(20)
+        ruler.set_unit("in")
+        ruler.set_cursor_mm(12.5)
+        ruler.repaint()
+        self.assertEqual(ruler.unit, "in")
+        self.assertAlmostEqual(ruler.scale_px_per_mm, 10.0)
+        self.assertEqual(ruler.scroll_offset_px, 20)
+        self.assertAlmostEqual(ruler.cursor_mm, 12.5)
+
+    def test_inspect_stitch_at_hits_closest_and_respects_cutoff(self) -> None:
+        plan = StitchPlan(
+            hoop_size_mm=(100.0, 100.0),
+            blocks=[
+                ColorBlock(
+                    color_hex="#ff0000",
+                    thread=ThreadSpec(hex_color="#ff0000", rgb=(255, 0, 0), name="Crimson"),
+                    layer_uuid="layer-1",
+                    partition_uuids=("part-1",),
+                    runs=[
+                        StitchRun(
+                            stitches=[
+                                Stitch(10.0, 10.0, StitchCommand.STITCH),
+                                Stitch(14.0, 10.0, StitchCommand.STITCH),
+                                Stitch(14.0, 13.0, StitchCommand.STITCH),
+                            ],
+                            is_underlay=False,
+                            partition_uuid="part-1",
+                        )
+                    ],
+                )
+            ],
+        )
+
+        hit = inspect_stitch_at(plan, 12.0, 10.2, max_distance_mm=1.0)
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit.thread_name, "Crimson")
+        self.assertEqual(hit.stitch_index, 2)
+        self.assertEqual(hit.total_stitches, 3)
+        self.assertAlmostEqual(hit.length_mm, 4.0)
+        self.assertEqual(hit.layer_uuid, "layer-1")
+        self.assertEqual(hit.partition_uuid, "part-1")
+
+        # Simulator cutoff at 2 excludes segment 2->3
+        hit_third = inspect_stitch_at(plan, 14.1, 12.0, max_distance_mm=1.0, max_stitches=2)
+        self.assertIsNone(hit_third)
+        hit_third_visible = inspect_stitch_at(plan, 14.1, 12.0, max_distance_mm=1.0, max_stitches=3)
+        self.assertIsNotNone(hit_third_visible)
+        self.assertEqual(hit_third_visible.stitch_index, 3)
+
+        self.assertIsNone(inspect_stitch_at(plan, 50.0, 50.0, max_distance_mm=1.0))
+
+
+def _cleanup_window(win: MainWindow) -> None:
+    for idx in range(win._tab_widget.count()):
+        widget = win._tab_widget.widget(idx)
+        if isinstance(widget, Document):
+            widget.state.undo_stack.clear()
+            widget.cleanup()
+    win.close()
+
+
+class TestUxWorkflowsIntegration(unittest.TestCase):
+    """Integration tests across dialogs, Document, Canvas, and MainWindow."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        self.prefs = _HermeticPrefs()
+        self._patchers = [
+            patch.object(state_mod, "get_global_preferences", return_value=self.prefs),
+            patch.object(canvas_mod, "get_global_preferences", return_value=self.prefs),
+            patch.object(document_mod, "get_global_preferences", return_value=self.prefs),
+            patch.object(main_window_mod, "get_global_preferences", return_value=self.prefs),
+            patch.object(partition_dialog_mod, "get_global_preferences", return_value=self.prefs),
+        ]
+        for p in self._patchers:
+            p.start()
+
+    def tearDown(self) -> None:
+        for p in reversed(self._patchers):
+            p.stop()
+
+    def test_space_drag_pan_in_partition_and_pixel_dialogs(self) -> None:
+        img = QImage(64, 64, QImage.Format.Format_ARGB32)
+        img.fill(QColor("#ff0000"))
+
+        # 1. PartitionDialog Space+LeftDrag pans scrollbars without mutating undo stack
+        part = Partition([Rect(0, 0)], name="Red", color="#ff0000")
+        pd = PartitionDialog(img, part)
+        pd.resize(300, 260)
+        pd.show()
+        self.addCleanup(pd.close)
+        QApplication.processEvents()
+
+        h_bar = pd._scroll_area.horizontalScrollBar()
+        v_bar = pd._scroll_area.verticalScrollBar()
+        h_bar.setValue(100)
+        v_bar.setValue(100)
+
+        w = pd._image_widget
+        _send_key(w, QKeyEvent.Type.KeyPress, Qt.Key.Key_Space)
+        _send_mouse(
+            w,
+            QMouseEvent.Type.MouseButtonPress,
+            QPointF(120, 120),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+        )
+        _send_mouse(
+            w,
+            QMouseEvent.Type.MouseMove,
+            QPointF(90, 95),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.LeftButton,
+        )
+        _send_mouse(
+            w,
+            QMouseEvent.Type.MouseButtonRelease,
+            QPointF(90, 95),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.NoButton,
+        )
+        _send_key(w, QKeyEvent.Type.KeyRelease, Qt.Key.Key_Space)
+
+        self.assertEqual(h_bar.value(), 130)
+        self.assertEqual(v_bar.value(), 125)
+        self.assertEqual(pd.undo_stack.count(), 0)
+
+        # 2. PixelEditorDialog Space+LeftDrag pans scrollbars without drawing pixels
+        ped = PixelEditorDialog(img)
+        ped.resize(300, 260)
+        ped.show()
+        self.addCleanup(ped.close)
+        QApplication.processEvents()
+
+        ph = ped._scroll_area.horizontalScrollBar()
+        pv = ped._scroll_area.verticalScrollBar()
+        ph.setValue(80)
+        pv.setValue(80)
+
+        pw = ped._image_widget
+        pw.set_active_color(QColor("#00ff00"))
+        _send_key(pw, QKeyEvent.Type.KeyPress, Qt.Key.Key_Space)
+        _send_mouse(
+            pw,
+            QMouseEvent.Type.MouseButtonPress,
+            QPointF(100, 100),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+        )
+        _send_mouse(
+            pw,
+            QMouseEvent.Type.MouseMove,
+            QPointF(75, 80),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.LeftButton,
+        )
+        _send_mouse(
+            pw,
+            QMouseEvent.Type.MouseButtonRelease,
+            QPointF(75, 80),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.NoButton,
+        )
+        _send_key(pw, QKeyEvent.Type.KeyRelease, Qt.Key.Key_Space)
+
+        self.assertEqual(ph.value(), 105)
+        self.assertEqual(pv.value(), 100)
+        self.assertEqual(ped.undo_stack.count(), 0)
+
+    def test_arrow_key_nudging_coalesces_undo_and_supports_shift(self) -> None:
+        state = _make_sample_state()
+        layer = state.selected_layer
+        self.assertIsNotNone(layer)
+        start_x = layer.position.x()
+        start_y = layer.position.y()
+
+        canvas = Canvas(state)
+        self.addCleanup(canvas.stitch_cache.cleanup)
+
+        _send_key(canvas, QKeyEvent.Type.KeyPress, Qt.Key.Key_Right)
+        _send_key(canvas, QKeyEvent.Type.KeyPress, Qt.Key.Key_Right)
+        _send_key(
+            canvas, QKeyEvent.Type.KeyPress, Qt.Key.Key_Down, Qt.KeyboardModifier.ShiftModifier
+        )
+
+        self.assertAlmostEqual(layer.position.x(), start_x + 2 * NUDGE_STEP_MM)
+        self.assertAlmostEqual(layer.position.y(), start_y + NUDGE_SHIFT_STEP_MM)
+        self.assertEqual(state.undo_stack.count(), 1)
+
+        state.undo_stack.undo()
+        self.assertAlmostEqual(layer.position.x(), start_x)
+        self.assertAlmostEqual(layer.position.y(), start_y)
+
+    def test_quick_peek_toggles_pixel_preview_without_changing_view_mode(self) -> None:
+        state = _make_sample_state()
+        canvas = Canvas(state)
+        self.addCleanup(canvas.stitch_cache.cleanup)
+        canvas.view_mode = ViewMode.REALISTIC_STITCH
+        self.assertFalse(canvas.is_quick_peeking)
+
+        _send_key(canvas, QKeyEvent.Type.KeyPress, Qt.Key.Key_QuoteLeft)
+        self.assertTrue(canvas.is_quick_peeking)
+        self.assertEqual(canvas.view_mode, ViewMode.REALISTIC_STITCH)
+
+        _send_key(canvas, QKeyEvent.Type.KeyRelease, Qt.Key.Key_QuoteLeft)
+        self.assertFalse(canvas.is_quick_peeking)
+
+        _send_key(canvas, QKeyEvent.Type.KeyPress, Qt.Key.Key_QuoteLeft)
+        self.assertTrue(canvas.is_quick_peeking)
+        QApplication.sendEvent(canvas, QFocusEvent(QFocusEvent.Type.FocusOut))
+        self.assertFalse(canvas.is_quick_peeking)
+
+    def test_follow_needle_auto_scrolls_when_needle_leaves_viewport_deadzone(self) -> None:
+        state = _make_sample_state()
+        layer = state.layers[0]
+        layer.properties = LayerProperties(
+            name="Hero", position=(50.0, 50.0), pixel_size=(3.0, 3.0)
+        )
+
+        doc = Document(state)
+        doc.resize(300, 260)
+        doc.view_mode = ViewMode.REALISTIC_STITCH
+        doc.show()
+        self.addCleanup(doc.cleanup)
+        self.addCleanup(doc.close)
+
+        doc.stitch_cache.ensure_up_to_date(state)
+        doc.canvas.set_zoom_factor(6.0)
+        doc.set_stitch_player_visible(True)
+        QApplication.processEvents()
+
+        h_bar = doc._scroll_area.horizontalScrollBar()
+        v_bar = doc._scroll_area.verticalScrollBar()
+        h_bar.setValue(0)
+        v_bar.setValue(0)
+        QApplication.processEvents()
+
+        doc.stitch_player.set_follow_needle(True)
+        self.assertTrue(doc.canvas.follow_needle)
+
+        # Layer sits at (50mm, 50mm) -> at 6.0x zoom (30 px/mm), needle >1500 px is outside
+        # the viewport, so seeking to stitch 1 must pan both scrollbars automatically.
+        doc.stitch_player.seek(1)
+        QApplication.processEvents()
+        self.assertGreater(h_bar.value(), 200)
+        self.assertGreater(v_bar.value(), 200)
+
+        # Active user panning suppresses Follow Needle camera adjustments.
+        saved_h = h_bar.value()
+        doc.canvas._pan_last_pos = QPointF(0.0, 0.0)
+        doc.canvas.ensure_world_point_visible(10.0, 10.0)
+        doc.canvas._pan_last_pos = None
+        self.assertEqual(h_bar.value(), saved_h)
+
+    def test_main_window_rulers_shuttles_inspector_context_menu_and_dnd(self) -> None:
+        win = MainWindow()
+        win.resize(960, 700)
+        win.show()
+        self.addCleanup(_cleanup_window, win)
+
+        state = _make_sample_state()
+        doc = win._create_document(state)
+        QApplication.processEvents()
+
+        # 1. Rulers & Ctrl+R toggle + unit toggle
+        self.assertTrue(doc.rulers_visible)
+        self.assertEqual(doc.ruler_unit, "mm")
+        win._show_rulers_action.trigger()
+        self.assertFalse(doc.rulers_visible)
+        win._show_rulers_action.trigger()
+        self.assertTrue(doc.rulers_visible)
+        doc._ruler_corner.click()
+        self.assertEqual(doc.ruler_unit, "in")
+
+        # 2. Underlay shortcut Ctrl+U
+        self.assertEqual(win._show_pixel_underlay_action.shortcut().toString(), "Ctrl+U")
+        win._show_pixel_underlay_action.trigger()
+        self.assertTrue(doc.show_pixel_underlay_in_stitch_view)
+
+        # 3. Simulator shuttle shortcuts (no-op when hidden, active when shown)
+        doc.stitch_cache.ensure_up_to_date(state)
+        doc.view_mode = ViewMode.REALISTIC_STITCH
+        win._on_sim_step_next()
+        self.assertEqual(doc.stitch_player.current_stitch, 0)
+
+        win._show_stitch_player_action.setChecked(True)
+        win._on_toggle_stitch_player(True)
+        self.assertTrue(doc.stitch_player_visible)
+        win._on_sim_step_next()
+        self.assertEqual(doc.stitch_player.current_stitch, 1)
+        win._on_sim_step_next_10()
+        self.assertEqual(doc.stitch_player.current_stitch, 11)
+        win._on_sim_step_prev_10()
+        self.assertEqual(doc.stitch_player.current_stitch, 1)
+        win._on_sim_step_prev()
+        self.assertEqual(doc.stitch_player.current_stitch, 0)
+        win._on_sim_next_color()
+        self.assertGreater(doc.stitch_player.current_stitch, 0)
+        win._on_sim_prev_color()
+        self.assertEqual(doc.stitch_player.current_stitch, 0)
+        initial_speed = doc.stitch_player.speed_multiplier
+        win._on_sim_speed_up()
+        self.assertGreater(doc.stitch_player.speed_multiplier, initial_speed)
+        win._on_sim_speed_down()
+        self.assertAlmostEqual(doc.stitch_player.speed_multiplier, initial_speed)
+
+        # 4. Hover stitch inspector updates status bar in stitch mode and clears in pixel mode
+        win._on_toggle_stitch_player(False)
+        plan = doc.stitch_cache.plan
+        self.assertIsNotNone(plan)
+        first_stitch = plan.blocks[0].runs[0].stitches[0]
+        scale = state.zoom_factor * DEFAULT_SCALE_FACTOR
+        doc.canvas._emit_cursor_position(
+            QPointF(first_stitch.x_mm * scale, first_stitch.y_mm * scale)
+        )
+        self.assertIn("Stitch #", win._cursor_position_label.text())
+        self.assertIn("Hero", win._cursor_position_label.text())
+
+        doc.view_mode = ViewMode.PIXEL
+        self.assertNotIn("Stitch #", win._cursor_position_label.text())
+
+        # 5. Context menu builder + Canvas.contextMenuEvent signal
+        layer = state.selected_layer
+        menu, tags = win._build_layer_context_menu(layer)
+        action_texts = [a.text() for a in menu.actions() if not a.isSeparator()]
+        self.assertIn("Duplicate Layer", action_texts)
+        self.assertIn("Hide Layer", action_texts)
+        self.assertIn("toggle_visible", tags.values())
+
+        text_layer = TextLayer("Hi", ":/fonts/petscii-charset.bin", "#ffffff")
+        tmenu, ttags = win._build_layer_context_menu(text_layer)
+        self.assertIn("edit_text", ttags.values())
+        self.assertIn("Edit Text...", [a.text() for a in tmenu.actions() if not a.isSeparator()])
+
+        emitted_ctx: list[str | None] = []
+        probe = lambda _gpos, luuid: emitted_ctx.append(luuid)
+        doc.canvas.canvas_context_menu_requested.disconnect(win._on_canvas_context_menu)
+        doc.canvas.canvas_context_menu_requested.connect(probe)
+        layer_px = QPoint(
+            round((layer.position.x() + 1.0) * scale),
+            round((layer.position.y() + 1.0) * scale),
+        )
+        ctx_ev = QContextMenuEvent(
+            QContextMenuEvent.Reason.Mouse,
+            layer_px,
+            doc.canvas.mapToGlobal(layer_px),
+        )
+        doc.canvas.contextMenuEvent(ctx_ev)
+        doc.canvas.canvas_context_menu_requested.disconnect(probe)
+        doc.canvas.canvas_context_menu_requested.connect(win._on_canvas_context_menu)
+        self.assertEqual(emitted_ctx, [layer.uuid])
+
+        # 6. Drag-and-drop image import & rejection of unsupported files
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_path = os.path.join(tmpdir, "notes.txt")
+            with open(bad_path, "w", encoding="utf-8") as fh:
+                fh.write("hello")
+            bad_mime = QMimeData()
+            bad_mime.setUrls([QUrl.fromLocalFile(bad_path)])
+            self.assertEqual(win._extract_droppable_paths(bad_mime), [])
+
+            png_path = os.path.join(tmpdir, "dropped.png")
+            drop_img = QImage(4, 4, QImage.Format.Format_ARGB32)
+            drop_img.fill(QColor("#22cc44"))
+            drop_img.save(png_path, "PNG")
+
+            good_mime = QMimeData()
+            good_mime.setUrls([QUrl.fromLocalFile(png_path)])
+            drag_ev = QDragEnterEvent(
+                QPoint(200, 200),
+                Qt.DropAction.CopyAction,
+                good_mime,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            win.dragEnterEvent(drag_ev)
+            self.assertTrue(drag_ev.isAccepted())
+
+            before_layers = len(state.layers)
+            drop_ev = QDropEvent(
+                QPointF(doc.canvas.mapTo(win, QPoint(250, 220))),
+                Qt.DropAction.CopyAction,
+                good_mime,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            win.dropEvent(drop_ev)
+            self.assertTrue(drop_ev.isAccepted())
+
+            deadline = time.monotonic() + 3.0
+            while len(state.layers) == before_layers and time.monotonic() < deadline:
+                QApplication.processEvents()
+                time.sleep(0.01)
+
+            self.assertEqual(len(state.layers), before_layers + 1)
+            self.assertIsInstance(state.layers[-1], ImageLayer)
+
+
+if __name__ == "__main__":
+    unittest.main()
