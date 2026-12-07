@@ -1,7 +1,9 @@
 import io
 import os
 import sys
+import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from unittest.mock import create_autospec
 
 # Ensure src is in path
@@ -125,6 +127,44 @@ class TestExportSvg(unittest.TestCase):
         self.assertIn('fill="#00FF00"', svg)
         self.assertIn('inkstitch:fill_method="zigzag"', svg)
         self.assertIn('inkstitch:angle="45"', svg)
+
+    def test_write_svg_valid_xml_with_special_chars_and_namespaces(self):
+        image = QImage(4, 4, QImage.Format_ARGB32)
+        image.fill(QColor("blue"))
+        layer = Layer(image)
+        layer.name = 'Layer "A" & <B> -- test'
+
+        partition = create_autospec(Partition, instance=True)
+        partition.name = 'Part "1" & <2>'
+        partition.color = "#0000ff"
+        partition.route = [Rect(0, 0), Path([Point(0, 0), Point(1, 1)])]
+        layer.partitions = {"p1": partition}
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            svg_path = os.path.join(tmpdir, 'out & "test".svg')
+            exporter = ExportToSvg(svg_path, (4.0, 4.0))
+            exporter.add_layer(layer)
+            exporter.write_to_svg()
+
+            with open(svg_path, encoding="utf-8") as f:
+                content = f.read()
+
+        root = ET.fromstring(content)
+        self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
+
+    def test_write_svg_empty_layers_succeeds(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            svg_path = os.path.join(tmpdir, "empty.svg")
+            exporter = ExportToSvg(svg_path, (4.0, 4.0))
+            exporter.write_to_svg()
+
+            with open(svg_path, encoding="utf-8") as f:
+                content = f.read()
+
+        root = ET.fromstring(content)
+        self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
+        self.assertIn('spacingx="1.0"', content)
+        self.assertIn('spacingy="1.0"', content)
 
 
 if __name__ == "__main__":
