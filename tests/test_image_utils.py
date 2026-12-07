@@ -1,5 +1,6 @@
 import os
 import sys
+import tempfile
 import unittest
 
 # Ensure src is in path
@@ -7,12 +8,14 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
 from PySide6.QtGui import QColor, QImage
 
+import image_utils
 from image_utils import (
     _ascii_to_petscii_screencode,
     base64_string_to_qimage,
     contrast_text_color,
     qimage_to_base64_string,
     rotated_rectangle_dimensions,
+    text_to_qimage,
 )
 
 
@@ -95,6 +98,21 @@ class TestImageUtils(unittest.TestCase):
         self.assertEqual(contrast_text_color(QColor("#ffffff")), "#000000")
         # Very translucent black over white appears light and needs black text.
         self.assertEqual(contrast_text_color(QColor(0, 0, 0, 20)), "#000000")
+
+    def test_text_to_qimage_handles_truncated_font_file(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            font_path = os.path.join(tmpdir, "truncated.bin")
+            with open(font_path, "wb") as f:
+                # Only 16 bytes (screen codes >= 2 are out of bounds).
+                f.write(b"\xff" * 16)
+
+            with self.assertLogs(image_utils.__name__, level="WARNING"):
+                img = text_to_qimage("A", font_path, "#ff0000")
+
+        self.assertIsNotNone(img)
+        assert img is not None
+        self.assertEqual(img.width(), 8)
+        self.assertEqual(img.height(), 8)
 
 
 if __name__ == "__main__":

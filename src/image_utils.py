@@ -140,14 +140,21 @@ def text_to_qimage(text: str | None, font_path: str | None, color_name: str) -> 
         logger.warning("text_to_qimage: Invalid file %s", font_path)
         return None
 
-    data = file.readAll()
+    try:
+        data = bytes(file.readAll())
+    finally:
+        file.close()
+
     for char_idx, char in enumerate(text):
         screencode = _ascii_to_petscii_screencode(char)
         if screencode is None:
             continue
         data_offset = screencode * 8
+        if data_offset + 8 > len(data):
+            logger.warning("text_to_qimage: Font %s truncated at offset %d", font_path, data_offset)
+            continue
         for offset_y in range(8):
-            row_byte = data[data_offset + offset_y][0]
+            row_byte = data[data_offset + offset_y]
             for x in range(8):
                 if row_byte & (1 << (7 - x)):
                     image.setPixel(x + char_idx * 8, offset_y, color.rgb())
