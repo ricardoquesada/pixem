@@ -3416,7 +3416,7 @@ class MainWindow(QMainWindow):
             result = handler()
             if result is not None and not future.done():
                 future.set_result(result)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             # Cross-thread Future must receive any main-thread handler exception.
             if not future.done():
                 future.set_exception(exc)
@@ -4138,7 +4138,7 @@ class ParseImageWorker(QRunnable):
         try:
             parser = ImageParser(self.image, self.bg_color)
             self.signals.finished.emit(parser.partitions)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             # Worker runnable must emit errors across threads.
             self.signals.error.emit(str(exc))
 

@@ -94,7 +94,7 @@ class McpServerThread(QThread):
         try:
             result = await self.bridge.call_main_thread(signal, *args)
             return json.dumps(result)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             # MCP boundary catch so tool failures always return structured JSON errors.
             return json.dumps({"success": False, "error": str(exc)})
 
