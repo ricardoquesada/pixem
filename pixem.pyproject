@@ -28,6 +28,7 @@
         "src/pixel_editor_dialog.py",
         "src/preference_dialog.py",
         "src/preferences.py",
+        "src/qt_gc_guard.py",
         "src/report_dialog.py",
         "src/report_renderer.py",
         "src/res/rc_resources.py",

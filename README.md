@@ -59,7 +59,7 @@ You can pass arguments to the startup script to open files or enable developer f
 
 ```shell
 # Open a specific project or image on startup
-python src/main.py path/to/file.toml
+python src/main.py path/to/file.pixemproj
 
 # Start the application with the Model Context Protocol (MCP) Server enabled (default port 8123)
 python src/main.py --mcp

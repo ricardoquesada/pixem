@@ -467,7 +467,7 @@
     <message>
         <location filename="../../../partition_dialog.py" line="813"/>
         <source>Paint Partition</source>
-        <translation type="unfinished"></translation>
+        <translation>Pintar partición</translation>
     </message>
     <message>
         <source>Paint/Fill Partition</source>
@@ -913,12 +913,12 @@
     <message>
         <location filename="../../../main_window.py" line="856"/>
         <source>Auto ({:.1f} mm)</source>
-        <translation type="unfinished"></translation>
+        <translation>Auto ({:.1f} mm)</translation>
     </message>
     <message>
         <location filename="../../../main_window.py" line="860"/>
         <source>Maximum gap (mm) sewn as a trimless jump. Gaps longer than this add lock stitches and a thread trim. Set to 0.0 to use the default ({:.1f} mm).</source>
-        <translation type="unfinished"></translation>
+        <translation>Distancia máxima (mm) cosida como salto sin corte. Las distancias mayores añaden puntadas de remate y un corte de hilo. Establezca 0.0 para usar el valor predeterminado ({:.1f} mm).</translation>
     </message>
     <message>
         <location filename="../../../main_window.py" line="865"/>
@@ -1118,52 +1118,52 @@
     <message>
         <location filename="../../../partition_dialog.py" line="859"/>
         <source>Optimize Stitch Route</source>
-        <translation type="unfinished"></translation>
+        <translation>Optimizar ruta de puntadas</translation>
     </message>
     <message>
         <location filename="../../../partition_dialog.py" line="863"/>
         <source>Optimize 1 selected pixel</source>
-        <translation type="unfinished"></translation>
+        <translation>Optimizar 1 píxel seleccionado</translation>
     </message>
     <message>
         <location filename="../../../partition_dialog.py" line="865"/>
         <source>Optimize {} selected pixels</source>
-        <translation type="unfinished"></translation>
+        <translation>Optimizar {} píxeles seleccionados</translation>
     </message>
     <message>
         <location filename="../../../partition_dialog.py" line="869"/>
         <source>Optimize the 1 pixel in this partition</source>
-        <translation type="unfinished"></translation>
+        <translation>Optimizar el único píxel de esta partición</translation>
     </message>
     <message>
         <location filename="../../../partition_dialog.py" line="871"/>
         <source>Optimize all {} pixels in this partition</source>
-        <translation type="unfinished"></translation>
+        <translation>Optimizar todos los {} píxeles de esta partición</translation>
     </message>
     <message>
         <location filename="../../../partition_dialog.py" line="877"/>
         <source>Create automatic paths underneath later-stitched colors</source>
-        <translation type="unfinished"></translation>
+        <translation>Crear rutas automáticas debajo de los colores bordados después</translation>
     </message>
     <message>
         <location filename="../../../partition_dialog.py" line="884"/>
         <source>Hide travel paths beneath partitions that stitch after this one.</source>
-        <translation type="unfinished"></translation>
+        <translation>Ocultar las rutas de desplazamiento debajo de las particiones que se bordan después de esta.</translation>
     </message>
     <message>
         <location filename="../../../partition_dialog.py" line="888"/>
         <source>No later-stitched partitions in this layer</source>
-        <translation type="unfinished"></translation>
+        <translation>No hay particiones bordadas después en esta capa</translation>
     </message>
     <message>
         <location filename="../../../partition_dialog.py" line="892"/>
         <source>Create automatic paths over already-stitched colors (least-contrasting first)</source>
-        <translation type="unfinished"></translation>
+        <translation>Crear rutas automáticas sobre los colores ya bordados (menos contrastantes primero)</translation>
     </message>
     <message>
         <location filename="../../../partition_dialog.py" line="898"/>
         <source>Connect disconnected islands over already-stitched colors instead of jumping or trimming. Leaves a visible running stitch on top of completed embroidery, preferring the least-contrasting colors first.</source>
-        <translation type="unfinished"></translation>
+        <translation>Conectar islas desconectadas sobre colores ya bordados en lugar de saltar o cortar. Deja una puntada corrida visible sobre el bordado completado, prefiriendo primero los colores de menor contraste.</translation>
     </message>
 </context>
 <context>

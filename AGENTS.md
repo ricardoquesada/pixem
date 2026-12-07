@@ -4,17 +4,19 @@ This file provides an overview of the Pixem codebase for AI agents and developer
 
 ## Project Overview
 
-**Pixem** is a pixel-art to machine-embroidery application tailored for transforming pixel-based designs into embroidery patterns. It is a cross-platform desktop application built with **Python 3.10+** and **PySide6** (Qt for Python).
+**Pixem** is a pixel-art to machine-embroidery application tailored for transforming pixel-based designs into embroidery patterns. It is a cross-platform desktop application built with **Python 3.12+** and **PySide6** (Qt for Python).
 
 ## Tech Stack
 
-- **Language**: Python 3.10+
+- **Language**: Python 3.12+
 - **GUI Framework**: PySide6 (Qt)
 - **Core Libraries**:
-  - `numpy`, `pillow`: Image processing
-  - `networkx`: Graph algorithms (likely for stitching paths)
-  - `matplotlib`: Visualization/Math
-  - `coloraide`: Color manipulation
+  - `pillow`: Image processing
+  - `pystitch`: Machine embroidery format encoding/export
+  - `networkx`: Graph algorithms (stitching pathfinding)
+  - `coloraide`: Color manipulation and CIEDE2000 thread matching
+  - `toml`: Project file serialization
+  - `mcp`: Model Context Protocol server support
 - **Build System**: Makefile, `pip`
 - **Packaging**: `pyinstaller`
 - **Testing**: standard `unittest` (in `tests/` directory)
@@ -76,7 +78,7 @@ Pixem follows a structure that separates **State** (Data), **Logic**, and **UI**
 
 ### 5. Model Context Protocol (MCP) Server (`src/mcp_server.py`)
 - Pixem exposes its state-modifying and query operations to AI agents via an MCP Server.
-- **`McpServerThread`** (`QThread`): Runs the `FastMCP` server on a background event loop using the **SSE (Server-Sent Events)** transport on port `8123` (by default).
+- **`McpServerThread`** (`QThread`): Runs the `FastMCP` server on a background event loop using the **Streamable HTTP** transport on port `8123` (by default).
 - **`McpBridge`** (`QObject`): Dispatches tool calls from the background thread to the main GUI thread thread-safely using Qt's queued connections and `concurrent.futures.Future`.
 - **Exposed Tools**: Includes tools for querying project/layer details, fetching layer images (Base64 PNG), setting layer/project properties, setting/getting partition routes (`set_partition_route` / `get_partition_route`), pathfinding (`find_auto_path`), and triggering undo/redo. All state mutations from the MCP server are fully undoable and push to the main undo stack.
 
