@@ -3,16 +3,19 @@
 
 import os
 import sys
+import tempfile
 import unittest
 from unittest.mock import create_autospec, patch
 
 # Ensure src is in path
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
+from PySide6.QtCore import QSettings
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication, QColorDialog
 
 import preference_dialog
+import preferences
 from font_dialog import FontDialog
 from preference_dialog import ColorType, PreferenceDialog
 from preferences import Preferences
@@ -86,6 +89,7 @@ class TestPreferenceDialog(unittest.TestCase):
     def setUp(self):
         self.mock_global_prefs = create_autospec(Preferences, instance=True)
         self.mock_global_prefs.get_canvas_handle_color_name.return_value = "#ff007acd"
+        self.mock_global_prefs.get_custom_hoop_size.return_value = (10.0, 10.0)
 
         self.patcher = patch.object(
             preference_dialog,
@@ -234,6 +238,37 @@ class TestPreferenceDialog(unittest.TestCase):
 
         mock_get_color.assert_called_once_with(initial=QColor("#000000"), parent=dialog)
         self.assertIn("color: #000000", dialog._color_button.styleSheet())
+
+    def test_custom_hoop_size_persisted_separately_from_preset(self):
+        self.mock_global_prefs.get_custom_hoop_size.return_value = (7.25, 9.5)
+        dialog = PreferenceDialog(self.settings)
+
+        self.assertTrue(dialog._hoop_4_4_radio.isChecked())
+        self.assertAlmostEqual(dialog._custom_size_x_spinbox.value(), 7.25)
+        self.assertAlmostEqual(dialog._custom_size_y_spinbox.value(), 9.5)
+
+        dialog._hoop_custom_radio.setChecked(True)
+        dialog._custom_size_x_spinbox.setValue(6.25)
+        dialog._custom_size_y_spinbox.setValue(8.75)
+        dialog._apply()
+
+        self.mock_global_prefs.set_custom_hoop_size.assert_called_once_with((6.25, 8.75))
+
+    def test_preferences_custom_hoop_size_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ini_path = os.path.join(tmpdir, "prefs.ini")
+            with patch.object(
+                preferences,
+                "QSettings",
+                autospec=True,
+                side_effect=lambda *args, **kwargs: QSettings(ini_path, QSettings.Format.IniFormat),
+            ):
+                prefs = preferences.Preferences()
+                self.assertEqual(prefs.get_custom_hoop_size(), (10.0, 10.0))
+                prefs.set_hoop_size((5.0, 7.0))
+                prefs.set_custom_hoop_size((8.5, 11.25))
+                self.assertEqual(prefs.get_hoop_size(), (5.0, 7.0))
+                self.assertEqual(prefs.get_custom_hoop_size(), (8.5, 11.25))
 
 
 if __name__ == "__main__":

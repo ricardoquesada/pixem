@@ -301,14 +301,15 @@ class PreferenceDialog(QDialog):
     def _populate_initial_values(self) -> None:
         self._visibility_checkbox.setChecked(self._settings.get_hoop_visible())
 
+        saved_custom = get_global_preferences().get_custom_hoop_size()
+        self._custom_size_x_spinbox.setValue(saved_custom[0])
+        self._custom_size_y_spinbox.setValue(saved_custom[1])
+
         hoop_size = self._settings.get_hoop_size()
         matched_radio = self._match_hoop_preset(hoop_size)
         if matched_radio is not None:
             radio_button = matched_radio
         else:
-            # FIXME: Preferences should save the custom hoop size in a different "bucket"
-            # so that it should remember both things: which predefined is used, and the
-            # custom value.
             radio_button = self._hoop_custom_radio
             self._custom_size_x_spinbox.setValue(hoop_size[0])
             self._custom_size_y_spinbox.setValue(hoop_size[1])
@@ -321,21 +322,26 @@ class PreferenceDialog(QDialog):
         else:
             self._delete_point_checkbox.setVisible(False)
 
+    def _custom_hoop_size_inches(self) -> tuple[float, float]:
+        val_x = self._custom_size_x_spinbox.value()
+        val_y = self._custom_size_y_spinbox.value()
+        if self._custom_unit_combo.currentIndex() == 1:  # mm
+            val_x /= _MM_PER_INCH
+            val_y /= _MM_PER_INCH
+        return (val_x, val_y)
+
     def _selected_hoop_size(self) -> tuple[float, float]:
         for size, radio in self._hoop_presets:
             if radio.isChecked():
                 return size
         if self._hoop_custom_radio.isChecked():
-            val_x = self._custom_size_x_spinbox.value()
-            val_y = self._custom_size_y_spinbox.value()
-            if self._custom_unit_combo.currentIndex() == 1:  # mm
-                val_x /= _MM_PER_INCH
-                val_y /= _MM_PER_INCH
-            return (val_x, val_y)
+            return self._custom_hoop_size_inches()
         return (0, 0)
 
     def _apply(self) -> None:
         self._settings.set_hoop_size(self._selected_hoop_size())
+        if self._hoop_custom_radio.isChecked():
+            get_global_preferences().set_custom_hoop_size(self._custom_hoop_size_inches())
         self._settings.set_hoop_visible(self._visibility_checkbox.isChecked())
         self._settings.set_partition_foreground_color_name(
             self._colors[ColorType.PARTITION_FOREGROUND].color.name(QColor.HexArgb)
@@ -415,14 +421,13 @@ class PreferenceDialog(QDialog):
 
 def main() -> None:
     """Runs the preference dialog standalone for manual inspection."""
-    app = QApplication(sys.argv)
+    QApplication(sys.argv)
     dialog = PreferenceDialog()
     result = dialog.exec()
     if result == QDialog.Accepted:
         logger.info("Dialog was accepted")
     elif result == QDialog.Rejected:
         logger.info("Dialog was rejected")
-    sys.exit(app.exec())
 
 
 if __name__ == "__main__":

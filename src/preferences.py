@@ -205,6 +205,23 @@ class Preferences(QObject):
         height_in = float(self._settings.value("hoop/size_y", defaultValue=4))
         return width_in, height_in
 
+    def get_custom_hoop_size(self) -> tuple[float, float]:
+        """Returns the persisted custom hoop size ``(width_in, height_in)`` in inches."""
+        width_in = _sanitize_float(
+            self._settings.value("hoop/custom_size_x", defaultValue=10.0), 10.0, 0.1, 100.0
+        )
+        height_in = _sanitize_float(
+            self._settings.value("hoop/custom_size_y", defaultValue=10.0), 10.0, 0.1, 100.0
+        )
+        return width_in, height_in
+
+    def set_custom_hoop_size(self, size: tuple[float, float]) -> None:
+        """Persists the custom hoop size ``(width_in, height_in)`` separately from presets."""
+        width_in = _sanitize_float(size[0], 10.0, 0.1, 100.0)
+        height_in = _sanitize_float(size[1], 10.0, 0.1, 100.0)
+        self._settings.setValue("hoop/custom_size_x", width_in)
+        self._settings.setValue("hoop/custom_size_y", height_in)
+
     def get_hoop_color_name(self) -> str:
         """Returns the default hoop boundary hex color string."""
         return str(self._settings.value("hoop/foreground_color", defaultValue="#c0c0c0ff"))
