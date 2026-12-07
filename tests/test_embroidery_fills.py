@@ -802,6 +802,176 @@ class TestEmbroideryFills(unittest.TestCase):
         self.assertAlmostEqual(clamped_last.y_mm, 2.375, delta=1e-6)
         self.assertEqual(len(clamped_runs[-1].stitches), len(unclamped_runs[-1].stitches) - 2)
 
+    def test_ef13_contour_fill_exit_anchored_spiral_eliminates_diagonals_and_retrace(self) -> None:
+        """Exit-anchored spiral removes diagonal step-outs and outer-perimeter retrace."""
+        params = FillParams(
+            fill_method="contour_fill",
+            pull_compensation_mm=0.0,
+            row_spacing_mm=0.25,
+        )
+        rect = PixelRect(0, 0, 2.5, 2.5)
+        corners = ((0.0, 0.0), (2.5, 0.0), (2.5, 2.5), (0.0, 2.5))
+        for exit_pt in corners:
+            with self.subTest(exit_pt=exit_pt):
+                runs = generate_rect_stitches(
+                    rect,
+                    angle_deg=0,
+                    params=params,
+                    entry_hint=(0.0, 0.0),
+                    exit_hint=exit_pt,
+                )
+                self.assertEqual(len(runs), 1)
+                stitches = runs[0].stitches
+                self.assertEqual(len(stitches), 22)
+                self.assertAlmostEqual(stitches[0].x_mm, 0.0, delta=1e-6)
+                self.assertAlmostEqual(stitches[0].y_mm, 0.0, delta=1e-6)
+                self.assertAlmostEqual(stitches[-1].x_mm, exit_pt[0], delta=1e-6)
+                self.assertAlmostEqual(stitches[-1].y_mm, exit_pt[1], delta=1e-6)
+
+                # After the single buried inward leg (stitches[0] -> stitches[1]),
+                # every spiral segment must be strictly axis-aligned (no diagonal step-outs).
+                spiral_pts = [(s.x_mm, s.y_mm) for s in stitches[1:]]
+                for a, b in itertools.pairwise(spiral_pts):
+                    dx = abs(b[0] - a[0])
+                    dy = abs(b[1] - a[1])
+                    self.assertTrue(
+                        dx <= 1e-6 or dy <= 1e-6,
+                        msg=f"Diagonal step found in spiral: {a} -> {b}",
+                    )
+
+                # No outer perimeter edge is stitched twice.
+                outer_edges: list[tuple[tuple[float, float], tuple[float, float]]] = []
+                for a, b in itertools.pairwise(spiral_pts):
+                    on_outer = (
+                        (abs(a[0]) <= 1e-6 and abs(b[0]) <= 1e-6)
+                        or (abs(a[0] - 2.5) <= 1e-6 and abs(b[0] - 2.5) <= 1e-6)
+                        or (abs(a[1]) <= 1e-6 and abs(b[1]) <= 1e-6)
+                        or (abs(a[1] - 2.5) <= 1e-6 and abs(b[1] - 2.5) <= 1e-6)
+                    )
+                    if on_outer:
+                        edge_key = tuple(
+                            sorted(
+                                ((round(a[0], 5), round(a[1], 5)), (round(b[0], 5), round(b[1], 5)))
+                            )
+                        )
+                        self.assertNotIn(
+                            edge_key, outer_edges, msg=f"Duplicate outer edge {edge_key}"
+                        )
+                        outer_edges.append(edge_key)
+
+    def test_ef14_contour_fill_nonsquare_micro_core_single_ring_and_boundary_entry(self) -> None:
+        """Verifies non-square pixels, degenerate micro-cores, small pixels, and boundary entry."""
+        base_params = FillParams(
+            fill_method="contour_fill",
+            pull_compensation_mm=0.0,
+            row_spacing_mm=0.25,
+        )
+        # 1. Non-square pixels across all 4 exit corners stay axis-aligned after inward leg.
+        for size in ((4.0, 2.0), (2.0, 4.0)):
+            w, h = size
+            corners = ((0.0, 0.0), (w, 0.0), (w, h), (0.0, h))
+            for exit_pt in corners:
+                with self.subTest(size=size, exit_pt=exit_pt):
+                    runs = generate_rect_stitches(
+                        (0.0, 0.0, w, h),
+                        angle_deg=0,
+                        params=base_params,
+                        entry_hint=(0.0, 0.0),
+                        exit_hint=exit_pt,
+                    )
+                    self.assertEqual(len(runs), 1)
+                    stitches = runs[0].stitches
+                    self.assertAlmostEqual(stitches[-1].x_mm, exit_pt[0], delta=1e-6)
+                    self.assertAlmostEqual(stitches[-1].y_mm, exit_pt[1], delta=1e-6)
+                    self.assertAlmostEqual(min(s.x_mm for s in stitches), 0.0, delta=1e-6)
+                    self.assertAlmostEqual(max(s.x_mm for s in stitches), w, delta=1e-6)
+                    self.assertAlmostEqual(min(s.y_mm for s in stitches), 0.0, delta=1e-6)
+                    self.assertAlmostEqual(max(s.y_mm for s in stitches), h, delta=1e-6)
+                    for a, b in itertools.pairwise(stitches[1:]):
+                        self.assertTrue(
+                            abs(b.x_mm - a.x_mm) <= 1e-6 or abs(b.y_mm - a.y_mm) <= 1e-6
+                        )
+
+        # 2. Square micro-core (2.65 x 2.65 mm -> 0.15 mm remnant) collapses to center anchor.
+        square_core_runs = generate_rect_stitches(
+            (0.0, 0.0, 2.65, 2.65),
+            angle_deg=0,
+            params=base_params,
+            entry_hint=(0.0, 0.0),
+            exit_hint=(2.65, 2.65),
+        )
+        square_pts = square_core_runs[0].stitches
+        for seg_len in _segment_lengths(square_pts):
+            self.assertGreaterEqual(seg_len, 0.25 - 1e-6)
+        self.assertTrue(
+            any(abs(s.x_mm - 1.325) <= 1e-6 and abs(s.y_mm - 1.325) <= 1e-6 for s in square_pts)
+        )
+
+        # 3. Elongated micro-core (4.0 x 2.65 mm) emits horizontal centerline without 0.15 mm box.
+        elong_runs = generate_rect_stitches(
+            (0.0, 0.0, 4.0, 2.65),
+            angle_deg=0,
+            params=base_params,
+            entry_hint=(0.0, 0.0),
+            exit_hint=(4.0, 2.65),
+        )
+        elong_pts = elong_runs[0].stitches
+        for seg_len in _segment_lengths(elong_pts):
+            self.assertGreaterEqual(seg_len, 0.25 - 1e-6)
+        centerline_pts = [s for s in elong_pts if abs(s.y_mm - 1.325) <= 1e-6]
+        self.assertGreaterEqual(len(centerline_pts), 2)
+
+        # 4. Single-ring (0.50), single-ring + center anchor (0.65), and 0-ring micro-pixel (0.15).
+        for exit_pt in ((0.0, 0.0), (0.50, 0.0), (0.50, 0.50)):
+            r_one = generate_rect_stitches(
+                (0.0, 0.0, 0.50, 0.50),
+                angle_deg=0,
+                params=base_params,
+                entry_hint=(0.0, 0.0),
+                exit_hint=exit_pt,
+            )[0].stitches
+            self.assertAlmostEqual(r_one[-1].x_mm, exit_pt[0], delta=1e-6)
+            self.assertAlmostEqual(r_one[-1].y_mm, exit_pt[1], delta=1e-6)
+
+        r_anchor = generate_rect_stitches(
+            (0.0, 0.0, 0.65, 0.65),
+            angle_deg=0,
+            params=base_params,
+            entry_hint=(0.0, 0.0),
+            exit_hint=(0.65, 0.65),
+        )[0].stitches
+        self.assertTrue(
+            any(abs(s.x_mm - 0.325) <= 1e-6 and abs(s.y_mm - 0.325) <= 1e-6 for s in r_anchor)
+        )
+
+        r_micro = generate_rect_stitches(
+            (0.0, 0.0, 0.15, 0.15),
+            angle_deg=0,
+            params=base_params,
+            entry_hint=(0.0, 0.0),
+            exit_hint=(0.15, 0.15),
+        )[0].stitches
+        self.assertEqual(len(r_micro), 2)
+
+        # 5. Mid-edge boundary entry with pull_compensation_mm > 0 launches inward directly.
+        pull_params = FillParams(
+            fill_method="contour_fill",
+            pull_compensation_mm=0.25,
+            row_spacing_mm=0.25,
+        )
+        boundary_runs = generate_rect_stitches(
+            PixelRect(0, 0, 2.5, 2.5),
+            angle_deg=0,
+            params=pull_params,
+            entry_hint=(0.5, -0.25),
+            exit_hint=(2.5, 2.5),
+        )[0].stitches
+        self.assertAlmostEqual(boundary_runs[0].x_mm, 0.5, delta=1e-6)
+        self.assertAlmostEqual(boundary_runs[0].y_mm, -0.25, delta=1e-6)
+        # Second stitch should be on the innermost ring corner (1.5, 1.5), not (-0.25, -0.25).
+        self.assertAlmostEqual(boundary_runs[1].x_mm, 1.5, delta=1e-6)
+        self.assertAlmostEqual(boundary_runs[1].y_mm, 1.5, delta=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

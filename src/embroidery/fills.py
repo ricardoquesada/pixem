@@ -380,7 +380,12 @@ def _build_contour_rings(
     expanded_rect: tuple[float, float, float, float],
     row_spacing: float,
 ) -> list[tuple[float, float, float, float]]:
-    """Generates concentric inset rectangles from outer to inner."""
+    """Generates concentric inset rectangles from outer to inner.
+
+    Stops once either dimension drops below ``row_spacing`` so degenerate
+    micro-boxes are handled as centerlines or center points by
+    :func:`_build_contour_core_points`.
+    """
     rings: list[tuple[float, float, float, float]] = []
     ring_idx = 0
     while True:
@@ -389,11 +394,112 @@ def _build_contour_rings(
         ry0 = expanded_rect[1] + inset
         rx1 = expanded_rect[2] - inset
         ry1 = expanded_rect[3] - inset
-        if (rx1 - rx0) < 0.5 * row_spacing - 1e-9 or (ry1 - ry0) < 0.5 * row_spacing - 1e-9:
+        if (rx1 - rx0) < row_spacing - 1e-9 or (ry1 - ry0) < row_spacing - 1e-9:
             break
         rings.append((rx0, ry0, rx1, ry1))
         ring_idx += 1
     return rings
+
+
+def _build_contour_core_points(
+    expanded_rect: tuple[float, float, float, float],
+    ring_count: int,
+    row_spacing: float,
+    target_corner: tuple[float, float],
+) -> list[tuple[float, float]]:
+    """Builds centerline or center-anchor points for the innermost residual core.
+
+    When an integer number of ``row_spacing`` rings leaves an interior core
+    narrower than ``row_spacing`` (for example, a ``0.15 x 0.15 mm`` remnant on
+    a ``2.65 mm`` square), tracing a 4-corner box creates clustered micro-drops.
+    Collapsing that remnant to an oriented centerline or single center anchor
+    preserves coverage while eliminating redundant stitches.
+
+    Args:
+        expanded_rect: Expanded pixel bounds ``(x0, y0, x1, y1)`` in millimeters.
+        ring_count: Number of full rectangular rings generated around the core.
+        row_spacing: Ring step spacing in millimeters.
+        target_corner: Innermost spiral start corner ``(x, y)`` used to orient
+            any centerline so its final endpoint lies closest to the spiral start.
+
+    Returns:
+        Zero, one (center anchor), or two (oriented centerline) points in mm.
+    """
+    inset = ring_count * row_spacing
+    cx0 = expanded_rect[0] + inset
+    cy0 = expanded_rect[1] + inset
+    cx1 = expanded_rect[2] - inset
+    cy1 = expanded_rect[3] - inset
+    cw = cx1 - cx0
+    ch = cy1 - cy0
+    if cw < 0.5 * row_spacing - 1e-9 or ch < 0.5 * row_spacing - 1e-9:
+        return []
+
+    xmid = 0.5 * (cx0 + cx1)
+    ymid = 0.5 * (cy0 + cy1)
+    if cw >= row_spacing - 1e-9:
+        p_a, p_b = (cx0, ymid), (cx1, ymid)
+        return [p_a, p_b] if _dist(p_b, target_corner) <= _dist(p_a, target_corner) else [p_b, p_a]
+    if ch >= row_spacing - 1e-9:
+        p_a, p_b = (xmid, cy0), (xmid, cy1)
+        return [p_a, p_b] if _dist(p_b, target_corner) <= _dist(p_a, target_corner) else [p_b, p_a]
+    return [(xmid, ymid)]
+
+
+def _contour_spiral_step_point(
+    inner_ring: tuple[float, float, float, float],
+    outer_ring: tuple[float, float, float, float],
+    exit_idx: int,
+) -> tuple[float, float]:
+    """Computes the 90-degree spiral step point from ``inner_ring`` to ``outer_ring``.
+
+    Extends the 4th edge of ``inner_ring`` (``(exit_idx + 3) % 4 -> exit_idx``)
+    straight outward onto the boundary line of ``outer_ring``'s first edge
+    (``exit_idx -> (exit_idx + 1) % 4``), replacing closed-ring diagonal step-outs
+    with clean orthogonal turns.
+    """
+    c_in = _rect_corners(inner_ring)
+    c_out = _rect_corners(outer_ring)
+    br = c_in[(exit_idx + 3) % 4]
+    bl = c_in[exit_idx]
+    out_bl = c_out[exit_idx]
+    if abs(br[1] - bl[1]) <= _DEDUP_EPS_MM:
+        return (out_bl[0], br[1])
+    return (br[0], out_bl[1])
+
+
+def _resolve_contour_entry_point(
+    outer_ring: tuple[float, float, float, float],
+    outer_corners: Sequence[tuple[float, float]],
+    entry_idx: int,
+    entry_hint: tuple[float, float] | None,
+) -> tuple[float, float]:
+    """Returns the initial outer entry point without detouring along the perimeter.
+
+    When ``entry_hint`` lies outside the strict interior of ``outer_ring`` and
+    within the 0.15 mm boundary snap window (typical with pull compensation
+    across adjacent pixels), snaps directly onto ``outer_ring``'s boundary so
+    the buried inward leg launches straight from the handoff point.
+    """
+    if entry_hint is None:
+        return outer_corners[entry_idx]
+
+    rx0, ry0, rx1, ry1 = outer_ring
+    px, py = float(entry_hint[0]), float(entry_hint[1])
+    inside_strict_interior = (
+        rx0 + _DEDUP_EPS_MM < px < rx1 - _DEDUP_EPS_MM
+        and ry0 + _DEDUP_EPS_MM < py < ry1 - _DEDUP_EPS_MM
+    )
+    if inside_strict_interior:
+        return outer_corners[entry_idx]
+
+    boundary_pt = _project_to_rect_boundary(entry_hint, outer_ring)
+    if (
+        _dist(entry_hint, boundary_pt) <= 0.15
+        and _dist(boundary_pt, outer_corners[entry_idx]) > _DEDUP_EPS_MM
+    ):
+        return boundary_pt
+    return outer_corners[entry_idx]
 
 
 def _select_contour_corner_indices(
@@ -423,7 +529,7 @@ def _generate_contour_fill(
     entry_hint: tuple[float, float] | None,
     exit_hint: tuple[float, float] | None,
 ) -> list[StitchRun]:
-    """Generates outward concentric rectangular contour spiral."""
+    """Generates an exit-anchored outward rectangular contour spiral."""
     x0, y0, x1, y1 = raw_rect
     pull = max(0.0, params.pull_compensation_mm)
     max_stitch_len = _effective_max_stitch_len(params)
@@ -449,44 +555,31 @@ def _generate_contour_fill(
 
     outer_corners = _rect_corners(rings[0])
     entry_idx, exit_idx = _select_contour_corner_indices(outer_corners, entry_hint, exit_hint)
-    pts: list[tuple[float, float]] = [outer_corners[entry_idx]]
+    entry_start = _resolve_contour_entry_point(rings[0], outer_corners, entry_idx, entry_hint)
+    pts: list[tuple[float, float]] = [entry_start]
 
-    if entry_hint is not None:
-        rx0, ry0, rx1, ry1 = rings[0]
-        px, py = float(entry_hint[0]), float(entry_hint[1])
-        outside_strict_interior = not (
-            rx0 + _DEDUP_EPS_MM < px < rx1 - _DEDUP_EPS_MM
-            and ry0 + _DEDUP_EPS_MM < py < ry1 - _DEDUP_EPS_MM
-        )
-        if outside_strict_interior:
-            boundary_pt = _project_to_rect_boundary(entry_hint, rings[0])
-            if (
-                _dist(entry_hint, boundary_pt) <= 0.15
-                and _dist(boundary_pt, outer_corners[entry_idx]) > _DEDUP_EPS_MM
-            ):
-                pts = [boundary_pt]
-                _append_leg(pts, outer_corners[entry_idx], max_stitch_len)
+    # Target the innermost corner aligned with exit_idx so the continuous outward
+    # spiral finishes directly on outer_corners[exit_idx] without perimeter retrace.
+    inner_start = _rect_corners(rings[-1])[exit_idx]
+    core_pts = _build_contour_core_points(exp, len(rings), row_spacing, inner_start)
+    for core_pt in core_pts:
+        _append_leg(pts, core_pt, max_stitch_len)
+    _append_leg(pts, inner_start, max_stitch_len)
 
-    if len(rings) > 1:
-        _append_leg(pts, _rect_corners(rings[-1])[entry_idx], max_stitch_len)
-
-    # Step outward through concentric rings so the final ring ends near exit_hint.
+    i_tl = (exit_idx + 1) % 4
+    i_tr = (exit_idx + 2) % 4
+    i_br = (exit_idx + 3) % 4
     for ring_idx in range(len(rings) - 1, -1, -1):
         corners = _rect_corners(rings[ring_idx])
-        for offset in range(4):
-            _append_leg(pts, corners[(entry_idx + offset + 1) % 4], max_stitch_len)
+        _append_leg(pts, corners[i_tl], max_stitch_len)
+        _append_leg(pts, corners[i_tr], max_stitch_len)
+        _append_leg(pts, corners[i_br], max_stitch_len)
         if ring_idx > 0:
-            _append_leg(pts, _rect_corners(rings[ring_idx - 1])[entry_idx], max_stitch_len)
-
-    # Walk along the outermost perimeter to exit_idx without crossing inner rings.
-    if exit_idx != entry_idx:
-        cw_steps = (exit_idx - entry_idx) % 4
-        ccw_steps = (entry_idx - exit_idx) % 4
-        step_dir = 1 if cw_steps <= ccw_steps else -1
-        curr_idx = entry_idx
-        for _ in range(min(cw_steps, ccw_steps)):
-            curr_idx = (curr_idx + step_dir) % 4
-            _append_leg(pts, outer_corners[curr_idx], max_stitch_len)
+            # Overshoot the 4th edge straight onto the next outer ring for a 90-deg turn.
+            step_pt = _contour_spiral_step_point(rings[ring_idx], rings[ring_idx - 1], exit_idx)
+            _append_leg(pts, step_pt, max_stitch_len)
+        else:
+            _append_leg(pts, corners[exit_idx], max_stitch_len)
 
     stitches = _pts_to_stitches(pts)
     return [StitchRun(stitches=stitches, is_underlay=False)] if stitches else []
