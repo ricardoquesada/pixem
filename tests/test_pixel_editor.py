@@ -8,9 +8,11 @@ import unittest
 # Ensure src is in path
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
+from unittest.mock import patch
+
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QImage
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from pixel_editor_dialog import PixelEditorDialog, PixelImageWidget
 
@@ -111,6 +113,28 @@ class TestPixelEditor(unittest.TestCase):
         self.assertEqual(dialog._palette_list.count(), 3)
         # Active tool should be Eraser
         self.assertTrue(dialog._mode_actions[PixelImageWidget.Tool.ERASER].isChecked())
+
+    def test_indexed8_image_allows_drawing_and_erasing_and_accept_without_edits(self):
+        indexed = QImage(4, 4, QImage.Format.Format_Indexed8)
+        indexed.setColorCount(2)
+        indexed.setColor(0, QColor("black").rgba())
+        indexed.setColor(1, QColor("white").rgba())
+        indexed.fill(0)
+
+        dialog = PixelEditorDialog(indexed)
+        with patch.object(QMessageBox, "warning", autospec=True) as mock_warning:
+            dialog.accept()
+        mock_warning.assert_not_called()
+
+        widget = PixelImageWidget(indexed)
+        widget.set_tool(PixelImageWidget.Tool.PENCIL)
+        widget.set_active_color(QColor("red"))
+        widget._apply_tool(QPoint(1, 1))
+        self.assertEqual(widget.get_image().pixelColor(1, 1), QColor("red"))
+
+        widget.set_tool(PixelImageWidget.Tool.ERASER)
+        widget._apply_tool(QPoint(1, 1))
+        self.assertEqual(widget.get_image().pixelColor(1, 1).alpha(), 0)
 
 
 if __name__ == "__main__":

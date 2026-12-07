@@ -111,7 +111,7 @@ class PixelImageWidget(QWidget):
             parent: Optional parent widget.
         """
         super().__init__(parent)
-        self._image = image.copy()
+        self._image = image.convertToFormat(QImage.Format.Format_ARGB32)
         self._zoom_factor = 16.0
         self._tool = self.Tool.PENCIL
         self._active_color = QColor(Qt.GlobalColor.black)
@@ -130,8 +130,8 @@ class PixelImageWidget(QWidget):
         return self._image
 
     def set_image(self, image: QImage) -> None:
-        """Replaces the displayed image with a copy of `image`."""
-        self._image = image.copy()
+        """Replaces the displayed image with an ARGB32 copy of `image`."""
+        self._image = image.convertToFormat(QImage.Format.Format_ARGB32)
         self.update()
 
     def set_tool(self, tool: Tool) -> None:
@@ -370,9 +370,9 @@ class PixelEditorDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(self.tr("Pixel Editor"))
 
-        self._original_image = image
+        self._original_image = image.convertToFormat(QImage.Format.Format_ARGB32)
         self._undo_stack = QUndoStack(self)
-        self._image_widget = PixelImageWidget(image, self)
+        self._image_widget = PixelImageWidget(self._original_image, self)
 
         self._scroll_area = QScrollArea()
         self._scroll_area.setWidget(self._image_widget)
