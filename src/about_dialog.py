@@ -104,10 +104,9 @@ class AboutDialog(QDialog):
 
 def main() -> None:
     """Runs the About dialog standalone for quick visual inspection."""
-    app = QApplication(sys.argv)
+    QApplication(sys.argv)
     dialog = AboutDialog()
     dialog.exec()
-    sys.exit(app.exec())
 
 
 if __name__ == "__main__":

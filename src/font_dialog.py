@@ -189,12 +189,11 @@ class FontDialog(QDialog):
 def main() -> None:
     """Runs ``FontDialog`` standalone for interactive testing."""
     logging.basicConfig(level=logging.INFO)
-    app = QApplication([])
+    QApplication([])
     dialog = FontDialog()
     if dialog.exec() == QDialog.DialogCode.Accepted:
         text, font_name, color_name = dialog.get_data()
         logger.info("Selected text=%r, font=%s, color=%s", text, font_name, color_name)
-    app.exec()
 
 
 if __name__ == "__main__":
