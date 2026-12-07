@@ -422,9 +422,7 @@ def _tile_owns_world_point(
         return False
     if tile.row > 0 and wy <= round(ty0 + half_ov, 6):
         return False
-    if tile.row < tile.total_rows - 1 and wy > round(ty1 - half_ov, 6):
-        return False
-    return True
+    return not (tile.row < tile.total_rows - 1 and wy > round(ty1 - half_ov, 6))
 
 
 class EmbroideryReportRenderer:
