@@ -86,8 +86,7 @@ def _start_mcp_server(window: MainWindow, port: int) -> None:
     server_thread = McpServerThread(bridge, port=port)
     window.setup_mcp_bridge(bridge)
     server_thread.start()
-    # Keep a strong reference on the window so the thread is not garbage collected.
-    window._mcp_server_thread = server_thread
+    window.set_mcp_server_thread(server_thread)
 
 
 def main() -> None:

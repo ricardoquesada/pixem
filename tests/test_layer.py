@@ -10,7 +10,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 from PySide6.QtCore import QPointF, QSizeF
 from PySide6.QtGui import QColor, QImage
 
-from layer import Layer
+from layer import ImageLayer, Layer
 from partition import Partition
 from shape import Path, Point, Rect
 
@@ -155,6 +155,10 @@ class TestLayer(unittest.TestCase):
         self.assertEqual(flipped_part_v.route[0], Rect(2, 6))
         # Path([Point(1,1), Point(2,2)]) flipped vert -> Path([Point(1, 9), Point(2, 8)])
         self.assertEqual(flipped_part_v.route[1], Path([Point(1, 9), Point(2, 8)]))
+
+    def test_image_layer_missing_file_raises_value_error(self):
+        with self.assertRaises(ValueError):
+            ImageLayer("/nonexistent/path/missing.png")
 
 
 if __name__ == "__main__":

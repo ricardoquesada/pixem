@@ -1,6 +1,8 @@
 import os
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 # Ensure src is in path
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
@@ -150,6 +152,35 @@ class TestState(unittest.TestCase):
         # Redo
         self.state.undo_stack.redo()
         self.assertEqual(self.layer.partitions["part1"].route[0], Rect(9, 0))
+
+    def test_save_to_filename_atomic_success_and_failure(self):
+        self.state.add_layer(self.layer)
+        self.assertFalse(self.state.undo_stack.isClean())
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = os.path.join(tmpdir, "project.pixemproj")
+            self.assertTrue(self.state.save_to_filename(target))
+            self.assertEqual(self.state.project_filename, target)
+            self.assertTrue(self.state.undo_stack.isClean())
+
+            with open(target, encoding="utf-8") as f:
+                original_content = f.read()
+
+            # Failed save into nonexistent dir preserves project_filename and clean/dirty state.
+            self.state.hoop_visible = False
+            self.assertFalse(self.state.undo_stack.isClean())
+            missing_target = os.path.join(tmpdir, "missing_dir", "project.pixemproj")
+            self.assertFalse(self.state.save_to_filename(missing_target))
+            self.assertEqual(self.state.project_filename, target)
+            self.assertFalse(self.state.undo_stack.isClean())
+
+            # Mid-write failure does not corrupt existing target file.
+            with patch("state.toml.dump", side_effect=RuntimeError("boom")):
+                self.assertFalse(self.state.save_to_filename(target))
+
+            with open(target, encoding="utf-8") as f:
+                self.assertEqual(f.read(), original_content)
+            self.assertFalse(self.state.undo_stack.isClean())
 
 
 if __name__ == "__main__":

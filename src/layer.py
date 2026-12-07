@@ -598,7 +598,7 @@ class ImageLayer(Layer):
         elif isinstance(filename_or_image, str):
             self._image_file_name = filename_or_image
             image = QImage(filename_or_image)
-            if image is None:
+            if image.isNull():
                 raise ValueError(f"Invalid image: {filename_or_image}")
         else:
             raise TypeError(f"Invalid image type: {filename_or_image}")

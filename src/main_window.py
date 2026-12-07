@@ -18,7 +18,7 @@ from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path as FilePath
-from typing import override
+from typing import TYPE_CHECKING, override
 
 from coloraide import Color
 from PySide6.QtCore import (
@@ -116,6 +116,9 @@ from report_dialog import EmbroideryReportDialog
 from shape import Path, Point, Rect
 from state import State
 from state_properties import StateProperties, StatePropertyFlags
+
+if TYPE_CHECKING:
+    from mcp_server import McpServerThread
 
 logger = logging.getLogger(__name__)
 
@@ -257,6 +260,7 @@ class MainWindow(QMainWindow):
         self._active_workers: set[ParseImageWorker] = set()
         self._last_stack_indexes: dict[QUndoStack, int] = {}
         self._mcp_bridge: McpBridge | None = None
+        self._mcp_server_thread: McpServerThread | None = None
         # Pause cyclic GC off-thread sweeps while MainWindow owns native Qt windows.
         self._gc_scheduler = MainThreadGcScheduler(self)
         self._setup_ui()
@@ -1509,6 +1513,10 @@ class MainWindow(QMainWindow):
             if isinstance(doc, Document):
                 doc.cleanup()
 
+        if self._mcp_server_thread is not None:
+            self._mcp_server_thread.stop()
+            self._mcp_server_thread = None
+
         self._gc_scheduler.stop()
         super().closeEvent(event)
 
@@ -1530,9 +1538,18 @@ class MainWindow(QMainWindow):
         if ext.lower() == ".pixemproj":
             self._open_filename(filename)
         else:
+            try:
+                layer = ImageLayer(filename)
+            except ValueError:
+                logger.warning("Could not open image file: %s", filename)
+                QMessageBox.warning(
+                    self,
+                    self.tr("Error"),
+                    self.tr("Could not open image file: {}").format(filename),
+                )
+                return
             state = State()
             doc = self._create_document(state, None)
-            layer = ImageLayer(filename)
             layer.name = f"ImageLayer {len(doc.state.layers) + 1}"
             self._parse_layer_asynchronously(
                 layer,
@@ -1579,7 +1596,12 @@ class MainWindow(QMainWindow):
         if filename is None:
             self._on_save_project_as()
             return
-        self.state.save_to_filename(filename)
+        if not self.state.save_to_filename(filename):
+            QMessageBox.critical(
+                self,
+                self.tr("Error"),
+                self.tr("Could not save project to {}").format(filename),
+            )
 
     @Slot()
     def _on_save_project_as(self) -> None:
@@ -1593,7 +1615,13 @@ class MainWindow(QMainWindow):
             _, ext = os.path.splitext(filename)
             if ext != ".pixemproj":
                 filename = filename + ".pixemproj"
-            self.state.save_to_filename(filename)
+            if not self.state.save_to_filename(filename):
+                QMessageBox.critical(
+                    self,
+                    self.tr("Error"),
+                    self.tr("Could not save project to {}").format(filename),
+                )
+                return
             self._update_window_title()
 
             # Update tab title because filename changed
@@ -1981,7 +2009,16 @@ class MainWindow(QMainWindow):
             self, self.tr("Open Image"), "", self.tr("Images (*.png *.jpg *.bmp);;All files (*)")
         )
         if file_name:
-            layer = ImageLayer(file_name)
+            try:
+                layer = ImageLayer(file_name)
+            except ValueError:
+                logger.warning("Could not open image file: %s", file_name)
+                QMessageBox.warning(
+                    self,
+                    self.tr("Error"),
+                    self.tr("Could not open image file: {}").format(file_name),
+                )
+                return
             layer.name = f"ImageLayer {len(self.state.layers) + 1}"
             self._parse_layer_asynchronously(
                 layer, QColor(self.state.canvas_background_color), self._add_layer
@@ -2914,6 +2951,10 @@ class MainWindow(QMainWindow):
         # Update properties dock state
         self._update_qactions()
 
+    def set_mcp_server_thread(self, server_thread: "McpServerThread") -> None:
+        """Registers the background MCP server thread for clean shutdown on close."""
+        self._mcp_server_thread = server_thread
+
     def setup_mcp_bridge(self, bridge: McpBridge) -> None:
         """Connects main-thread UI slots to signals emitted by the MCP bridge."""
         self._mcp_bridge = bridge
@@ -3126,9 +3167,10 @@ class MainWindow(QMainWindow):
         if filepath is not None:
             if not isinstance(filepath, str) or not filepath.strip():
                 return None, {"success": False, "error": "Invalid image file path"}
-            if QImage(filepath).isNull():
+            try:
+                layer = ImageLayer(filepath)
+            except ValueError:
                 return None, {"success": False, "error": f"Failed to load image from {filepath}"}
-            layer = ImageLayer(filepath)
             layer.name = os.path.basename(filepath) or "Image Layer"
             return layer, None
 

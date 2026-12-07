@@ -5,6 +5,7 @@
 
 import copy
 import logging
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, fields
 from pathlib import Path
@@ -15,6 +16,7 @@ from PySide6.QtCore import QByteArray, QObject, Signal
 from PySide6.QtGui import QImage, QImageWriter, QUndoStack
 
 from embroidery import EmbroideryExporter, StitchPlan, StitchPlanner
+from embroidery.exporter import atomic_temp_output
 from export_svg import ExportToSvg
 from layer import EmbroideryParameters, Layer, LayerProperties
 from partition import Partition
@@ -167,27 +169,40 @@ class State(QObject):
             logger.error("Could not load file from %s, error: %s", filename, exc)
             return None
 
-    def save_to_filename(self, filename: str | None) -> None:
-        """Serializes and writes the project to ``filename`` and marks clean.
+    def save_to_filename(self, filename: str | None) -> bool:
+        """Atomically serializes and writes the project to ``filename`` and marks clean.
 
         Args:
             filename: Destination file path, or None (no-op).
+
+        Returns:
+            True if the project was written successfully, False otherwise.
         """
         logger.info("Saving project to filename %s", filename)
         if filename is None:
-            return
-        self._project_filename = filename
-        data = self.to_dict()
+            return False
 
+        data = self.to_dict()
         try:
-            with open(filename, "w", encoding="utf-8") as file:
+            with (
+                atomic_temp_output(Path(filename)) as tmp_path,
+                open(tmp_path, "w", encoding="utf-8") as file,
+            ):
                 toml.dump(data, file)
-                self._undo_stack.setClean()
-        except FileNotFoundError as exc:
+                file.flush()
+                os.fsync(file.fileno())
+        except OSError as exc:
             logger.error("Could not save file to %s, error: %s", filename, exc)
+            return False
         except Exception:
             # Boundary catch so unexpected TOML/Qt serialization errors never crash the UI.
             logger.exception("Unexpected error saving project to %s", filename)
+            return False
+
+        # Set project_filename before setClean() so cleanChanged slots see the new path.
+        self._project_filename = filename
+        self._undo_stack.setClean()
+        return True
 
     def export_to_svg(self, filename: str) -> None:
         """Exports all project layers to an Ink/Stitch-compatible SVG file.

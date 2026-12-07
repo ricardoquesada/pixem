@@ -4,6 +4,7 @@
 import asyncio
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -11,7 +12,7 @@ import time
 import unittest
 from concurrent.futures import Future
 from contextlib import contextmanager
-from unittest.mock import patch
+from unittest.mock import create_autospec, patch
 
 # Ensure src is in path
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
@@ -516,6 +517,35 @@ class TestMcpServer(unittest.TestCase):
                         doc.state.undo_stack.setClean()
                 window.close()
                 QApplication.processEvents()
+
+    def test_mcp_server_thread_starts_and_stops_cleanly(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            free_port = sock.getsockname()[1]
+
+        server_thread = McpServerThread(McpBridge(), port=free_port)
+        self.addCleanup(server_thread.stop)
+        server_thread.start()
+
+        deadline = time.time() + 5.0
+        while server_thread._uvicorn_server is None and time.time() < deadline:
+            time.sleep(0.02)
+
+        self.assertTrue(server_thread.isRunning())
+        self.assertTrue(server_thread.stop(timeout_ms=3000))
+        self.assertFalse(server_thread.isRunning())
+
+    def test_main_window_close_event_stops_mcp_server_thread(self):
+        with _isolated_preferences():
+            window = MainWindow()
+            mock_thread = create_autospec(McpServerThread, instance=True)
+            window.set_mcp_server_thread(mock_thread)
+
+            window.close()
+            QApplication.processEvents()
+
+        mock_thread.stop.assert_called_once_with()
+        self.assertIsNone(window._mcp_server_thread)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from contextlib import ExitStack, contextmanager, redirect_stdout
+from pathlib import Path
 from unittest.mock import create_autospec, patch
 
 # Ensure src is in path
@@ -16,8 +17,9 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
 from PySide6.QtCore import QCoreApplication, QSettings
 from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
+import about_dialog
 import canvas
 import main as app_main
 import main_window
@@ -143,6 +145,30 @@ class TestMainArgParsing(unittest.TestCase):
         self.assertEqual(exc_ctx.exception.code, 0)
         self.assertEqual(stdout_buf.getvalue().strip(), f"Pixem {VERSION}")
 
+    def test_get_git_version_skips_when_frozen_and_anchors_cwd(self):
+        with (
+            patch.object(sys, "frozen", True, create=True),
+            patch.object(about_dialog.subprocess, "check_output", autospec=True) as mock_run,
+        ):
+            self.assertIsNone(about_dialog.get_git_version())
+        mock_run.assert_not_called()
+
+        expected_cwd = Path(about_dialog.__file__).resolve().parent
+        with (
+            patch.object(sys, "frozen", False, create=True),
+            patch.object(
+                about_dialog.subprocess,
+                "check_output",
+                side_effect=[b"v0.3.0\n", b"abc1234\n"],
+                autospec=True,
+            ) as mock_run,
+        ):
+            self.assertEqual(about_dialog.get_git_version(), "v0.3.0 (abc1234)")
+
+        self.assertEqual(mock_run.call_count, 2)
+        for call in mock_run.call_args_list:
+            self.assertEqual(call.kwargs["cwd"], expected_cwd)
+
 
 class TestMainWindowOpenFile(unittest.TestCase):
     @classmethod
@@ -186,6 +212,13 @@ class TestMainWindowOpenFile(unittest.TestCase):
 
         # Mark state as clean to avoid "unsaved changes" dialog
         self.window.state.undo_stack.setClean()
+
+    def test_open_missing_image_shows_warning_and_creates_no_tab(self):
+        with patch.object(QMessageBox, "warning", autospec=True) as mock_warning:
+            self.window.open_file("/nonexistent/path/missing.png")
+
+        mock_warning.assert_called_once()
+        self.assertEqual(self.window._tab_widget.count(), 0)
 
 
 class TestMainWindowTabs(unittest.TestCase):

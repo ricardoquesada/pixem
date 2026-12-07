@@ -5,6 +5,7 @@
 
 import subprocess
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap
@@ -24,20 +25,27 @@ def get_git_version() -> str | None:
     """Returns the current Git tag and short commit hash, if available.
 
     Returns:
-        Formatted string ``"<tag> (<hash>)"``, or None when running outside a
-        Git repository or when Git is unavailable.
+        Formatted string ``"<tag> (<hash>)"``, or None when running as a frozen
+        executable, outside a Git repository, or when Git is unavailable.
     """
+    if getattr(sys, "frozen", False):
+        return None
+    repo_dir = Path(__file__).resolve().parent
     try:
         tag = (
             subprocess.check_output(
-                ["git", "describe", "--tags", "--abbrev=0"], stderr=subprocess.DEVNULL
+                ["git", "describe", "--tags", "--abbrev=0"],
+                cwd=repo_dir,
+                stderr=subprocess.DEVNULL,
             )
             .strip()
             .decode("utf-8")
         )
         commit_hash = (
             subprocess.check_output(
-                ["git", "rev-parse", "--short", "HEAD"], stderr=subprocess.DEVNULL
+                ["git", "rev-parse", "--short", "HEAD"],
+                cwd=repo_dir,
+                stderr=subprocess.DEVNULL,
             )
             .strip()
             .decode("utf-8")

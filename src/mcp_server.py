@@ -6,6 +6,7 @@
 import asyncio
 import json
 import logging
+import threading
 from collections.abc import Mapping
 from concurrent.futures import Future
 from typing import Annotated, Any, override
@@ -79,6 +80,9 @@ class McpServerThread(QThread):
         super().__init__()
         self.bridge = bridge
         self.port = port
+        self._server_lock = threading.Lock()
+        self._uvicorn_server: Any | None = None
+        self._stop_requested = threading.Event()
         # Explicitly restrict MCP HTTP binding to localhost only.
         self.mcp = FastMCP("Pixem", host="127.0.0.1", port=self.port)
         self._setup_tools()
@@ -498,7 +502,44 @@ class McpServerThread(QThread):
             self.bridge.render_stitch_preview_requested, view_mode, max_stitches, show_hoop
         )
 
+    def stop(self, timeout_ms: int = 3000) -> bool:
+        """Signals the Streamable HTTP server to exit and waits for shutdown.
+
+        Args:
+            timeout_ms: Maximum milliseconds to wait for the thread to exit.
+
+        Returns:
+            True if the thread is no longer running after waiting, False otherwise.
+        """
+        self._stop_requested.set()
+        with self._server_lock:
+            if self._uvicorn_server is not None:
+                self._uvicorn_server.should_exit = True
+        if self.isRunning():
+            return self.wait(timeout_ms)
+        return True
+
     @override
     def run(self) -> None:
+        if self._stop_requested.is_set():
+            return
         logger.info("Starting MCP Server on port %s using Streamable HTTP...", self.port)
-        self.mcp.run(transport="streamable-http")
+        import uvicorn
+
+        starlette_app = self.mcp.streamable_http_app()
+        config = uvicorn.Config(
+            starlette_app,
+            host=self.mcp.settings.host,
+            port=self.mcp.settings.port,
+            log_level=self.mcp.settings.log_level.lower(),
+        )
+        server = uvicorn.Server(config)
+        with self._server_lock:
+            self._uvicorn_server = server
+            if self._stop_requested.is_set():
+                server.should_exit = True
+        try:
+            asyncio.run(server.serve())
+        finally:
+            with self._server_lock:
+                self._uvicorn_server = None
