@@ -12,6 +12,7 @@ from typing import override
 from PySide6.QtCore import QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -176,6 +177,7 @@ class StitchPlayerWidget(QFrame):
     )
 
     stitch_limit_changed = Signal(object)  # emits int stitch count
+    follow_needle_changed = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None):
         """Initializes the instance.
@@ -212,13 +214,13 @@ class StitchPlayerWidget(QFrame):
         layout.addWidget(self._start_btn)
 
         self._prev_color_btn = QPushButton("<<")
-        self._prev_color_btn.setToolTip(self.tr("Previous Color Stop"))
+        self._prev_color_btn.setToolTip(self.tr("Previous Color Stop ([)"))
         self._prev_color_btn.setFixedWidth(32)
         self._prev_color_btn.clicked.connect(self.prev_color)
         layout.addWidget(self._prev_color_btn)
 
         self._step_back_btn = QPushButton("<")
-        self._step_back_btn.setToolTip(self.tr("Previous Stitch"))
+        self._step_back_btn.setToolTip(self.tr("Previous Stitch (,) / -10 (<)"))
         self._step_back_btn.setFixedWidth(28)
         self._step_back_btn.clicked.connect(lambda: self.step_backward(1))
         layout.addWidget(self._step_back_btn)
@@ -231,13 +233,13 @@ class StitchPlayerWidget(QFrame):
         layout.addWidget(self._play_pause_btn)
 
         self._step_fwd_btn = QPushButton(">")
-        self._step_fwd_btn.setToolTip(self.tr("Next Stitch"))
+        self._step_fwd_btn.setToolTip(self.tr("Next Stitch (.) / +10 (>)"))
         self._step_fwd_btn.setFixedWidth(28)
         self._step_fwd_btn.clicked.connect(lambda: self.step_forward(1))
         layout.addWidget(self._step_fwd_btn)
 
         self._next_color_btn = QPushButton(">>")
-        self._next_color_btn.setToolTip(self.tr("Next Color Stop"))
+        self._next_color_btn.setToolTip(self.tr("Next Color Stop (])"))
         self._next_color_btn.setFixedWidth(32)
         self._next_color_btn.clicked.connect(self.next_color)
         layout.addWidget(self._next_color_btn)
@@ -251,7 +253,7 @@ class StitchPlayerWidget(QFrame):
     def _build_telemetry_widgets(self, layout: QHBoxLayout) -> None:
         """Creates speed selector, active thread swatch, and stitch counter readout."""
         self._speed_combo = QComboBox()
-        self._speed_combo.setToolTip(self.tr("Simulation Speed"))
+        self._speed_combo.setToolTip(self.tr("Simulation Speed (J slower / L faster)"))
         for label, mult in self.SPEED_PRESETS:
             spm = round(self.BASE_SPM * mult)
             self._speed_combo.addItem(f"{label} ({spm:,} spm)", mult)
@@ -262,6 +264,13 @@ class StitchPlayerWidget(QFrame):
         self._speed_combo.setCurrentIndex(default_idx)
         self._speed_combo.currentIndexChanged.connect(self._on_speed_combo_changed)
         layout.addWidget(self._speed_combo)
+
+        self._follow_needle_cb = QCheckBox(self.tr("Follow Needle"))
+        self._follow_needle_cb.setToolTip(
+            self.tr("Keep the moving needle inside the viewport while zoomed in")
+        )
+        self._follow_needle_cb.toggled.connect(self.follow_needle_changed)
+        layout.addWidget(self._follow_needle_cb)
 
         self._swatch_label = QLabel()
         self._swatch_label.setFixedSize(16, 16)
@@ -321,6 +330,27 @@ class StitchPlayerWidget(QFrame):
         if segment is None:
             return 0
         return idx + 1
+
+    @property
+    def follow_needle(self) -> bool:
+        """Whether the viewport camera automatically tracks the active needle."""
+        return self._follow_needle_cb.isChecked()
+
+    def set_follow_needle(self, enabled: bool) -> None:
+        """Enable or disable automatic needle camera tracking."""
+        self._follow_needle_cb.setChecked(bool(enabled))
+
+    def step_speed_down(self) -> None:
+        """Step playback speed down to the previous preset in ``SPEED_PRESETS``."""
+        idx = self._speed_combo.currentIndex()
+        if idx > 0:
+            self._speed_combo.setCurrentIndex(idx - 1)
+
+    def step_speed_up(self) -> None:
+        """Step playback speed up to the next preset in ``SPEED_PRESETS``."""
+        idx = self._speed_combo.currentIndex()
+        if 0 <= idx < self._speed_combo.count() - 1:
+            self._speed_combo.setCurrentIndex(idx + 1)
 
     def set_speed_multiplier(self, multiplier: float) -> None:
         """Select the matching playback speed preset or apply custom positive multiplier."""

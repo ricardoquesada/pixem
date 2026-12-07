@@ -30,6 +30,7 @@ class CommandID(IntEnum):
     ROTATION_COMMAND_ID = auto()
     OPACITY_COMMAND_ID = auto()
     EMBROIDERY_PARAMS_COMMAND_ID = auto()
+    NUDGE_POSITION_COMMAND_ID = auto()
 
 
 class UpdateTextLayerCommand(QUndoCommand):
@@ -177,6 +178,37 @@ class UpdateLayerPositionCommand(UpdateLayerPropertiesCommand):
             self.setText(f"Position X: {self._new_properties.position[0]}")
         else:
             self.setText(f"Position XY: {self._new_properties.position}")
+
+
+class NudgeLayerPositionCommand(UpdateLayerPositionCommand):
+    """Mergeable undo command for arrow-key layer nudging."""
+
+    def __init__(
+        self,
+        state: State,
+        layer: Layer,
+        position: tuple[float, float],
+        parent: QUndoCommand | None,
+    ):
+        """Initialize a coalesceable nudge position command."""
+        super().__init__(state, layer, position, parent)
+        self.setText(f"Nudge Layer ({position[0]:.1f}, {position[1]:.1f})")
+
+    @override
+    def id(self) -> int:
+        return CommandID.NUDGE_POSITION_COMMAND_ID
+
+    @override
+    def mergeWith(self, other: QUndoCommand) -> bool:
+        if not isinstance(other, NudgeLayerPositionCommand):
+            return False
+        if self._layer is not other._layer:
+            return False
+        self._new_properties = other._new_properties
+        pos = self._new_properties.position
+        self.setText(f"Nudge Layer ({pos[0]:.1f}, {pos[1]:.1f})")
+        self.setObsolete(False)
+        return True
 
 
 class UpdateLayerPixelSizeCommand(UpdateLayerPropertiesCommand):

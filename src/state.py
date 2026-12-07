@@ -28,6 +28,7 @@ from undo_commands import (
     AddLayerCommand,
     DeleteLayerCommand,
     DeletePartitionCommand,
+    NudgeLayerPositionCommand,
     UpdateLayerEmbroideryParamsCommand,
     UpdateLayerImageCommand,
     UpdateLayerNameCommand,
@@ -372,6 +373,19 @@ class State(QObject):
             self._undo_stack.push(command_cls(self, layer, value, None))
         if len(command_specs) > 1:
             self._undo_stack.endMacro()
+
+    def nudge_layer_position(self, layer: Layer, dx_mm: float, dy_mm: float) -> None:
+        """Pushes a coalesceable undo command offsetting ``layer`` by ``(dx_mm, dy_mm)``."""
+        if layer.uuid not in self._layers:
+            logger.error("Cannot nudge layer. Layer %s does not belong to this state", layer.name)
+            return
+        if not (math.isfinite(dx_mm) and math.isfinite(dy_mm)) or (dx_mm == 0.0 and dy_mm == 0.0):
+            return
+        new_pos = (
+            round(layer.position.x() + dx_mm, 4),
+            round(layer.position.y() + dy_mm, 4),
+        )
+        self._undo_stack.push(NudgeLayerPositionCommand(self, layer, new_pos, None))
 
     def set_layer_embroidery_params(self, layer: Layer, params: EmbroideryParameters) -> None:
         """Pushes an undoable command to update ``layer.embroidery_params``.
