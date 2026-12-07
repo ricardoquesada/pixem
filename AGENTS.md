@@ -80,7 +80,7 @@ Pixem follows a structure that separates **State** (Data), **Logic**, and **UI**
 - Pixem exposes its state-modifying and query operations to AI agents via an MCP Server.
 - **`McpServerThread`** (`QThread`): Runs the `FastMCP` server on a background event loop using the **Streamable HTTP** transport on port `8123` (by default).
 - **`McpBridge`** (`QObject`): Dispatches tool calls from the background thread to the main GUI thread thread-safely using Qt's queued connections and `concurrent.futures.Future`.
-- **Exposed Tools**: Includes tools for querying project/layer details, fetching layer images (Base64 PNG), setting layer/project properties, setting/getting partition routes (`set_partition_route` / `get_partition_route`), pathfinding (`find_auto_path`), and triggering undo/redo. All state mutations from the MCP server are fully undoable and push to the main undo stack.
+- **Exposed Tools**: Includes tools for querying project/layer details, fetching layer images (Base64 PNG), setting layer/project properties, setting/getting/optimizing partition routes (`pixem_set_partition_route` / `pixem_get_partition_route` / `pixem_optimize_partition_route`), pathfinding (`pixem_find_auto_path`), querying stitch plan summaries (`pixem_get_stitch_plan_summary`), rendering stitch previews (`pixem_render_stitch_preview`), and triggering undo/redo. All state mutations from the MCP server are fully undoable and push to the main undo stack.
 
 ## Coding Conventions
 

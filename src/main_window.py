@@ -177,6 +177,45 @@ def _is_strict_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _parse_partition_color_rgb(color_str: str | None) -> int:
+    """Parse a partition hex color string into a 24-bit RGB int, or ``-1`` if invalid."""
+    if not color_str:
+        return -1
+    qc = QColor(color_str)
+    if not qc.isValid():
+        return -1
+    return qc.rgb() & 0xFFFFFF
+
+
+def _compute_covered_colors(
+    layer: Layer, partition_uuid: str | None, partition: Partition
+) -> frozenset[int]:
+    """Collect 24-bit RGB colors of later-stitched partitions in ``layer``.
+
+    Restricts ``covered_colors`` to later partitions in the same layer (since other
+    layers use independent transforms and pixel grids) and excludes the target
+    partition's own color so split same-color sibling partitions are not treated as
+    contrasting future cover.
+    """
+    current_color_int = _parse_partition_color_rgb(partition.color)
+    later_colors: set[int] = set()
+    seen_target = False
+
+    for part_uuid, part in layer.partitions.items():
+        if not seen_target:
+            if part_uuid == partition_uuid or part is partition:
+                seen_target = True
+            continue
+        part_color_int = _parse_partition_color_rgb(part.color)
+        if part_color_int != -1:
+            later_colors.add(part_color_int)
+
+    if current_color_int != -1:
+        later_colors.discard(current_color_int)
+
+    return frozenset(later_colors)
+
+
 def _validate_embroidery_param_updates(
     current: EmbroideryParameters, updates: dict
 ) -> EmbroideryParameters:
@@ -2579,36 +2618,12 @@ class MainWindow(QMainWindow):
         if partition is None:
             return
 
-        current_color_int: int | None = None
-        if partition.color:
-            current_qc = QColor(partition.color)
-            if current_qc.isValid():
-                current_color_int = current_qc.rgb() & 0xFFFFFF
-
-        # Restrict covered_colors to later partitions in the same layer; other
-        # layers use independent transforms and pixel grids.
-        later_colors: set[int] = set()
-        seen_selected = False
-        for part_uuid, part in layer.partitions.items():
-            if not seen_selected:
-                if part_uuid == layer.selected_partition_uuid or part is partition:
-                    seen_selected = True
-                continue
-            if not part.color:
-                continue
-            part_qc = QColor(part.color)
-            if part_qc.isValid():
-                later_colors.add(part_qc.rgb() & 0xFFFFFF)
-
-        # Exclude the active color itself so split same-color sibling partitions
-        # are not misclassified as contrasting future cover.
-        if current_color_int is not None:
-            later_colors.discard(current_color_int)
+        covered_colors = _compute_covered_colors(layer, layer.selected_partition_uuid, partition)
 
         dialog = PartitionDialog(
             layer.image,
             partition,
-            covered_colors=frozenset(later_colors),
+            covered_colors=covered_colors,
         )
         route = None
         try:
@@ -3527,6 +3542,7 @@ class MainWindow(QMainWindow):
             self._on_mcp_set_layer_embroidery_params
         )
         bridge.set_partition_route_requested.connect(self._on_mcp_set_partition_route)
+        bridge.optimize_partition_route_requested.connect(self._on_mcp_optimize_partition_route)
         bridge.delete_partition_requested.connect(self._on_mcp_delete_partition)
         bridge.update_layer_partitions_requested.connect(self._on_mcp_update_layer_partitions)
         bridge.undo_requested.connect(self._on_mcp_undo)
@@ -3937,6 +3953,65 @@ class MainWindow(QMainWindow):
                 return {"success": False, "error": error_msg or "Invalid route"}
             self.state.update_partition_route(layer, partition, shapes)
             return {"success": True}
+
+        self._dispatch_mcp_future(future, run)
+
+    @Slot(str, str, bool, bool, Future)
+    def _on_mcp_optimize_partition_route(
+        self,
+        layer_uuid: str,
+        partition_uuid: str,
+        use_covered_colors: bool,
+        allow_foreign_bridges: bool,
+        future: Future,
+    ) -> None:
+        """Optimizes a partition's stitch route via PathFinder.optimize_route with undo support."""
+
+        def run() -> dict[str, object]:
+            layer, partition, err = self._require_partition_for_mcp(layer_uuid, partition_uuid)
+            if err is not None or layer is None or partition is None or self.state is None:
+                return err or {"success": False, "error": "No project loaded"}
+            if not isinstance(use_covered_colors, bool):
+                return {"success": False, "error": "use_covered_colors must be a boolean"}
+            if not isinstance(allow_foreign_bridges, bool):
+                return {"success": False, "error": "allow_foreign_bridges must be a boolean"}
+
+            rects = [shape for shape in partition.route if isinstance(shape, Rect)]
+            if not rects:
+                return {
+                    "success": True,
+                    "changed": False,
+                    "rect_count": 0,
+                    "path_count": sum(isinstance(s, Path) for s in partition.route),
+                    "shape_count": len(partition.route),
+                    "covered_colors_count": 0,
+                }
+
+            color_int = _parse_partition_color_rgb(partition.color)
+            covered_colors = (
+                _compute_covered_colors(layer, partition_uuid, partition)
+                if use_covered_colors
+                else frozenset()
+            )
+            optimized = PathFinder(layer.image).optimize_route(
+                color_int,
+                rects,
+                covered_colors=covered_colors,
+                allow_foreign_bridges=allow_foreign_bridges,
+            )
+
+            changed = optimized != list(partition.route)
+            if changed:
+                self.state.update_partition_route(layer, partition, optimized)
+
+            return {
+                "success": True,
+                "changed": changed,
+                "rect_count": sum(isinstance(s, Rect) for s in optimized),
+                "path_count": sum(isinstance(s, Path) for s in optimized),
+                "shape_count": len(optimized),
+                "covered_colors_count": len(covered_colors),
+            }
 
         self._dispatch_mcp_future(future, run)
 

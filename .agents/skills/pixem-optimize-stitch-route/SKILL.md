@@ -1,77 +1,66 @@
 ---
 name: pixem-optimize-stitch-route
-description: Optimizes the embroidery stitching route of partitions in Pixem layers.
+description: Optimizes embroidery stitch routes, partition stitch order, and digitization parameters in Pixem using the MCP server and verifies jump/trim reductions.
 ---
 
-# Optimizing Embroidery Stitching Route in Pixem
+# Optimizing Embroidery Stitching in Pixem
 
-This skill guides you through the process of optimizing the embroidery stitching route (path planning) for all partitions in the currently open Pixem project. The goal is to create a continuous, efficient path that minimizes jump stitches and avoids crossing unrelated colors.
+This skill guides you through optimizing stitch routes, partition stitch order, and digitization efficiency in the active Pixem project via the Pixem MCP server. All state mutations push onto Pixem's undo stack and can be reverted with `pixem_undo`.
 
 ## Workflow
 
-### Step 1: Get Project and Layer Details
-1. Call `pixem_get_project_info` to get the list of layers in the active project.
-2. For each layer:
-   * Call `pixem_get_layer_details(layer_uuid)` to retrieve the list of partitions, their UUIDs, and colors.
-   * Call `pixem_get_layer_image(layer_uuid)` to fetch the base64-encoded PNG image of the layer.
+### Step 1: Measure Baseline & Inspect the Project
+1. Call `pixem_get_project_info` to list the layers, visibility, and hoop configuration.
+2. Call `pixem_get_stitch_plan_summary` to capture the baseline metrics:
+   * `total_stitches`, `total_trims`, `total_jumps`
+   * `color_changes`, `color_stops`, `blocks`
+   * `total_thread_length_mm`, `estimated_duration_sec`
+   * `exceeds_hoop`, `warnings`
+3. Optionally call `pixem_render_stitch_preview(view_mode="technical", show_hoop=True)` to visually inspect current jump/trim lines and stitch coverage.
+4. For each visible layer, call `pixem_get_layer_details(layer_uuid)` to inspect its ordered `partitions` list (`uuid`, `name`, `color`) and current `embroidery_params`.
 
-### Step 2: Analyze the Layer Image & Partitions
-1. Decode the base64 PNG image returned by `pixem_get_layer_image`.
-2. Map out the pixels belonging to each partition (each partition is defined by a unique color).
-3. Identify the connected components (clusters of pixels of the same color) for each partition.
-   * **Adjacency Rule**: Two pixels are considered adjacent (connected) if they share an edge or a corner. Horizontal, vertical, and diagonal neighbors are all valid connections. A sequence of adjacent pixels forms a continuous path without jump stitches.
+### Step 2: Optimize Partition Stitch Order (Before Routing)
+Partition order directly controls both thread changes and travel-path hiding:
+* **Buried travel bridges (`covered_colors`)**: Pixem's route optimizer allows an earlier partition in a layer to hide connecting travel stitches underneath pixels belonging to **later-stitched** partitions in the same layer, keeping bridges invisible on the finished embroidery.
+* **Color-change coalescing**: Adjacent partitions with the same color coalesce into a single thread block. Splitting a color across non-adjacent positions increases `color_changes` and `color_stops` (watch for `warnings` about PES color-stop limits).
 
-### Step 3: Plan the Route for Each Partition
-For each partition:
-1. Retrieve the current route by calling `pixem_get_partition_route(layer_uuid, partition_uuid)`.
-2. Plan an optimized route (an ordered list of shapes) that visits all pixels of the partition's color.
+1. Review each visible layer's `partitions` order from `pixem_get_layer_details`.
+2. When visually safe (respecting intentional layering/overlap):
+   * Group fragmented or background/base colors earlier so later dense fills can cover their travel bridges.
+   * Keep fine foreground details and outlines near the end so they stitch cleanly on top.
+   * Group adjacent same-color partitions when doing so does not break visual overlap.
+3. Apply any reordering with `pixem_update_layer_partitions(layer_uuid, partition_uuids)`.
 
-   **Routing Priorities**:
-   * **Priority 1 (Highest): Minimize Jump Stitches**. A jump stitch occurs when there is a gap between shapes in the route without a connecting `path` shape. Minimize these gaps by connecting as many pixels and components as possible into a continuous sequence.
-   * **Priority 2: Minimize Path Length**. Among routes with the same (minimum) number of jump stitches, choose the one with the shortest total length (both the pixel-to-pixel traversal and the connection paths).
+### Step 3: Run Deterministic Route Optimization per Partition
+For each target partition in a visible layer:
+1. Call Pixem's built-in 3-stage optimizer via MCP:
+   ```json
+   pixem_optimize_partition_route(
+     layer_uuid="...",
+     partition_uuid="...",
+     use_covered_colors=true,
+     allow_foreign_bridges=false
+   )
+   ```
+   * **Do NOT** decode `pixem_get_layer_image` to manually build pixel-by-pixel `rect` routes for standard optimization. Pixem's internal `PathFinder.optimize_route` engine already performs Open-TSP island ordering, orthogonal-first Warnsdorff traversal, Open 2-Opt / Or-Opt refinement, intra-component corner-BFS dead-end escapes, and stitch-order-aware bridge routing deterministically.
+2. **Bridge policy trade-offs**:
+   * Keep `use_covered_colors=true` and `allow_foreign_bridges=false` as the safe default so bridges never cross already-stitched contrasting colors.
+   * Only enable `allow_foreign_bridges=true` selectively on a partition if trims/jumps remain excessive and surrounding already-stitched colors are visually close enough that a running bridge will blend in. Always verify visually afterward (Step 5).
 
-3. **Traversal within a component**:
-   * Build a graph of adjacent pixels from the image returned by `pixem_get_layer_image`.
-   * Order the pixels (`rect` shapes) in a continuous sequence of adjacent pixels (including diagonal adjacencies) to form a continuous path.
-   * **Rule**: Do NOT use `pixem_find_auto_path` for pixels within the same connected component. They must be traversed directly as adjacent `rect` shapes.
-4. **Connecting disconnected components**:
-   * Only use the **`pixem_find_auto_path`** tool to connect separate, disconnected components:
-     ```json
-     pixem_find_auto_path(
-       layer_uuid="...",
-       partition_uuid="...",
-       start_x=exit_x,
-       start_y=exit_y,
-       end_x=entry_x,
-       end_y=entry_y,
-       use_weights=true,
-       simplify=true
-     )
-     ```
-     This tool returns a list of points representing the optimal path that minimizes color distance (i.e., hugs the same or similar colors).
-   * Convert the returned points into a `path` shape:
-     ```json
-     {
-       "type": "path",
-       "points": [{"x": x1, "y": y1}, {"x": x2, "y": y2}, ...]
-     }
-     ```
-5. **Construct the final route**:
-   * Combine the pixel `rect` shapes and the connecting `path` shapes into a single ordered list.
-   * Example route JSON:
-     ```json
-     [
-       {"type": "rect", "x": 10, "y": 10},
-       {"type": "rect", "x": 11, "y": 10},
-       {
-         "type": "path",
-         "points": [{"x": 11, "y": 10}, {"x": 12, "y": 11}, {"x": 15, "y": 11}]
-       },
-       {"type": "rect", "x": 15, "y": 11},
-       {"type": "rect", "x": 16, "y": 11}
-     ]
-     ```
+#### Surgical Manual Overrides (Rare Edge Cases)
+Only drop down to `pixem_get_partition_route`, `pixem_find_auto_path`, and `pixem_set_partition_route` when a specific partition needs a custom hand-tuned sequence that the automatic optimizer should not override:
+* **Use `pixem_get_partition_route(layer_uuid, partition_uuid)` as the pixel source of truth.** Never gather "all pixels of that color" from the layer image—a single color may be split across multiple partitions, and pulling from the PNG would duplicate stitches.
+* **Intra-component `path` shapes are valid.** Not every connected component has a pure pixel-adjacent Hamiltonian path (e.g., branching shapes like `T` or `+`); short connecting `path` shapes inside a component eliminate dead-end jump stitches.
+* To find a weighted bridge between two pixel coordinates, use `pixem_find_auto_path(layer_uuid, partition_uuid, start_x, start_y, end_x, end_y, use_weights=true, simplify=true)` and apply the updated shape list with `pixem_set_partition_route(layer_uuid, partition_uuid, route_json)`.
 
-### Step 4: Apply the Optimized Route
-1. Call **`pixem_set_partition_route(layer_uuid, partition_uuid, route_json)`** to update the partition's route in Pixem.
-2. Verify that the tool returns `{"success": true}`. The changes will immediately reflect in the Pixem UI and the undo stack.
+### Step 4: Review Digitization Parameters & Warnings (When Warranted)
+Check `warnings` from `pixem_get_stitch_plan_summary` and `embroidery_params` from `pixem_get_layer_details`:
+* **`min_jump_stitch_length_mm`**: Controls the Band 2 / Band 3 trim threshold. Adjusting it via `pixem_set_layer_embroidery_params` can reduce unnecessary trims or long untrimmed jumps according to the user's machine/thread preference.
+* **`fill_method`, `fill_underlay`, `row_spacing_mm`, `max_stitch_length_mm`, `pull_compensation_mm`**: Only modify these if `warnings` indicate an issue (e.g., excessive stitch density or hoop overflow) or the user explicitly asks to tune stitch style/density, as they change the visual appearance of the fill.
+* **`exceeds_hoop`**: Report if `exceeds_hoop` is `true`; only call `pixem_fit_layer_to_hoop` if the user asks or confirms resizing.
+
+### Step 5: Verify Improvements & Report
+1. Call `pixem_get_stitch_plan_summary` again and compare against the Step 1 baseline.
+2. If any change increased `total_jumps`, `total_trims`, or `color_changes` undesirably—or introduced unwanted visual artifacts—revert with `pixem_undo`.
+3. Optionally call `pixem_render_stitch_preview(view_mode="technical", show_hoop=True)` (or `"realistic"`) to confirm clean travel paths and stitch coverage.
+4. Summarize the before/after metrics (`total_stitches`, `total_jumps`, `total_trims`, `color_stops`, `estimated_duration_sec`, `warnings`) and any parameter or order changes applied.

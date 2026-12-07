@@ -39,6 +39,7 @@ class McpBridge(QObject):
     set_layer_properties_requested = Signal(str, dict, Future)
     set_layer_embroidery_params_requested = Signal(str, dict, Future)
     set_partition_route_requested = Signal(str, str, list, Future)
+    optimize_partition_route_requested = Signal(str, str, bool, bool, Future)
     delete_partition_requested = Signal(str, str, Future)
     update_layer_partitions_requested = Signal(str, list, Future)
     undo_requested = Signal(Future)
@@ -112,6 +113,7 @@ class McpServerThread(QThread):
             ("pixem_fit_layer_to_hoop", self._pixem_fit_layer_to_hoop),
             ("pixem_set_layer_properties", self._pixem_set_layer_properties),
             ("pixem_set_partition_route", self._pixem_set_partition_route),
+            ("pixem_optimize_partition_route", self._pixem_optimize_partition_route),
             ("pixem_delete_partition", self._pixem_delete_partition),
             ("pixem_update_layer_partitions", self._pixem_update_layer_partitions),
             ("pixem_undo", self._pixem_undo),
@@ -332,6 +334,36 @@ class McpServerThread(QThread):
             return json.dumps({"success": False, "error": "route_json must decode to a list"})
         return await self._invoke_bridge(
             self.bridge.set_partition_route_requested, layer_uuid, partition_uuid, route
+        )
+
+    async def _pixem_optimize_partition_route(
+        self,
+        layer_uuid: str,
+        partition_uuid: str,
+        use_covered_colors: bool = True,
+        allow_foreign_bridges: bool = False,
+    ) -> str:
+        """Optimize a partition's stitch route using Pixem's 3-stage route optimizer.
+
+        Runs Open-TSP island ordering, orthogonal-first Warnsdorff traversal,
+        Open 2-Opt / Or-Opt refinement, intra-component corner-BFS escapes, and
+        stitch-order-aware bridging. Pushes an undoable command only when the
+        optimized route differs from the current route.
+
+        Args:
+            layer_uuid: The unique identifier (UUID) of the layer containing the partition.
+            partition_uuid: The unique identifier (UUID) of the partition to optimize.
+            use_covered_colors: If True, allow connecting travel paths to hide
+                beneath colors belonging to later-stitched partitions in the same layer.
+            allow_foreign_bridges: If True, allow connecting travel paths to cross
+                already-stitched opaque colors weighted by CIEDE2000 delta-E.
+        """
+        return await self._invoke_bridge(
+            self.bridge.optimize_partition_route_requested,
+            layer_uuid,
+            partition_uuid,
+            use_covered_colors,
+            allow_foreign_bridges,
         )
 
     async def _pixem_delete_partition(self, layer_uuid: str, partition_uuid: str) -> str:
