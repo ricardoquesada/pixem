@@ -13,6 +13,7 @@ from typing import override
 from PySide6.QtCore import QEvent, QLineF, QPointF, QRectF, QSize, QSizeF, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import (
     QColor,
+    QContextMenuEvent,
     QFocusEvent,
     QImage,
     QKeyEvent,
@@ -36,6 +37,7 @@ from shape import Path, Rect
 from state import State
 from state_properties import StatePropertyFlags
 from stitch_cache import StitchPlanCache, Tier2CacheKey, Tier2Entry
+from stitch_inspector import StitchInspectionResult, inspect_stitch_at
 from viewport_zoom import ViewportZoomController, apply_anchored_scroll_zoom
 
 # Re-export extracted stitch shader symbols and private aliases for Canvas callers and tests.
@@ -71,6 +73,8 @@ MAX_ZOOM_FACTOR = 12.0
 MAX_FIT_ZOOM_FACTOR = 4.0
 ZOOM_STEP_FACTOR = 1.25
 INTERACTIVE_ZOOM_SETTLE_MS = 120
+NUDGE_STEP_MM = 0.5
+NUDGE_SHIFT_STEP_MM = 5.0
 _UNSET = object()
 
 
@@ -103,6 +107,33 @@ def _make_tile_image_and_painter(
     painter.scale(scale, scale)
     painter.translate(-bounds_mm.x(), -bounds_mm.y())
     return img, painter
+
+
+def _needle_position_at_limit(
+    plan: StitchPlan,
+    state: State,
+    stitch_limit: int,
+) -> tuple[float, float] | None:
+    """Return world ``(x_mm, y_mm)`` of the active needle at ``stitch_limit``."""
+    if stitch_limit <= 0:
+        return None
+    blocks_by_layer: dict[str | None, list[ColorBlock]] = {}
+    for block in plan.blocks:
+        blocks_by_layer.setdefault(block.layer_uuid, []).append(block)
+
+    remaining = stitch_limit
+    for layer in state.layers:
+        if not layer.visible or layer.opacity <= 0.0:
+            continue
+        for block in blocks_by_layer.get(layer.uuid, ()):
+            for run in block.runs:
+                for stitch in run.stitches:
+                    if stitch.command != StitchCommand.STITCH:
+                        continue
+                    remaining -= 1
+                    if remaining == 0:
+                        return (stitch.x_mm, stitch.y_mm)
+    return None
 
 
 def _painter_device_pixel_ratio(painter: QPainter) -> float:
@@ -349,6 +380,8 @@ class Canvas(QWidget):
     layer_double_clicked = Signal(str)
     cursor_position_changed = Signal(object, object, object, object)
     view_mode_changed = Signal(object)
+    stitch_hovered = Signal(object)
+    canvas_context_menu_requested = Signal(object, object)
 
     class Mode(IntEnum):
         """The operating mode of the canvas."""
@@ -393,6 +426,9 @@ class Canvas(QWidget):
         self._show_jump_stitches = True
         self._show_pixel_underlay_in_stitch_view = False
         self._stitch_limit: int | None = None
+        self._quick_peek_pixel_active = False
+        self._follow_needle = False
+        self._last_hovered_stitch: StitchInspectionResult | None = None
 
         self._stitch_cache: StitchPlanCache = (
             stitch_cache if stitch_cache is not None else StitchPlanCache(state, parent=self)
@@ -747,6 +783,8 @@ class Canvas(QWidget):
         active_view_mode = (
             self._view_mode if view_mode_override is None else ViewMode(view_mode_override)
         )
+        if view_mode_override is None and self._quick_peek_pixel_active:
+            active_view_mode = ViewMode.PIXEL
         active_stitch_limit = (
             self._stitch_limit if stitch_limit_override is _UNSET else stitch_limit_override
         )
@@ -1783,6 +1821,29 @@ class Canvas(QWidget):
                 self._space_held = True
                 self.setCursor(Qt.CursorShape.OpenHandCursor)
             event.accept()
+        elif key == Qt.Key.Key_QuoteLeft:
+            if not event.isAutoRepeat() and self._view_mode != ViewMode.PIXEL:
+                self._quick_peek_pixel_active = True
+                self._clear_hovered_stitch()
+                self.update()
+            event.accept()
+        elif (
+            key in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down)
+            and not (
+                event.modifiers()
+                & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+            )
+            and self._state.selected_layer is not None
+        ):
+            step = (
+                NUDGE_SHIFT_STEP_MM
+                if event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+                else NUDGE_STEP_MM
+            )
+            dx = -step if key == Qt.Key.Key_Left else (step if key == Qt.Key.Key_Right else 0.0)
+            dy = -step if key == Qt.Key.Key_Up else (step if key == Qt.Key.Key_Down else 0.0)
+            self._state.nudge_layer_position(self._state.selected_layer, dx, dy)
+            event.accept()
         else:
             super().keyPressEvent(event)
 
@@ -1797,6 +1858,11 @@ class Canvas(QWidget):
                 self._space_held = False
                 self.unsetCursor()
             event.accept()
+        elif event.key() == Qt.Key.Key_QuoteLeft:
+            if not event.isAutoRepeat() and self._quick_peek_pixel_active:
+                self._quick_peek_pixel_active = False
+                self.update()
+            event.accept()
         else:
             super().keyReleaseEvent(event)
 
@@ -1804,6 +1870,9 @@ class Canvas(QWidget):
     def focusOutEvent(self, event: QFocusEvent) -> None:
         self._space_held = False
         self.unsetCursor()
+        if self._quick_peek_pixel_active:
+            self._quick_peek_pixel_active = False
+            self.update()
         super().focusOutEvent(event)
 
     @override
@@ -2107,6 +2176,11 @@ class Canvas(QWidget):
                 self.layer_selection_changed.emit(layer.uuid)
             self.update()
 
+    def _clear_hovered_stitch(self) -> None:
+        if self._last_hovered_stitch is not None:
+            self._last_hovered_stitch = None
+            self.stitch_hovered.emit(None)
+
     def _emit_cursor_position(self, pos: QPointF) -> None:
         if not self._state:
             return
@@ -2130,6 +2204,24 @@ class Canvas(QWidget):
                     row = int(rel_y / selected_layer.pixel_size.height())
 
         self.cursor_position_changed.emit(pos_canvas.x(), pos_canvas.y(), col, row)
+
+        if (
+            self._view_mode != ViewMode.PIXEL
+            and not self._quick_peek_pixel_active
+            and self._mode_status == Canvas.ModeStatus.IDLE
+        ):
+            hit = inspect_stitch_at(
+                self._stitch_cache.plan,
+                pos_canvas.x(),
+                pos_canvas.y(),
+                max(0.6, 6.0 / scale),
+                max_stitches=self._stitch_limit,
+            )
+            if hit != self._last_hovered_stitch:
+                self._last_hovered_stitch = hit
+                self.stitch_hovered.emit(hit)
+        else:
+            self._clear_hovered_stitch()
 
     def _handle_pan_move(self, event: QMouseEvent) -> bool:
         is_panning = (event.buttons() & Qt.MouseButton.MiddleButton) or (
@@ -2312,8 +2404,22 @@ class Canvas(QWidget):
             event.ignore()
 
     @override
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        if not self._state:
+            event.ignore()
+            return
+        layer = self._get_layer_at_position(QPointF(event.pos()))
+        if layer is not None and layer.uuid != self._state.selected_layer_uuid:
+            self.layer_selection_changed.emit(layer.uuid)
+        self.canvas_context_menu_requested.emit(
+            event.globalPos(), layer.uuid if layer is not None else None
+        )
+        event.accept()
+
+    @override
     def leaveEvent(self, event: QEvent) -> None:
         self.cursor_position_changed.emit(None, None, None, None)
+        self._clear_hovered_stitch()
         super().leaveEvent(event)
 
     @override
@@ -2462,8 +2568,91 @@ class Canvas(QWidget):
         if coerced is self._view_mode and type(self._view_mode) is ViewMode:
             return
         self._view_mode = coerced
+        if coerced == ViewMode.PIXEL:
+            self._clear_hovered_stitch()
         self.view_mode_changed.emit(coerced)
         self.update()
+
+    @property
+    def is_quick_peeking(self) -> bool:
+        """True while holding the peek key to preview Pixel View in stitch mode."""
+        return self._quick_peek_pixel_active
+
+    @property
+    def follow_needle(self) -> bool:
+        """Whether viewport scrollbars follow the active simulator needle."""
+        return self._follow_needle
+
+    @follow_needle.setter
+    def follow_needle(self, value: bool) -> None:
+        flag = bool(value)
+        if flag == self._follow_needle:
+            return
+        self._follow_needle = flag
+        if flag:
+            self.follow_active_needle()
+
+    def follow_active_needle(self) -> None:
+        """Scroll viewport if needed so the active simulator needle stays visible."""
+        if (
+            not self._follow_needle
+            or self._state is None
+            or self._view_mode == ViewMode.PIXEL
+            or self._stitch_limit is None
+            or self._stitch_limit <= 0
+        ):
+            return
+        plan = self._stitch_cache.plan
+        if plan is None:
+            return
+        pt = _needle_position_at_limit(plan, self._state, self._stitch_limit)
+        if pt is not None:
+            self.ensure_world_point_visible(pt[0], pt[1])
+
+    def ensure_world_point_visible(
+        self, x_mm: float, y_mm: float, margin_ratio: float = 0.2
+    ) -> None:
+        """Gently scroll enclosing ``QScrollArea`` so ``(x_mm, y_mm)`` stays inside deadzone."""
+        if (
+            self._state is None
+            or self._pan_last_pos is not None
+            or self._is_interactive_zooming
+            or not math.isfinite(x_mm)
+            or not math.isfinite(y_mm)
+        ):
+            return
+        scroll_area = self._find_parent_scroll_area()
+        if scroll_area is None:
+            return
+        viewport = scroll_area.viewport()
+        vw = viewport.width()
+        vh = viewport.height()
+        if vw <= 0 or vh <= 0:
+            return
+
+        scale = float(self._state.zoom_factor) * DEFAULT_SCALE_FACTOR
+        pt_vp = QPointF(x_mm * scale, y_mm * scale) + QPointF(self.pos())
+        mx = vw * margin_ratio
+        my = vh * margin_ratio
+
+        dx = 0.0
+        if pt_vp.x() < mx:
+            dx = pt_vp.x() - mx
+        elif pt_vp.x() > vw - mx:
+            dx = pt_vp.x() - (vw - mx)
+
+        dy = 0.0
+        if pt_vp.y() < my:
+            dy = pt_vp.y() - my
+        elif pt_vp.y() > vh - my:
+            dy = pt_vp.y() - (vh - my)
+
+        if abs(dx) >= 1.0:
+            h_bar = scroll_area.horizontalScrollBar()
+            h_bar.setValue(round(h_bar.value() + dx))
+        if abs(dy) >= 1.0:
+            v_bar = scroll_area.verticalScrollBar()
+            v_bar.setValue(round(v_bar.value() + dy))
 
     @property
     def show_jump_stitches(self) -> bool:
@@ -2502,6 +2691,7 @@ class Canvas(QWidget):
         if coerced == self._stitch_limit:
             return
         self._stitch_limit = coerced
+        self.follow_active_needle()
         self.update()
 
     @property

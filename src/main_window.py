@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, override
 from coloraide import Color
 from PySide6.QtCore import (
     QObject,
+    QPoint,
     QPointF,
     QRunnable,
     QSize,
@@ -36,6 +37,8 @@ from PySide6.QtGui import (
     QActionGroup,
     QCloseEvent,
     QColor,
+    QDragEnterEvent,
+    QDropEvent,
     QGuiApplication,
     QIcon,
     QImage,
@@ -74,7 +77,7 @@ from PySide6.QtWidgets import (
 )
 
 from about_dialog import AboutDialog
-from canvas import Canvas, ViewMode
+from canvas import DEFAULT_SCALE_FACTOR, Canvas, ViewMode
 from deselectable_list_widget import DeselectableListWidget
 from document import Document
 from embroidery import (
@@ -118,6 +121,7 @@ from report_dialog import EmbroideryReportDialog
 from shape import Path, Point, Rect
 from state import State
 from state_properties import StateProperties, StatePropertyFlags
+from stitch_inspector import StitchInspectionResult
 
 if TYPE_CHECKING:
     from mcp_server import McpServerThread
@@ -131,6 +135,10 @@ _FILTER_EXTENSION_RE = re.compile(r"\*\.([a-z0-9]+)")
 # Matches "100%", which is the default zoom factor in a new state
 DEFAULT_ZOOM_FACTOR_IDX = 3
 ZOOM_STATUS_PRESETS: tuple[float, ...] = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 12.0)
+DROPPABLE_PROJECT_EXTENSIONS: frozenset[str] = frozenset({".pixemproj"})
+DROPPABLE_IMAGE_EXTENSIONS: frozenset[str] = frozenset(
+    {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif"}
+)
 
 ALLOWED_EMBROIDERY_PARAM_KEYS: frozenset[str] = frozenset(
     {
@@ -264,6 +272,13 @@ class MainWindow(QMainWindow):
         self._last_stack_indexes: dict[QUndoStack, int] = {}
         self._mcp_bridge: McpBridge | None = None
         self._mcp_server_thread: McpServerThread | None = None
+        self._hovered_stitch_info: StitchInspectionResult | None = None
+        self._last_cursor_coords: tuple[float | None, float | None, int | None, int | None] = (
+            None,
+            None,
+            None,
+            None,
+        )
         # Pause cyclic GC off-thread sweeps while MainWindow owns native Qt windows.
         self._gc_scheduler = MainThreadGcScheduler(self)
         self._setup_ui()
@@ -294,9 +309,11 @@ class MainWindow(QMainWindow):
                 break
 
     def _setup_ui(self) -> None:
+        self.setAcceptDrops(True)
         self._setup_menu()
         self._setup_toolbar()
         self._setup_central_widget()
+        self._setup_simulator_shuttle_shortcuts()
 
         self._setup_layers_dock()
         self._setup_partitions_dock()
@@ -518,6 +535,7 @@ class MainWindow(QMainWindow):
         self._show_pixel_underlay_action = QAction(self.tr("Show Faint Pixel Underlay"), self)
         self._show_pixel_underlay_action.setCheckable(True)
         self._show_pixel_underlay_action.setChecked(False)
+        self._show_pixel_underlay_action.setShortcut(QKeySequence("Ctrl+U"))
         self._show_pixel_underlay_action.triggered.connect(self._on_toggle_show_pixel_underlay)
         self._view_menu.addAction(self._show_pixel_underlay_action)
 
@@ -552,6 +570,17 @@ class MainWindow(QMainWindow):
         self._show_grid_action.triggered.connect(self._on_show_grid)
         self._view_menu.addAction(self._show_grid_action)
         self._show_grid_action.setChecked(prefs.get_grid_visible())
+
+        self._show_rulers_action = QAction(self.tr("Show &Rulers"), self)
+        self._show_rulers_action.setCheckable(True)
+        self._show_rulers_action.setShortcut(QKeySequence("Ctrl+R"))
+        self._show_rulers_action.triggered.connect(self._on_show_rulers)
+        self._view_menu.addAction(self._show_rulers_action)
+        self._show_rulers_action.setChecked(
+            bool(getattr(prefs, "get_rulers_visible", lambda: True)())
+        )
+        if hasattr(prefs, "rulers_visible_changed"):
+            prefs.rulers_visible_changed.connect(self._show_rulers_action.setChecked)
 
         snapping_menu = QMenu(self.tr("Snapping"), self)
         self._view_menu.addMenu(snapping_menu)
@@ -761,6 +790,8 @@ class MainWindow(QMainWindow):
         self._layer_list.model().rowsMoved.connect(self._on_layer_rows_moved)
         self._layer_list.currentItemChanged.connect(self._on_layer_current_item_changed)
         self._layer_list.itemDoubleClicked.connect(self._on_layer_item_double_clicked)
+        self._layer_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._layer_list.customContextMenuRequested.connect(self._on_layer_list_context_menu)
         self._layers_dock = QDockWidget(self.tr("Layers"), self)
         self._layers_dock.setObjectName("layers_dock")
         self._layers_dock.setWidget(self._layer_list)
@@ -772,6 +803,10 @@ class MainWindow(QMainWindow):
         self._partition_list.model().rowsMoved.connect(self._on_partition_rows_moved)
         self._partition_list.currentItemChanged.connect(self._on_partition_current_item_changed)
         self._partition_list.itemDoubleClicked.connect(self._on_partition_item_double_clicked)
+        self._partition_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._partition_list.customContextMenuRequested.connect(
+            self._on_partition_list_context_menu
+        )
         self._partitions_dock = QDockWidget(self.tr("Partitions"), self)
         self._partitions_dock.setObjectName("partitions_dock")
         self._partitions_dock.setWidget(self._partition_list)
@@ -1338,6 +1373,8 @@ class MainWindow(QMainWindow):
         canvas.layer_double_clicked.connect(self._on_canvas_layer_double_clicked)
         canvas.cursor_position_changed.connect(self._on_canvas_cursor_position_changed)
         canvas.view_mode_changed.connect(self._on_canvas_view_mode_changed)
+        canvas.stitch_hovered.connect(self._on_canvas_stitch_hovered)
+        canvas.canvas_context_menu_requested.connect(self._on_canvas_context_menu)
 
         doc.stitch_cache.plan_updated.connect(self._on_stitch_plan_updated)
         doc.stitch_cache.digitization_finished.connect(self._on_stitch_digitization_finished)
@@ -1371,6 +1408,8 @@ class MainWindow(QMainWindow):
             canvas.layer_double_clicked.disconnect(self._on_canvas_layer_double_clicked)
             canvas.cursor_position_changed.disconnect(self._on_canvas_cursor_position_changed)
             canvas.view_mode_changed.disconnect(self._on_canvas_view_mode_changed)
+            canvas.stitch_hovered.disconnect(self._on_canvas_stitch_hovered)
+            canvas.canvas_context_menu_requested.disconnect(self._on_canvas_context_menu)
 
             doc.stitch_cache.plan_updated.disconnect(self._on_stitch_plan_updated)
             doc.stitch_cache.digitization_finished.disconnect(self._on_stitch_digitization_finished)
@@ -2003,6 +2042,84 @@ class MainWindow(QMainWindow):
         get_global_preferences().set_grid_visible(visible)
 
     @Slot()
+    def _on_show_rulers(self) -> None:
+        """Slot to toggle physical canvas ruler visibility."""
+        visible = self._show_rulers_action.isChecked()
+        prefs = get_global_preferences()
+        if hasattr(prefs, "set_rulers_visible"):
+            prefs.set_rulers_visible(visible)
+        doc = self.active_document
+        if doc is not None:
+            doc.set_rulers_visible(visible)
+
+    def _setup_simulator_shuttle_shortcuts(self) -> None:
+        """Bind single-key shuttle controls to the central tab widget scope."""
+        bindings = (
+            ("J", self._on_sim_speed_down),
+            ("L", self._on_sim_speed_up),
+            (",", self._on_sim_step_prev),
+            (".", self._on_sim_step_next),
+            ("<", self._on_sim_step_prev_10),
+            (">", self._on_sim_step_next_10),
+            ("[", self._on_sim_prev_color),
+            ("]", self._on_sim_next_color),
+        )
+        self._sim_shuttle_actions: list[QAction] = []
+        for seq, slot in bindings:
+            action = QAction(self._tab_widget)
+            action.setShortcut(QKeySequence(seq))
+            action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            action.triggered.connect(slot)
+            self._tab_widget.addAction(action)
+            self._sim_shuttle_actions.append(action)
+
+    def _active_visible_stitch_player(self):
+        doc = self.active_document
+        if doc is None or not doc.stitch_player_visible:
+            return None
+        return doc.stitch_player
+
+    @Slot()
+    def _on_sim_speed_down(self) -> None:
+        if (player := self._active_visible_stitch_player()) is not None:
+            player.step_speed_down()
+
+    @Slot()
+    def _on_sim_speed_up(self) -> None:
+        if (player := self._active_visible_stitch_player()) is not None:
+            player.step_speed_up()
+
+    @Slot()
+    def _on_sim_step_prev(self) -> None:
+        if (player := self._active_visible_stitch_player()) is not None:
+            player.step_backward(1)
+
+    @Slot()
+    def _on_sim_step_next(self) -> None:
+        if (player := self._active_visible_stitch_player()) is not None:
+            player.step_forward(1)
+
+    @Slot()
+    def _on_sim_step_prev_10(self) -> None:
+        if (player := self._active_visible_stitch_player()) is not None:
+            player.step_backward(10)
+
+    @Slot()
+    def _on_sim_step_next_10(self) -> None:
+        if (player := self._active_visible_stitch_player()) is not None:
+            player.step_forward(10)
+
+    @Slot()
+    def _on_sim_prev_color(self) -> None:
+        if (player := self._active_visible_stitch_player()) is not None:
+            player.prev_color()
+
+    @Slot()
+    def _on_sim_next_color(self) -> None:
+        if (player := self._active_visible_stitch_player()) is not None:
+            player.next_color()
+
+    @Slot()
     def _on_snap_to_grid(self) -> None:
         """Slot to toggle snapping to the grid."""
         snap = self._snap_to_grid_action.isChecked()
@@ -2540,14 +2657,233 @@ class MainWindow(QMainWindow):
     def _on_canvas_cursor_position_changed(
         self, x_mm: float | None, y_mm: float | None, col: int | None, row: int | None
     ):
-        """Updates the status bar with the current cursor position."""
-        if x_mm is None or y_mm is None:
-            self._cursor_position_label.setText("")
+        """Updates the status bar with the current cursor position and stitch info."""
+        self._last_cursor_coords = (x_mm, y_mm, col, row)
+        self._refresh_cursor_status_label()
+
+    @Slot(object)
+    def _on_canvas_stitch_hovered(self, info: StitchInspectionResult | None) -> None:
+        """Updates hovered stitch telemetry in the status bar."""
+        self._hovered_stitch_info = info
+        self._refresh_cursor_status_label()
+
+    def _refresh_cursor_status_label(self) -> None:
+        x_mm, y_mm, col, row = self._last_cursor_coords
+        coord_text = ""
+        if x_mm is not None and y_mm is not None:
+            coord_text = f"X: {x_mm:.1f} mm, Y: {y_mm:.1f} mm"
+            if col is not None and row is not None:
+                coord_text += f" (Col: {col}, Row: {row})"
+
+        info = self._hovered_stitch_info
+        if info is None:
+            self._cursor_position_label.setText(coord_text)
             return
-        text = f"X: {x_mm:.1f} mm, Y: {y_mm:.1f} mm"
-        if col is not None and row is not None:
-            text += f" (Col: {col}, Row: {row})"
-        self._cursor_position_label.setText(text)
+
+        layer_name = ""
+        part_name = ""
+        if self.state is not None and info.layer_uuid:
+            layer_obj = self.state.get_layer_for_uuid(info.layer_uuid)
+            if layer_obj is not None:
+                layer_name = layer_obj.name
+                if info.partition_uuid:
+                    part_obj = layer_obj.partitions.get(info.partition_uuid)
+                    if part_obj is not None:
+                        part_name = part_obj.name
+
+        scope = " / ".join(part for part in (layer_name, part_name) if part)
+        underlay_tag = " [Underlay]" if info.is_underlay else ""
+        stitch_text = (
+            f"Stitch #{info.stitch_index:,}/{info.total_stitches:,} · "
+            f"{info.thread_name} ({info.color_hex.upper()}) · {info.length_mm:.1f} mm"
+        )
+        if scope:
+            stitch_text += f" · {scope}"
+        stitch_text += underlay_tag
+
+        self._cursor_position_label.setText(
+            f"{coord_text}  |  {stitch_text}" if coord_text else stitch_text
+        )
+
+    @staticmethod
+    def _extract_droppable_paths(mime_data) -> list[str]:
+        if mime_data is None or not mime_data.hasUrls():
+            return []
+        valid: list[str] = []
+        allowed = DROPPABLE_PROJECT_EXTENSIONS | DROPPABLE_IMAGE_EXTENSIONS
+        for url in mime_data.urls():
+            if not url.isLocalFile():
+                continue
+            local_path = url.toLocalFile()
+            if not local_path:
+                continue
+            _, ext = os.path.splitext(local_path)
+            if ext.lower() in allowed:
+                valid.append(local_path)
+        return valid
+
+    @override
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if self._extract_droppable_paths(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    @override
+    def dropEvent(self, event: QDropEvent) -> None:
+        paths = self._extract_droppable_paths(event.mimeData())
+        if not paths:
+            event.ignore()
+            return
+
+        drop_pt = event.position().toPoint()
+        image_offset_idx = 0
+        for path in paths:
+            _, ext = os.path.splitext(path)
+            if ext.lower() in DROPPABLE_PROJECT_EXTENSIONS:
+                self._open_filename(path)
+                continue
+
+            doc = self.active_document
+            if doc is None:
+                self.open_file(path)
+                continue
+
+            drop_pos_mm: tuple[float, float] | None = None
+            canvas = doc.canvas
+            if canvas is not None:
+                canvas_local = canvas.mapFrom(self, drop_pt)
+                if canvas.rect().contains(canvas_local):
+                    scale = float(doc.state.zoom_factor) * DEFAULT_SCALE_FACTOR
+                    stagger = image_offset_idx * 5.0
+                    drop_pos_mm = (
+                        canvas_local.x() / scale + stagger,
+                        canvas_local.y() / scale + stagger,
+                    )
+            self._import_image_layer_into_doc(doc, path, drop_pos_mm)
+            image_offset_idx += 1
+
+        event.acceptProposedAction()
+
+    def _import_image_layer_into_doc(
+        self,
+        doc: Document,
+        filename: str,
+        center_pos_mm: tuple[float, float] | None = None,
+    ) -> None:
+        try:
+            layer = ImageLayer(filename)
+        except ValueError:
+            logger.warning("Could not open image file: %s", filename)
+            QMessageBox.warning(
+                self,
+                self.tr("Error"),
+                self.tr("Could not open image file: {}").format(filename),
+            )
+            return
+
+        layer.name = f"ImageLayer {len(doc.state.layers) + 1}"
+        if center_pos_mm is not None:
+            orig_w = layer.image.width() * layer.pixel_size.width()
+            orig_h = layer.image.height() * layer.pixel_size.height()
+            props = copy.deepcopy(layer.properties)
+            props.position = (
+                max(0.0, round(center_pos_mm[0] - orig_w * 0.5, 2)),
+                max(0.0, round(center_pos_mm[1] - orig_h * 0.5, 2)),
+            )
+            layer.properties = props
+
+        self._parse_layer_asynchronously(
+            layer,
+            QColor(doc.state.canvas_background_color),
+            lambda layer_obj: doc.state.add_layer(layer_obj),
+        )
+
+    def _build_layer_context_menu(self, layer: Layer) -> tuple[QMenu, dict[QAction, str]]:
+        """Build a context menu for ``layer`` and return dynamic action tags."""
+        menu = QMenu(self)
+        dynamic_tags: dict[QAction, str] = {}
+
+        if isinstance(layer, ImageLayer):
+            menu.addAction(self._edit_layer_pixels_action)
+        elif isinstance(layer, TextLayer):
+            edit_text_act = menu.addAction(self.tr("Edit Text..."))
+            dynamic_tags[edit_text_act] = "edit_text"
+
+        menu.addSeparator()
+        menu.addAction(self._duplicate_layer_action)
+        menu.addAction(self._fit_to_hoop_action)
+        menu.addAction(self._flip_horizontal_action)
+        menu.addAction(self._flip_vertical_action)
+        vis_label = self.tr("Hide Layer") if layer.visible else self.tr("Show Layer")
+        vis_act = menu.addAction(vis_label)
+        dynamic_tags[vis_act] = "toggle_visible"
+        menu.addSeparator()
+        menu.addAction(self._delete_layer_action)
+        return menu, dynamic_tags
+
+    def _build_empty_canvas_context_menu(self) -> QMenu:
+        """Build a context menu when right-clicking empty canvas space."""
+        menu = QMenu(self)
+        menu.addAction(self._add_image_layer_action)
+        menu.addAction(self._add_text_layer_action)
+        menu.addSeparator()
+        menu.addAction(self._zoom_fit_action)
+        menu.addAction(self._zoom_reset_action)
+        return menu
+
+    def _exec_layer_context_menu(self, layer: Layer, global_pos: QPoint) -> None:
+        menu, dynamic_tags = self._build_layer_context_menu(layer)
+        chosen = menu.exec(global_pos)
+        tag = dynamic_tags.get(chosen)
+        if tag == "edit_text":
+            self._process_double_click_on_layer(layer.uuid)
+        elif tag == "toggle_visible" and self.state is not None:
+            props = copy.deepcopy(layer.properties)
+            props.visible = not layer.visible
+            self.state.set_layer_properties(layer, props)
+
+    @Slot(object, object)
+    def _on_canvas_context_menu(self, global_pos: QPoint, layer_uuid: str | None) -> None:
+        if self.state is None:
+            return
+        if layer_uuid:
+            layer = self.state.get_layer_for_uuid(layer_uuid)
+            if layer is not None:
+                self._exec_layer_context_menu(layer, global_pos)
+                return
+        self._build_empty_canvas_context_menu().exec(global_pos)
+
+    @Slot(QPoint)
+    def _on_layer_list_context_menu(self, pos: QPoint) -> None:
+        if self.state is None:
+            return
+        item = self._layer_list.itemAt(pos)
+        if item is not None:
+            self._layer_list.setCurrentItem(item)
+            layer = self.state.get_layer_for_uuid(item.data(Qt.UserRole))
+            if layer is not None:
+                self._exec_layer_context_menu(layer, self._layer_list.viewport().mapToGlobal(pos))
+                return
+        menu = QMenu(self)
+        menu.addAction(self._add_image_layer_action)
+        menu.addAction(self._add_text_layer_action)
+        menu.exec(self._layer_list.viewport().mapToGlobal(pos))
+
+    @Slot(QPoint)
+    def _on_partition_list_context_menu(self, pos: QPoint) -> None:
+        if self.state is None or self.state.selected_layer is None:
+            return
+        item = self._partition_list.itemAt(pos)
+        if item is None:
+            return
+        self._partition_list.setCurrentItem(item)
+        menu = QMenu(self)
+        menu.addAction(self._edit_partition_action)
+        menu.addAction(self._reorder_partitions_action)
+        menu.addSeparator()
+        menu.addAction(self._delete_partition_action)
+        menu.exec(self._partition_list.viewport().mapToGlobal(pos))
 
     @Slot(str)
     def _on_canvas_layer_selection_changed(self, layer_uuid: str):
@@ -2951,6 +3287,9 @@ class MainWindow(QMainWindow):
             self._connected_doc = None
 
         doc = self.active_document
+        self._hovered_stitch_info = None
+        self._last_cursor_coords = (None, None, None, None)
+        self._refresh_cursor_status_label()
         if doc:
             self._connect_document_signals(doc)
             self._connected_doc = doc
