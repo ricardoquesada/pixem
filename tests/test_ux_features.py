@@ -896,6 +896,26 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
         )
         _send_key(canvas, QKeyEvent.Type.KeyPress, Qt.Key.Key_Escape)
         self.assertEqual(canvas._mode_status, Canvas.ModeStatus.IDLE)
+        self.assertEqual(state.undo_stack.count(), 0)
+        self.assertEqual(layer.position, orig_pos)
+        self.assertEqual(layer.pixel_size, orig_pixel_size)
+
+        # Hidden layer handles must not be clickable.
+        props = LayerProperties(
+            name=layer.name,
+            position=layer.properties.position,
+            pixel_size=layer.properties.pixel_size,
+            visible=False,
+        )
+        state.set_layer_properties(layer, props)
+        _send_mouse(
+            canvas,
+            QMouseEvent.Type.MouseButtonPress,
+            top_left_px,
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+        )
+        self.assertEqual(canvas._mode_status, Canvas.ModeStatus.IDLE)
 
     def test_layers_dock_checkbox_dimming_unselected_rename_and_opacity_spinbox(self) -> None:
         win = MainWindow()
@@ -955,26 +975,70 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
         self.assertEqual(win._opacity_slider.value(), 40)
         self.assertEqual(state.undo_stack.count(), 1)
 
-        self.assertEqual(state.undo_stack.count(), 0)
-        self.assertEqual(layer.position, orig_pos)
-        self.assertEqual(layer.pixel_size, orig_pixel_size)
+    def test_dirty_close_save_discard_cancel_and_deduplicate_open_tabs(self) -> None:
+        win = MainWindow()
+        self.addCleanup(_cleanup_window, win)
 
-        # Hidden layer handles must not be clickable.
-        props = LayerProperties(
-            name=layer.name,
-            position=layer.properties.position,
-            pixel_size=layer.properties.pixel_size,
-            visible=False,
-        )
-        state.set_layer_properties(layer, props)
-        _send_mouse(
-            canvas,
-            QMouseEvent.Type.MouseButtonPress,
-            top_left_px,
-            Qt.MouseButton.LeftButton,
-            Qt.MouseButton.LeftButton,
-        )
-        self.assertEqual(canvas._mode_status, Canvas.ModeStatus.IDLE)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            proj_path = os.path.join(tmpdir, "hero.pixemproj")
+            state = _make_sample_state()
+            self.assertTrue(state.save_to_filename(proj_path))
+
+            doc = win._create_document(state, proj_path)
+            QApplication.processEvents()
+            self.assertEqual(win._tab_widget.count(), 1)
+
+            # Re-opening the same project switches to existing tab rather than duplicating.
+            win._open_filename(proj_path)
+            self.assertEqual(win._tab_widget.count(), 1)
+
+            # Dirty the document and verify Save / Discard / Cancel branches.
+            state.nudge_layer_position(state.selected_layer, 1.0, 0.0)
+            self.assertFalse(state.undo_stack.isClean())
+
+            with patch.object(
+                QMessageBox,
+                "warning",
+                autospec=True,
+                return_value=QMessageBox.StandardButton.Cancel,
+            ) as mock_warn:
+                self.assertTrue(win._maybe_abort_operation_if_dirty(doc))
+            self.assertIn("hero.pixemproj", mock_warn.call_args.args[2])
+
+            with patch.object(
+                QMessageBox,
+                "warning",
+                autospec=True,
+                return_value=QMessageBox.StandardButton.Save,
+            ):
+                self.assertFalse(win._maybe_abort_operation_if_dirty(doc))
+            self.assertTrue(state.undo_stack.isClean())
+
+            # Dirty again and choose Discard.
+            state.nudge_layer_position(state.selected_layer, 1.0, 0.0)
+            with patch.object(
+                QMessageBox,
+                "warning",
+                autospec=True,
+                return_value=QMessageBox.StandardButton.Discard,
+            ):
+                self.assertFalse(win._maybe_abort_operation_if_dirty(doc))
+
+        # Canceling Save As on an untitled dirty document keeps the close aborted.
+        untitled_state = _make_sample_state()
+        untitled_doc = win._create_document(untitled_state, None)
+        untitled_state.nudge_layer_position(untitled_state.selected_layer, 1.0, 0.0)
+        with (
+            patch.object(
+                QMessageBox,
+                "warning",
+                autospec=True,
+                return_value=QMessageBox.StandardButton.Save,
+            ) as mock_untitled_warn,
+            patch.object(QFileDialog, "getSaveFileName", autospec=True, return_value=("", "")),
+        ):
+            self.assertTrue(win._maybe_abort_operation_if_dirty(untitled_doc))
+        self.assertIn("Untitled", mock_untitled_warn.call_args.args[2])
 
 
 if __name__ == "__main__":
