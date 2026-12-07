@@ -685,7 +685,10 @@ class PixelEditorDialog(QDialog):
         super().reject()
 
     def _resize_dialog(self) -> None:
-        screen_geometry = QGuiApplication.primaryScreen().availableGeometry()
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        screen_geometry = screen.availableGeometry()
         max_width = int(screen_geometry.width() * 0.9)
         max_height = int(screen_geometry.height() * 0.9)
 

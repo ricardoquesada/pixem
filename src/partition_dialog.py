@@ -1199,6 +1199,11 @@ class PartitionDialog(QDialog):
         main_layout.addWidget(button_box)
         self.setLayout(main_layout)
 
+        self._toolbar = toolbar
+        self._button_box = button_box
+        self._image_list_layout = image_list_layout
+        self._main_layout = main_layout
+
     @property
     def undo_stack(self) -> QUndoStack:
         """The local undo stack for partition edits."""
@@ -1569,12 +1574,41 @@ class PartitionDialog(QDialog):
         return super().eventFilter(source, event)
 
     def _resize_dialog(self) -> None:
-        screen_geometry = QGuiApplication.primaryScreen().availableGeometry()
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        screen_geometry = screen.availableGeometry()
         max_width = int(screen_geometry.width() * 0.9)
         max_height = int(screen_geometry.height() * 0.9)
 
-        # FIXME: Hardcoded values for margins.
-        width = self._image_widget.sizeHint().width() + self._list_widget.sizeHint().width() + 60
-        height = self._image_widget.sizeHint().height() + 100
+        main_margins = self._main_layout.contentsMargins()
+        row_margins = self._image_list_layout.contentsMargins()
+        scroll_frame = 2 * self._scroll_area.frameWidth()
+        v_bar_w = self._scroll_area.verticalScrollBar().sizeHint().width()
+        h_bar_h = self._scroll_area.horizontalScrollBar().sizeHint().height()
+
+        width = (
+            self._image_widget.sizeHint().width()
+            + self._list_widget.sizeHint().width()
+            + scroll_frame
+            + v_bar_w
+            + max(0, self._image_list_layout.spacing())
+            + row_margins.left()
+            + row_margins.right()
+            + main_margins.left()
+            + main_margins.right()
+        )
+        height = (
+            max(self._image_widget.sizeHint().height(), self._list_widget.sizeHint().height())
+            + scroll_frame
+            + h_bar_h
+            + self._toolbar.sizeHint().height()
+            + self._button_box.sizeHint().height()
+            + 2 * max(0, self._main_layout.spacing())
+            + row_margins.top()
+            + row_margins.bottom()
+            + main_margins.top()
+            + main_margins.bottom()
+        )
 
         self.resize(min(width, max_width), min(height, max_height))
