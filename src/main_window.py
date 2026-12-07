@@ -77,6 +77,7 @@ from canvas import Canvas, ViewMode
 from deselectable_list_widget import DeselectableListWidget
 from document import Document
 from embroidery import (
+    DEFAULT_FILL_PARAMS,
     DEFAULT_MIN_JUMP_MM,
     SUPPORTED_FILL_METHODS,
     SUPPORTED_MACHINE_FORMATS,
@@ -882,6 +883,9 @@ class MainWindow(QMainWindow):
         }
         for key, label in fill_items.items():
             self._fill_method_combo.addItem(label, key)
+        default_fill_idx = self._fill_method_combo.findData(DEFAULT_FILL_PARAMS.fill_method)
+        if default_fill_idx != -1:
+            self._fill_method_combo.setCurrentIndex(default_fill_idx)
         self._fill_method_combo.currentIndexChanged.connect(self._on_update_embroidery_property)
         self._fill_method_combo.currentIndexChanged.connect(self._update_embroidery_ui_state)
         self._embroidery_params_layout.addRow(self.tr("Fill Method:"), self._fill_method_combo)
@@ -889,14 +893,12 @@ class MainWindow(QMainWindow):
         self._row_spacing_spinbox = QDoubleSpinBox()
         self._row_spacing_spinbox.setSingleStep(0.05)
         self._row_spacing_spinbox.setDecimals(2)
-        self._row_spacing_spinbox.setValue(0.25)
         self._embroidery_params_layout.addRow(
             self.tr("Row Spacing (mm):"), self._row_spacing_spinbox
         )
 
         self._cross_stitch_passes_spinbox = QSpinBox()
         self._cross_stitch_passes_spinbox.setSingleStep(1)
-        self._cross_stitch_passes_spinbox.setValue(1)
         self._embroidery_params_layout.addRow(
             self.tr("Cross-Stitch Passes:"), self._cross_stitch_passes_spinbox
         )
@@ -914,6 +916,7 @@ class MainWindow(QMainWindow):
         self._configure_embroidery_spinboxes()
 
         self._fill_underlay_checkbox = QCheckBox()
+        self._fill_underlay_checkbox.setChecked(DEFAULT_FILL_PARAMS.fill_underlay)
         self._fill_underlay_checkbox.stateChanged.connect(self._on_update_embroidery_property)
         self._embroidery_params_layout.addRow(
             self.tr("Fill Underlay:"), self._fill_underlay_checkbox
@@ -933,6 +936,7 @@ class MainWindow(QMainWindow):
         ):
             lo, hi = EMBROIDERY_FLOAT_BOUNDS[key]
             spinbox.setRange(lo, hi)
+            spinbox.setValue(getattr(DEFAULT_FILL_PARAMS, key))
             spinbox.setKeyboardTracking(False)
             spinbox.valueChanged.connect(self._on_update_embroidery_property)
 
@@ -943,6 +947,7 @@ class MainWindow(QMainWindow):
         ):
             lo, hi = EMBROIDERY_INT_BOUNDS[key]
             spinbox.setRange(lo, hi)
+            spinbox.setValue(getattr(DEFAULT_FILL_PARAMS, key))
             spinbox.setKeyboardTracking(False)
             spinbox.valueChanged.connect(self._on_update_embroidery_property)
 
@@ -1436,7 +1441,7 @@ class MainWindow(QMainWindow):
         with block_signals(self._fill_method_combo):
             index = self._fill_method_combo.findData(embroidery_params.fill_method)
             if index == -1:
-                index = self._fill_method_combo.findData("contour_fill")
+                index = self._fill_method_combo.findData(DEFAULT_FILL_PARAMS.fill_method)
             if index == -1 and self._fill_method_combo.count() > 0:
                 index = 0
             if index != -1:

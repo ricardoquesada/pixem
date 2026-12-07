@@ -17,7 +17,7 @@ from PySide6.QtCore import QPointF, QRectF, QSizeF, Qt
 from PySide6.QtGui import QColor, QImage, QTransform
 
 import image_utils
-from embroidery import SUPPORTED_FILL_METHODS
+from embroidery import DEFAULT_FILL_PARAMS, SUPPORTED_FILL_METHODS
 from image_parser import ImageParser
 from partition import Partition
 from shape import Path, Point, Rect, Shape
@@ -56,15 +56,15 @@ class EmbroideryParameters:
         cross_stitch_passes: Number of passes per diagonal in cross-stitch mode.
     """
 
-    pull_compensation_mm: float = 0.0
-    max_stitch_length_mm: float = 1000.0
-    fill_method: str = "contour_fill"
-    odd_pixel_angle_degrees: int = 0
-    even_pixel_angle_degrees: int = 90
-    min_jump_stitch_length_mm: float = 0.0
-    fill_underlay: bool = True
-    row_spacing_mm: float = 0.25
-    cross_stitch_passes: int = 1
+    pull_compensation_mm: float = DEFAULT_FILL_PARAMS.pull_compensation_mm
+    max_stitch_length_mm: float = DEFAULT_FILL_PARAMS.max_stitch_length_mm
+    fill_method: str = DEFAULT_FILL_PARAMS.fill_method
+    odd_pixel_angle_degrees: int = DEFAULT_FILL_PARAMS.odd_pixel_angle_degrees
+    even_pixel_angle_degrees: int = DEFAULT_FILL_PARAMS.even_pixel_angle_degrees
+    min_jump_stitch_length_mm: float = DEFAULT_FILL_PARAMS.min_jump_stitch_length_mm
+    fill_underlay: bool = DEFAULT_FILL_PARAMS.fill_underlay
+    row_spacing_mm: float = DEFAULT_FILL_PARAMS.row_spacing_mm
+    cross_stitch_passes: int = DEFAULT_FILL_PARAMS.cross_stitch_passes
 
 
 @dataclass

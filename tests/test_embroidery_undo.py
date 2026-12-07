@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import os
 import sys
 import tempfile
@@ -23,7 +24,7 @@ from PySide6.QtWidgets import QApplication
 import canvas as canvas_mod
 import main_window as main_window_mod
 import state as state_mod
-from embroidery import StitchPlanner
+from embroidery import DEFAULT_FILL_PARAMS, FillParams, StitchPlanner
 from layer import EmbroideryParameters, Layer, LayerProperties, TextLayer
 from main_window import MainWindow
 from res import rc_resources  # noqa: F401
@@ -190,7 +191,7 @@ class TestEmbroideryUndo(unittest.TestCase):
                     )
                     self.assertAlmostEqual(
                         params.row_spacing_mm,
-                        raw_ep.get("row_spacing_mm", 0.25),
+                        raw_ep.get("row_spacing_mm", 0.35),
                     )
                     self.assertEqual(
                         params.cross_stitch_passes,
@@ -224,7 +225,7 @@ class TestEmbroideryUndo(unittest.TestCase):
         self.assertEqual(reloaded_layer.properties.pixel_size, (3.0, 3.0))
         self.assertIsInstance(reloaded_layer.properties.pixel_size, tuple)
         self.assertEqual(reloaded_layer.embroidery_params.fill_method, "cross_stitch")
-        self.assertAlmostEqual(reloaded_layer.embroidery_params.row_spacing_mm, 0.25)
+        self.assertAlmostEqual(reloaded_layer.embroidery_params.row_spacing_mm, 0.35)
         self.assertEqual(reloaded_layer.embroidery_params.cross_stitch_passes, 1)
 
     def test_eu02_embroidery_params_undo_redo_and_signal(self) -> None:
@@ -463,8 +464,8 @@ class TestEmbroideryUndo(unittest.TestCase):
                 # 5. Undo updates dock widgets cleanly via layer_embroidery_params_changed without re-pushing.
                 count_before_undo = state1.undo_stack.count()
                 state1.undo_stack.undo()
-                self.assertAlmostEqual(layer1.embroidery_params.row_spacing_mm, 0.25)
-                self.assertAlmostEqual(window._row_spacing_spinbox.value(), 0.25)
+                self.assertAlmostEqual(layer1.embroidery_params.row_spacing_mm, 0.35)
+                self.assertAlmostEqual(window._row_spacing_spinbox.value(), 0.35)
                 self.assertEqual(state1.undo_stack.count(), count_before_undo)
 
                 # 6. Direct State mutation & tab switching disconnect/reconnect cleanly.
@@ -557,7 +558,7 @@ class TestEmbroideryUndo(unittest.TestCase):
         self.assertEqual(state.undo_stack.count(), clean_count + 1)
 
         p_back = copy.deepcopy(p_step1)
-        p_back.row_spacing_mm = 0.25
+        p_back.row_spacing_mm = 0.35
         state.set_layer_embroidery_params(layer, p_back)
         self.assertEqual(state.undo_stack.count(), clean_count)
         self.assertTrue(state.undo_stack.isClean())
@@ -598,6 +599,20 @@ class TestEmbroideryUndo(unittest.TestCase):
             self.assertEqual(state.properties.embroidery_export_filename, saved_pes)
             self.assertEqual(state.properties.embroidery_origin_mode, "hoop_center")
             self.assertTrue(state.properties.embroidery_snap_to_pec)
+
+    def test_embroidery_defaults_match_single_source_of_truth(self) -> None:
+        """All 9 default embroidery parameters stay synchronized across models and fallbacks."""
+        ep_defaults = EmbroideryParameters()
+        fp_defaults = FillParams()
+        from_none = FillParams.from_obj(None)
+        from_empty = FillParams.from_obj(object())
+        for f in dataclasses.fields(EmbroideryParameters):
+            with self.subTest(field=f.name):
+                canonical = getattr(DEFAULT_FILL_PARAMS, f.name)
+                self.assertEqual(getattr(ep_defaults, f.name), canonical)
+                self.assertEqual(getattr(fp_defaults, f.name), canonical)
+                self.assertEqual(getattr(from_none, f.name), canonical)
+                self.assertEqual(getattr(from_empty, f.name), canonical)
 
 
 if __name__ == "__main__":

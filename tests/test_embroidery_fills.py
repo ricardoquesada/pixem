@@ -780,6 +780,7 @@ class TestEmbroideryFills(unittest.TestCase):
             fill_method="auto_fill",
             fill_underlay=False,
             pull_compensation_mm=0.25,
+            row_spacing_mm=0.25,
         )
         clamped_runs = generate_rect_stitches(
             rect,

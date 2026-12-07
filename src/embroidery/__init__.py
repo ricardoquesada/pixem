@@ -11,6 +11,7 @@ machine-format export.
 from .exporter import SUPPORTED_MACHINE_FORMATS, EmbroideryExporter, resolve_origin_mm
 from .fills import SUPPORTED_FILL_METHODS, generate_rect_stitches
 from .model import (
+    DEFAULT_FILL_PARAMS,
     PES_MAX_COLOR_CHANGES,
     PES_MAX_COLOR_STOPS,
     PES_MAX_ENCODER_COLOR_STOPS,
@@ -60,6 +61,7 @@ from .transform import LayerTransform
 
 __all__ = [
     "BROTHER_PEC_THREADS",
+    "DEFAULT_FILL_PARAMS",
     "DEFAULT_MIN_JUMP_MM",
     "PAPER_SIZES_MM",
     "PES_MAX_COLOR_CHANGES",

@@ -530,7 +530,7 @@ class TestStitchPlayerAndMcp(unittest.TestCase):
         self.assertTrue(details["success"])
         self.assertIn("embroidery_params", details)
         self.assertEqual(details["embroidery_params"]["fill_method"], "contour_fill")
-        self.assertAlmostEqual(details["embroidery_params"]["row_spacing_mm"], 0.25)
+        self.assertAlmostEqual(details["embroidery_params"]["row_spacing_mm"], 0.35)
         self.assertEqual(details["embroidery_params"]["cross_stitch_passes"], 1)
 
         # 2. pixem_set_layer_embroidery_params commits via undo stack

@@ -153,7 +153,7 @@ class FillParams:
     even_pixel_angle_degrees: int = 90
     min_jump_stitch_length_mm: float = 0.0
     fill_underlay: bool = True
-    row_spacing_mm: float = 0.25
+    row_spacing_mm: float = 0.35
     cross_stitch_passes: int = 1
 
     @classmethod
@@ -171,17 +171,35 @@ class FillParams:
         """
         if isinstance(params, cls):
             return params
+        defaults = DEFAULT_FILL_PARAMS if cls is FillParams else cls()
+        if params is None:
+            return defaults
         return cls(
-            pull_compensation_mm=float(getattr(params, "pull_compensation_mm", 0.0)),
-            max_stitch_length_mm=float(getattr(params, "max_stitch_length_mm", 1000.0)),
-            fill_method=str(getattr(params, "fill_method", "contour_fill")),
-            odd_pixel_angle_degrees=int(getattr(params, "odd_pixel_angle_degrees", 0)),
-            even_pixel_angle_degrees=int(getattr(params, "even_pixel_angle_degrees", 90)),
-            min_jump_stitch_length_mm=float(getattr(params, "min_jump_stitch_length_mm", 0.0)),
-            fill_underlay=bool(getattr(params, "fill_underlay", True)),
-            row_spacing_mm=float(getattr(params, "row_spacing_mm", 0.25)),
-            cross_stitch_passes=int(getattr(params, "cross_stitch_passes", 1)),
+            pull_compensation_mm=float(
+                getattr(params, "pull_compensation_mm", defaults.pull_compensation_mm)
+            ),
+            max_stitch_length_mm=float(
+                getattr(params, "max_stitch_length_mm", defaults.max_stitch_length_mm)
+            ),
+            fill_method=str(getattr(params, "fill_method", defaults.fill_method)),
+            odd_pixel_angle_degrees=int(
+                getattr(params, "odd_pixel_angle_degrees", defaults.odd_pixel_angle_degrees)
+            ),
+            even_pixel_angle_degrees=int(
+                getattr(params, "even_pixel_angle_degrees", defaults.even_pixel_angle_degrees)
+            ),
+            min_jump_stitch_length_mm=float(
+                getattr(params, "min_jump_stitch_length_mm", defaults.min_jump_stitch_length_mm)
+            ),
+            fill_underlay=bool(getattr(params, "fill_underlay", defaults.fill_underlay)),
+            row_spacing_mm=float(getattr(params, "row_spacing_mm", defaults.row_spacing_mm)),
+            cross_stitch_passes=int(
+                getattr(params, "cross_stitch_passes", defaults.cross_stitch_passes)
+            ),
         )
+
+
+DEFAULT_FILL_PARAMS: FillParams = FillParams()
 
 
 @dataclass(slots=True)
