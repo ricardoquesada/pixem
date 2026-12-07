@@ -561,6 +561,7 @@ class MainWindow(QMainWindow):
         )
         self._view_menu.addAction(self._show_hoop_action)
         self._show_hoop_action.setChecked(prefs.get_hoop_visible())
+        prefs.hoop_visible_changed.connect(self._on_pref_hoop_visible_changed)
 
         self._show_grid_action = QAction(QIcon.fromTheme("view-grid"), self.tr("Show &Grid"), self)
         self._show_grid_action.setCheckable(True)
@@ -1227,6 +1228,7 @@ class MainWindow(QMainWindow):
             self._show_jump_stitches_action,
             self._show_pixel_underlay_action,
             self._show_stitch_player_action,
+            self._show_hoop_action,
         )
         with block_signals(view_actions):
             if doc is None:
@@ -1234,6 +1236,7 @@ class MainWindow(QMainWindow):
                 self._show_jump_stitches_action.setChecked(True)
                 self._show_pixel_underlay_action.setChecked(False)
                 self._show_stitch_player_action.setChecked(False)
+                self._show_hoop_action.setChecked(get_global_preferences().get_hoop_visible())
                 return
 
             mode = doc.view_mode
@@ -1243,6 +1246,7 @@ class MainWindow(QMainWindow):
             self._show_jump_stitches_action.setChecked(doc.show_jump_stitches)
             self._show_pixel_underlay_action.setChecked(doc.show_pixel_underlay_in_stitch_view)
             self._show_stitch_player_action.setChecked(doc.stitch_player_visible)
+            self._show_hoop_action.setChecked(doc.state.hoop_visible)
 
     def _load_settings(self):
         """Loads window geometry and state from global preferences."""
@@ -2038,11 +2042,21 @@ class MainWindow(QMainWindow):
             action: The action that triggered the slot.
         """
         is_checked = action.isChecked()
-        get_global_preferences().set_hoop_visible(is_checked)
+        if self.state is not None:
+            self.state.hoop_visible = is_checked
+        else:
+            get_global_preferences().set_hoop_visible(is_checked)
         if self.canvas:
             self.canvas.on_preferences_updated()
             self.canvas.update()
         self.update()
+
+    @Slot(bool)
+    def _on_pref_hoop_visible_changed(self, visible: bool) -> None:
+        """Syncs the Show Hoop action when no document is open."""
+        if self.state is None:
+            with block_signals(self._show_hoop_action):
+                self._show_hoop_action.setChecked(visible)
 
     @Slot()
     def _on_show_grid(self) -> None:
@@ -3009,6 +3023,9 @@ class MainWindow(QMainWindow):
 
         if flag == StatePropertyFlags.HOOP_SIZE:
             self._refresh_active_stitch_plan()
+        elif flag == StatePropertyFlags.HOOP_VISIBLE:
+            with block_signals(self._show_hoop_action):
+                self._show_hoop_action.setChecked(properties.hoop_visible)
 
         if self.canvas:
             if flag in [

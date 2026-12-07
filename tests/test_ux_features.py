@@ -72,6 +72,7 @@ class _HermeticPrefs(QObject):
 
     def __init__(self) -> None:
         super().__init__()
+        self._hoop_visible = True
         self._rulers_visible = True
         self._ruler_unit = "mm"
 
@@ -82,7 +83,13 @@ class _HermeticPrefs(QObject):
         return "#ff0000"
 
     def get_hoop_visible(self) -> bool:
-        return True
+        return self._hoop_visible
+
+    def set_hoop_visible(self, visible: bool) -> None:
+        flag = bool(visible)
+        if flag != self._hoop_visible:
+            self._hoop_visible = flag
+            self.hoop_visible_changed.emit(flag)
 
     def get_canvas_background_color_name(self) -> str:
         return "#000000"
@@ -762,6 +769,35 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
             pd = PartitionDialog(img, part)
             self.addCleanup(pd.close)
             pd._resize_dialog()
+
+    def test_show_hoop_action_toggles_open_document_and_syncs_tabs(self) -> None:
+        win = MainWindow()
+        self.addCleanup(_cleanup_window, win)
+
+        # Without an open document, toggling updates global preferences.
+        win._show_hoop_action.trigger()
+        self.assertFalse(self.prefs.get_hoop_visible())
+        win._show_hoop_action.trigger()
+        self.assertTrue(self.prefs.get_hoop_visible())
+
+        state1 = _make_sample_state()
+        doc1 = win._create_document(state1)
+        state2 = _make_sample_state()
+        doc2 = win._create_document(state2)
+        QApplication.processEvents()
+
+        self.assertTrue(doc2.state.hoop_visible)
+        self.assertTrue(win._show_hoop_action.isChecked())
+
+        win._show_hoop_action.trigger()
+        self.assertFalse(doc2.state.hoop_visible)
+        self.assertFalse(doc2.canvas._cached_hoop_visible)
+
+        # Switching back to doc1 syncs action checkmark to doc1's hoop_visible (True).
+        win._tab_widget.setCurrentWidget(doc1)
+        self.assertTrue(win._show_hoop_action.isChecked())
+        win._tab_widget.setCurrentWidget(doc2)
+        self.assertFalse(win._show_hoop_action.isChecked())
 
 
 if __name__ == "__main__":
