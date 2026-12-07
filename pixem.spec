@@ -30,6 +30,7 @@ pystitch_hiddenimports = collect_submodules("pystitch")
 pystitch_datas = collect_data_files("pystitch")
 coloraide_hiddenimports = collect_submodules("coloraide")
 coloraide_datas = collect_data_files("coloraide")
+uvicorn_hiddenimports = collect_submodules("uvicorn")
 
 _exe_icon = None
 if sys.platform == "darwin" and os.path.exists("src/res/Pixem.icns"):
@@ -42,7 +43,7 @@ a = Analysis(
     pathex=['src'],
     binaries=[],
     datas=pystitch_datas + coloraide_datas,
-    hiddenimports=pystitch_hiddenimports + coloraide_hiddenimports,
+    hiddenimports=pystitch_hiddenimports + coloraide_hiddenimports + uvicorn_hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

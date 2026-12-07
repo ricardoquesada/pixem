@@ -4,14 +4,16 @@ SHELL := /bin/bash
 
 # On macOS with Homebrew Cairo, allow cairosvg/cairocffi to load libcairo.2.dylib without affecting Linux CI.
 CAIRO_ENV := $(if $(wildcard /opt/homebrew/lib),DYLD_FALLBACK_LIBRARY_PATH="/opt/homebrew/lib:$${DYLD_FALLBACK_LIBRARY_PATH}",)
+VENV_BIN := $(if $(wildcard venv/bin),venv/bin/,)
+PYTHON ?= $(if $(wildcard venv/bin/python),venv/bin/python,python3)
 
 all: help
 
 run:
-	pyside6-project run
+	$(VENV_BIN)pyside6-project run
 
 dist: resources
-	pyinstaller --clean --noconfirm pixem.spec
+	$(VENV_BIN)pyinstaller --clean --noconfirm pixem.spec
 
 icon:
 	mkdir -p src/res/Pixem.iconset
@@ -29,13 +31,13 @@ icon:
 	rm -rf src/res/Pixem.iconset
 
 resources: lrelease
-	pyside6-rcc src/res/resources.qrc -o src/res/rc_resources.py
+	$(VENV_BIN)pyside6-rcc src/res/resources.qrc -o src/res/rc_resources.py
 
 lupdate:
-	pyside6-lupdate ./src/*.py -ts src/res/translations/*/*.ts
+	$(VENV_BIN)pyside6-lupdate ./src/*.py -ts src/res/translations/*/*.ts
 
 lrelease:
-	pyside6-lrelease ./src/res/translations/*/*.ts
+	$(VENV_BIN)pyside6-lrelease ./src/res/translations/*/*.ts
 
 venv:
 	rm -rf venv
@@ -54,16 +56,17 @@ docs-build:
 	NO_MKDOCS_2_WARNING=1 $(CAIRO_ENV) docs/venv/bin/mkdocs build --strict
 
 format:
-	black --extend-exclude 'rc_resources\.py' --line-length=100 src tests
+	$(VENV_BIN)isort --line-length=100 --profile=black --skip src/res/rc_resources.py src tests
+	$(VENV_BIN)black --extend-exclude 'rc_resources\.py' --line-length=100 src tests
 
 lint:
-	ruff check --line-length=100 --fix --exclude src/res/rc_resources.py src tests
+	$(VENV_BIN)ruff check --line-length=100 --fix --exclude src/res/rc_resources.py src tests
 
 tests:
-	QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests -p "test*.py"
+	QT_QPA_PLATFORM=offscreen $(PYTHON) -m unittest discover -s tests -p "test*.py"
 
 clean:
-	pyside6-project clean
+	$(VENV_BIN)pyside6-project clean
 
 purge: clean
 	rm -rf venv

@@ -35,12 +35,15 @@
         "src/res/resources.qrc",
         "src/res/translations/en/pixem_en.ts",
         "src/res/translations/es/pixem_es.ts",
+        "src/rulers.py",
         "src/shape.py",
         "src/state.py",
         "src/state_properties.py",
         "src/stitch_cache.py",
+        "src/stitch_inspector.py",
         "src/stitch_player_widget.py",
         "src/stitch_rendering.py",
-        "src/undo_commands.py"
+        "src/undo_commands.py",
+        "src/viewport_zoom.py"
     ]
 }
