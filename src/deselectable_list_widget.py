@@ -39,7 +39,7 @@ class DeselectableListWidget(QListWidget):
             self.selectionMode() == QListWidget.SelectionMode.SingleSelection
             and event.button() == Qt.MouseButton.LeftButton
         ):
-            item = self.itemAt(event.pos())
+            item = self.itemAt(event.position().toPoint())
             if item and item.isSelected():
                 # Delay deselection until the double-click window expires so double-clicks
                 # and drags still function normally.

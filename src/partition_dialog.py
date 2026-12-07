@@ -727,7 +727,7 @@ class ImageWidget(QWidget):
     @override
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.MiddleButton:
-            self._pan_last_pos = event.pos()
+            self._pan_last_pos = event.position().toPoint()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
@@ -745,7 +745,7 @@ class ImageWidget(QWidget):
             self._undo_old_selected = list(self._selected_shapes)
 
         event.accept()
-        pos = event.pos()
+        pos = event.position().toPoint()
         x = pos.x() / self._zoom_factor
         y = pos.y() / self._zoom_factor
         shape = Rect(int(x), int(y))
@@ -775,11 +775,12 @@ class ImageWidget(QWidget):
             h_bar = scroll_area.horizontalScrollBar()
             v_bar = scroll_area.verticalScrollBar()
 
-            delta = event.pos() - self._pan_last_pos
+            pos = event.position().toPoint()
+            delta = pos - self._pan_last_pos
             h_bar.setValue(h_bar.value() - delta.x())
             v_bar.setValue(v_bar.value() - delta.y())
 
-            self._pan_last_pos = event.pos()
+            self._pan_last_pos = pos
             event.accept()
             return
 
@@ -788,7 +789,7 @@ class ImageWidget(QWidget):
             return
 
         event.accept()
-        pos = event.pos()
+        pos = event.position().toPoint()
         x = pos.x() / self._zoom_factor
         y = pos.y() / self._zoom_factor
         self._update_shape(Rect(int(x), int(y)))
@@ -1462,7 +1463,7 @@ class PartitionDialog(QDialog):
             and isinstance(event, QMouseEvent)
             and event.button() == Qt.MouseButton.RightButton
         ):
-            item = self._list_widget.itemAt(event.pos())
+            item = self._list_widget.itemAt(event.position().toPoint())
             if item:
                 row = self._list_widget.row(item)
                 self._disconnect_list_widget()
