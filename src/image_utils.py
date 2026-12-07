@@ -199,3 +199,23 @@ def rotated_rectangle_dimensions(
     new_height = abs(width * sin_theta) + abs(height * cos_theta)
 
     return new_width, new_height
+
+
+def contrast_text_color(color: QColor) -> str:
+    """Returns ``"#000000"`` or ``"#ffffff"`` for legible text over ``color``.
+
+    Composites ``color`` over a white background using its alpha channel before
+    computing perceived luminance so translucent light/dark swatches remain readable.
+
+    Args:
+        color: Background swatch color.
+
+    Returns:
+        Hex foreground color string (``"#000000"`` or ``"#ffffff"``).
+    """
+    alpha = color.alphaF()
+    r = alpha * color.red() + (1.0 - alpha) * 255.0
+    g = alpha * color.green() + (1.0 - alpha) * 255.0
+    b = alpha * color.blue() + (1.0 - alpha) * 255.0
+    luminance = 0.299 * r + 0.587 * g + 0.114 * b
+    return "#000000" if luminance >= 140.0 else "#ffffff"

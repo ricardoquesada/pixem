@@ -150,8 +150,11 @@ class FontDialog(QDialog):
         self.setLayout(main_layout)
 
     def _update_color_label(self) -> None:
-        self._color_button.setText(self.tr(self._color.name()))
-        self._color_button.setStyleSheet(f"background-color: {self._color.name()};")
+        self._color_button.setText(self._color.name())
+        self._color_button.setStyleSheet(
+            f"background-color: {self._color.name()}; "
+            f"color: {image_utils.contrast_text_color(self._color)};"
+        )
 
     def _regenerate_image(self) -> None:
         image = image_utils.text_to_qimage(
@@ -161,7 +164,7 @@ class FontDialog(QDialog):
 
     @Slot()
     def _on_choose_color(self) -> None:
-        color = QColorDialog.getColor()
+        color = QColorDialog.getColor(initial=self._color, parent=self)
         if color.isValid():
             self._color = color
             self._update_color_label()

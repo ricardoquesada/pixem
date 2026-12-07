@@ -10,6 +10,7 @@ from PySide6.QtGui import QColor, QImage
 from image_utils import (
     _ascii_to_petscii_screencode,
     base64_string_to_qimage,
+    contrast_text_color,
     qimage_to_base64_string,
     rotated_rectangle_dimensions,
 )
@@ -88,6 +89,12 @@ class TestImageUtils(unittest.TestCase):
         w, h = rotated_rectangle_dimensions(100, 50, 45)
         self.assertAlmostEqual(w, 106.066, places=3)
         self.assertAlmostEqual(h, 106.066, places=3)
+
+    def test_contrast_text_color(self):
+        self.assertEqual(contrast_text_color(QColor("#000000")), "#ffffff")
+        self.assertEqual(contrast_text_color(QColor("#ffffff")), "#000000")
+        # Very translucent black over white appears light and needs black text.
+        self.assertEqual(contrast_text_color(QColor(0, 0, 0, 20)), "#000000")
 
 
 if __name__ == "__main__":

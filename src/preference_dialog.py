@@ -4,6 +4,7 @@
 
 import functools
 import logging
+import math
 import sys
 from dataclasses import dataclass
 from enum import IntEnum, auto
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from image_utils import contrast_text_color
 from preferences import Preferences, get_global_preferences
 
 if TYPE_CHECKING:
@@ -287,14 +289,22 @@ class PreferenceDialog(QDialog):
         grid_group_box.setLayout(grid_vlayout)
         return grid_group_box
 
+    def _match_hoop_preset(self, hoop_size: tuple[float, float]) -> QRadioButton | None:
+        """Returns the preset radio button matching ``hoop_size``, or None if custom."""
+        for (preset_w, preset_h), radio in self._hoop_presets:
+            if math.isclose(hoop_size[0], preset_w, abs_tol=1e-3) and math.isclose(
+                hoop_size[1], preset_h, abs_tol=1e-3
+            ):
+                return radio
+        return None
+
     def _populate_initial_values(self) -> None:
         self._visibility_checkbox.setChecked(self._settings.get_hoop_visible())
 
         hoop_size = self._settings.get_hoop_size()
-        hoop_size_i = (int(hoop_size[0]), int(hoop_size[1]))
-        preset_map = dict(self._hoop_presets)
-        if hoop_size_i in preset_map:
-            radio_button = preset_map[hoop_size_i]
+        matched_radio = self._match_hoop_preset(hoop_size)
+        if matched_radio is not None:
+            radio_button = matched_radio
         else:
             # FIXME: Preferences should save the custom hoop size in a different "bucket"
             # so that it should remember both things: which predefined is used, and the
@@ -354,7 +364,9 @@ class PreferenceDialog(QDialog):
         entry = self._colors[color_type]
         if entry.button is None:
             return
-        entry.button.setStyleSheet(f"background-color: {entry.color.name()};")
+        entry.button.setStyleSheet(
+            f"background-color: {entry.color.name()}; color: {contrast_text_color(entry.color)};"
+        )
         entry.button.setText(entry.color.name(QColor.HexArgb))
 
     @override
@@ -370,7 +382,11 @@ class PreferenceDialog(QDialog):
 
     @Slot()
     def _on_choose_color(self, color_type: ColorType) -> None:
-        color = QColorDialog.getColor(options=QColorDialog.ShowAlphaChannel)
+        color = QColorDialog.getColor(
+            initial=self._colors[color_type].color,
+            parent=self,
+            options=QColorDialog.ShowAlphaChannel,
+        )
         if color.isValid():
             self._colors[color_type].color = color
             self._update_color_label(color_type)

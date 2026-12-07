@@ -9,10 +9,12 @@ from unittest.mock import create_autospec, patch
 # Ensure src is in path
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QApplication, QColorDialog
 
 import preference_dialog
-from preference_dialog import PreferenceDialog
+from font_dialog import FontDialog
+from preference_dialog import ColorType, PreferenceDialog
 from preferences import Preferences
 
 
@@ -176,6 +178,62 @@ class TestPreferenceDialog(unittest.TestCase):
         # Values should be saved in inches (100/25.4, 150/25.4)
         self.assertAlmostEqual(self.settings.hoop_size[0], 100.0 / 25.4)
         self.assertAlmostEqual(self.settings.hoop_size[1], 150.0 / 25.4)
+
+    def test_init_with_fractional_presets(self):
+        self.settings.hoop_size = (1.0, 2.5)
+        dialog_a = PreferenceDialog(self.settings)
+        self.assertTrue(dialog_a._hoop_1_25_radio.isChecked())
+        self.assertFalse(dialog_a._hoop_custom_radio.isChecked())
+
+        self.settings.hoop_size = (2.5, 1.0)
+        dialog_b = PreferenceDialog(self.settings)
+        self.assertTrue(dialog_b._hoop_25_1_radio.isChecked())
+        self.assertFalse(dialog_b._hoop_custom_radio.isChecked())
+
+    def test_init_with_fractional_custom_sizes_does_not_snap_to_4x4(self):
+        for custom_size in ((4.5, 4.5), (110.0 / 25.4, 110.0 / 25.4)):
+            self.settings.hoop_size = custom_size
+            dialog = PreferenceDialog(self.settings)
+            self.assertTrue(dialog._hoop_custom_radio.isChecked())
+            self.assertFalse(dialog._hoop_4_4_radio.isChecked())
+            self.assertAlmostEqual(dialog._custom_size_x_spinbox.value(), custom_size[0], places=3)
+            self.assertAlmostEqual(dialog._custom_size_y_spinbox.value(), custom_size[1], places=3)
+
+    def test_choose_color_passes_initial_and_parent(self):
+        expected_initial = self.dialog._colors[ColorType.CANVAS_BACKGROUND].color
+        with patch.object(
+            QColorDialog, "getColor", return_value=QColor("#112233"), autospec=True
+        ) as mock_get_color:
+            self.dialog._on_choose_color(ColorType.CANVAS_BACKGROUND)
+
+        mock_get_color.assert_called_once()
+        kwargs = mock_get_color.call_args.kwargs
+        self.assertEqual(kwargs["initial"], expected_initial)
+        self.assertIs(kwargs["parent"], self.dialog)
+
+    def test_color_label_uses_contrasting_text_color(self):
+        self.dialog._colors[ColorType.CANVAS_BACKGROUND].color = QColor("#ff000000")
+        self.dialog._update_color_label(ColorType.CANVAS_BACKGROUND)
+        dark_style = self.dialog._colors[ColorType.CANVAS_BACKGROUND].button.styleSheet()
+        self.assertIn("color: #ffffff", dark_style)
+
+        self.dialog._colors[ColorType.CANVAS_BACKGROUND].color = QColor("#ffffffff")
+        self.dialog._update_color_label(ColorType.CANVAS_BACKGROUND)
+        light_style = self.dialog._colors[ColorType.CANVAS_BACKGROUND].button.styleSheet()
+        self.assertIn("color: #000000", light_style)
+
+    def test_font_dialog_color_picker_initial_parent_and_contrast(self):
+        dialog = FontDialog("HI", None, "#000000")
+        self.assertIn("color: #ffffff", dialog._color_button.styleSheet())
+        self.assertEqual(dialog._color_button.text(), "#000000")
+
+        with patch.object(
+            QColorDialog, "getColor", return_value=QColor("#ffffff"), autospec=True
+        ) as mock_get_color:
+            dialog._on_choose_color()
+
+        mock_get_color.assert_called_once_with(initial=QColor("#000000"), parent=dialog)
+        self.assertIn("color: #000000", dialog._color_button.styleSheet())
 
 
 if __name__ == "__main__":
