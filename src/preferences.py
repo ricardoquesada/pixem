@@ -134,6 +134,8 @@ class Preferences(QObject):
     snap_to_layers_changed = Signal(bool)
     hoop_visible_changed = Signal(bool)
     hoop_size_changed = Signal(tuple)
+    rulers_visible_changed = Signal(bool)
+    ruler_unit_changed = Signal(str)
 
     def __init__(self):
         """Initializes the instance and loads valid recent file paths."""
@@ -426,6 +428,31 @@ class Preferences(QObject):
                 self._settings.setValue(
                     f"report/{key}", _sanitize_float(settings[key], default, lo, hi)
                 )
+
+    def get_rulers_visible(self) -> bool:
+        """Returns whether canvas physical rulers are visible."""
+        return _sanitize_bool(
+            self._settings.value("canvas/rulers_visible", defaultValue=True), True
+        )
+
+    def set_rulers_visible(self, visible: bool) -> None:
+        """Persists canvas ruler visibility and emits on change."""
+        flag = bool(visible)
+        if self.get_rulers_visible() != flag:
+            self._settings.setValue("canvas/rulers_visible", flag)
+            self.rulers_visible_changed.emit(flag)
+
+    def get_ruler_unit(self) -> str:
+        """Returns the preferred canvas ruler unit (``"mm"`` or ``"in"``)."""
+        raw = self._settings.value("canvas/ruler_unit", defaultValue="mm", type=str)
+        return _sanitize_enum(raw, frozenset({"mm", "in"}), "mm")
+
+    def set_ruler_unit(self, unit: str) -> None:
+        """Persists the preferred canvas ruler unit and emits on change."""
+        normalized = _sanitize_enum(unit, frozenset({"mm", "in"}), "mm")
+        if self.get_ruler_unit() != normalized:
+            self._settings.setValue("canvas/ruler_unit", normalized)
+            self.ruler_unit_changed.emit(normalized)
 
     def _read_report_bool(self, key: str, default: bool) -> bool:
         raw = self._settings.value(f"report/{key}", defaultValue=default)
