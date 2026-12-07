@@ -138,5 +138,5 @@ class Partition:
 
     @property
     def pixel_count(self) -> int:
-        """Total number of shape entries in the partition route."""
-        return len(self._route)
+        """Number of pixel ``Rect`` entries in the partition route."""
+        return sum(isinstance(shape, Rect) for shape in self._route)

@@ -60,11 +60,14 @@ class TestPartition(unittest.TestCase):
         part = Partition(shapes, name="Mixed")
 
         data = part.to_dict()
+        self.assertEqual(part.pixel_count, 1)
+        self.assertEqual(len(part.route), 2)
         self.assertEqual(len(data["route"]), 2)
         self.assertEqual(data["route"][0]["type"], "rect")
         self.assertEqual(data["route"][1]["type"], "path")
 
         part_restored = Partition.from_dict(data)
+        self.assertEqual(part_restored.pixel_count, 1)
         self.assertEqual(len(part_restored.route), 2)
         self.assertIsInstance(part_restored.route[0], Rect)
         self.assertIsInstance(part_restored.route[1], Path)

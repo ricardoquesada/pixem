@@ -127,7 +127,7 @@ class TestImageParser(unittest.TestCase):
         self.assertIsInstance(shapes[0], Rect)
         self.assertIsInstance(shapes[1], Path)
         self.assertIsInstance(shapes[2], Rect)
-        self.assertEqual(blue_partition.pixel_count, 3)
+        self.assertEqual(blue_partition.pixel_count, 2)
         self.assertEqual(sum(isinstance(s, Rect) for s in shapes), 2)
 
         # Every vertex on the bridge Path must border at least one Red pixel (or Blue).
