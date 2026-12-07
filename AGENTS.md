@@ -82,12 +82,42 @@ Pixem follows a structure that separates **State** (Data), **Logic**, and **UI**
 - **`McpBridge`** (`QObject`): Dispatches tool calls from the background thread to the main GUI thread thread-safely using Qt's queued connections and `concurrent.futures.Future`.
 - **Exposed Tools**: Includes tools for querying project/layer details, fetching layer images (Base64 PNG), setting layer/project properties, setting/getting/optimizing partition routes (`pixem_set_partition_route` / `pixem_get_partition_route` / `pixem_optimize_partition_route`), pathfinding (`pixem_find_auto_path`), querying stitch plan summaries (`pixem_get_stitch_plan_summary`), rendering stitch previews (`pixem_render_stitch_preview`), and triggering undo/redo. All state mutations from the MCP server are fully undoable and push to the main undo stack.
 
-## Coding Conventions
+## Coding Conventions & Python Readability
 
-- **Type Hinting**: All logic code uses Python type hints extensively.
-- **Logging**: The project uses the standard `logging` module.
-- **Imports**: standard library -> third party -> local application imports.
-- **Resources**: Assets are compiled into Python files (e.g., `rc_resources.py`).
+All Python changes under `src/` and `tests/` follow Google Python Style / Readability standards adapted to Pixem's project conventions (4-space indentation, 100-character line limit, PySide6, and standard-library `unittest`, `logging`, and `argparse`). If your environment has access to the `/readability` skill, apply it to every Python edit while honoring these project conventions; otherwise, follow the self-contained rules below.
+
+### Formatting, Imports & Project Rules
+- **Formatting**: 4-space indentation (never tabs) and max **100 characters** per line, enforced via `isort --profile=black`, `black`, and `ruff` (`make format` and `make lint`).
+- **Imports**: Order as `__future__` -> standard library -> third party -> local application imports (blank line between groups). Never use `import *` or circular imports, and prefer dedicated single-line module imports (except `typing` and `collections.abc` symbols).
+- **Generated & Translated Assets**: Never hand-edit auto-generated `src/res/rc_resources.py`, and preserve existing Qt `self.tr(...)` translation keys when refactoring UI code.
+
+### Type Annotations
+- **Public Signatures**: Annotate all public function and method parameters and return values (omit `self`, `cls`, and `__init__` return type).
+- **Modern Built-in Generics**: Use Python 3.12+ built-in generics (`list`, `dict`, `tuple`, `set`) and `X | None` / `A | B` unions rather than deprecated `typing` aliases (`List`, `Dict`, `Optional`, `Union`).
+- **Abstract Collection Types**: Prefer `collections.abc` types (`Sequence`, `Mapping`, `Collection`, `Iterable`) in public parameters and return types unless callers intentionally mutate the container.
+- **Structured Data**: Prefer `@dataclass(frozen=True)` or `TypedDict` over untyped `dict[str, Any]` for fixed-schema records.
+
+### Docstrings (Google Style)
+- **Modules**: Every non-test `.py` file must start with a module docstring summarizing its purpose.
+- **Functions, Classes & `__init__`**: Write Google-style docstrings (`Args:`, `Returns:`, `Yields:`, `Raises:`, `Attributes:`) for public classes, `@dataclass` types, functions, methods, and `__init__` (`"""Initializes the instance."""`).
+- **Nullable Contracts**: Whenever an argument or return type includes `None`, document what passing `None` does or when `None` is returned.
+- **Overrides & Properties**: Mark overridden methods with `@override` (`from typing import override`) and omit redundant docstrings unless the contract changes. Use attribute-style docstrings for `@property` (describe the value, not `"Returns..."`). Omit trivial boilerplate docstrings on `test_*` methods.
+
+### Constants, Defaults & Idioms
+- **Immutable Constants & Regexes**: Use immutable containers (`tuple`, `frozenset`, `types.MappingProxyType`) for module/class `CAPS_WITH_UNDER` constants, and precompile static library regexes at module scope.
+- **Default Arguments**: Never use mutable default values (`[]`, `{}`, `set()`); use a `None` sentinel instead.
+- **Class & Function Structure**: Place `__init__` and factory `@classmethod` constructors at the top of classes before private helpers. Prefer module-level helpers or `@classmethod` over `@staticmethod`, keep functions focused (~40 lines max), and avoid nested functions unless closing over local variables.
+- **Clean Control Flow**: Keep comprehensions to at most one `for` clause and ternaries unnested (≤ 3 lines). Prefer direct iteration, `enumerate()`, `dict.items()`, `dict.get()` / `setdefault()`, `zip(..., strict=True)`, implicit container truthiness (`if not items:`), and explicit `is None` / `is not None` checks.
+- **Type Safety & Context Managers**: Avoid `getattr`/`hasattr`/`__dict__` reflection on known types and cross-class private attribute access; use `isinstance` and typed public properties. Always use `with` for files, sockets, and `tempfile.TemporaryDirectory()`.
+
+### Logging & Exceptions
+- **Logging**: Use the standard `logging` module with lazy `%s` placeholders—never f-strings in logging calls, and never pass the exception instance as an argument to `logging.exception()`.
+- **Exceptions**: Catch specific exception types (never bare `except:`), never swallow exceptions silently without a justifying comment, chain re-raises with `raise ... from exc`, and avoid `assert` for runtime validation in `src/`.
+
+### Unit Testing (`tests/`)
+- **Autospecced Mocks**: Use `patch.object(..., autospec=True)` or `create_autospec(...)` instead of bare `MagicMock`/`Mock`.
+- **Assertions & Logging**: Use `assertRaisesRegex` when checking error messages, and `self.assertLogs(...)` instead of mocking `logging`.
+- **Hermetic Isolation**: Use `tempfile.TemporaryDirectory()` and isolated preferences doubles so tests never mutate host `QSettings` or hardcoded `/tmp` paths, and keep test loops explicit.
 
 ## Common Tasks
 
@@ -101,6 +131,13 @@ Pixem follows a structure that separates **State** (Data), **Logic**, and **UI**
 Use the Makefile:
 ```bash
 make tests
+```
+
+### Formatting & Linting
+Run the project formatters and linter before committing:
+```bash
+make format
+make lint
 ```
 
 ### Running the App
