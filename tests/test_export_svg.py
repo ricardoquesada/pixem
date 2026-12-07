@@ -141,7 +141,7 @@ class TestExportSvg(unittest.TestCase):
         layer.partitions = {"p1": partition}
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            svg_path = os.path.join(tmpdir, 'out & "test".svg')
+            svg_path = os.path.join(tmpdir, "out & 'test'.svg")
             exporter = ExportToSvg(svg_path, (4.0, 4.0))
             exporter.add_layer(layer)
             exporter.write_to_svg()
@@ -151,6 +151,16 @@ class TestExportSvg(unittest.TestCase):
 
         root = ET.fromstring(content)
         self.assertEqual(root.tag, "{http://www.w3.org/2000/svg}svg")
+        title = root.find("{http://www.w3.org/2000/svg}title")
+        self.assertIsNotNone(title)
+        self.assertEqual(title.text, "out & 'test'.svg")
+
+        header_buf = io.StringIO()
+        ExportToSvg('out & <"test">.svg', (4.0, 4.0))._write_svg_header(header_buf)
+        self.assertIn(
+            '<title id="title1023">out &amp; &lt;"test"&gt;.svg</title>',
+            header_buf.getvalue(),
+        )
 
     def test_write_svg_empty_layers_succeeds(self):
         with tempfile.TemporaryDirectory() as tmpdir:
