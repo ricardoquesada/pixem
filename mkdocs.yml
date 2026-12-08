@@ -132,6 +132,9 @@ plugins:
   - typeset
 
 extra:
+  analytics:
+    provider: google
+    property: G-F81ZGSGQC2
   social:
     - icon: fontawesome/brands/github
       link: https://github.com/ricardoquesada/pixem
