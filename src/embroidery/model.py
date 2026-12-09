@@ -257,16 +257,92 @@ class ColorBlock:
     layer_uuid: str | None = None
     partition_uuids: tuple[str, ...] = ()
     jump_threshold_mm: float = 3.0
+    _cache_sig: tuple[int, int, int] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _cached_needle_stitch_count: int | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _cached_endpoints: tuple[tuple[float, float] | None, tuple[float, float] | None] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _cached_bounds_mm: tuple[float, float, float, float] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _cached_bounds_valid: bool = field(default=False, init=False, repr=False, compare=False)
+
+    def _sync_cache(self) -> None:
+        sig = (
+            (len(self.runs), len(self.runs[0].stitches), len(self.runs[-1].stitches))
+            if self.runs
+            else (0, 0, 0)
+        )
+        if sig != self._cache_sig:
+            self._cache_sig = sig
+            self._cached_needle_stitch_count = None
+            self._cached_endpoints = None
+            self._cached_bounds_mm = None
+            self._cached_bounds_valid = False
 
     @property
     def needle_stitch_count(self) -> int:
         """Total needle penetrations (``StitchCommand.STITCH``) in this block."""
-        count = 0
-        for run in self.runs:
-            for stitch in run.stitches:
-                if stitch.command == StitchCommand.STITCH:
-                    count += 1
-        return count
+        self._sync_cache()
+        if self._cached_needle_stitch_count is None:
+            count = 0
+            for run in self.runs:
+                for stitch in run.stitches:
+                    if stitch.command == StitchCommand.STITCH:
+                        count += 1
+            self._cached_needle_stitch_count = count
+        return self._cached_needle_stitch_count
+
+    @property
+    def endpoints(self) -> tuple[tuple[float, float] | None, tuple[float, float] | None]:
+        """First stitch coordinate and final needle-penetration coordinate in mm."""
+        self._sync_cache()
+        if self._cached_endpoints is None:
+            first_pt: tuple[float, float] | None = None
+            for run in self.runs:
+                if run.stitches:
+                    first_stitch = run.stitches[0]
+                    first_pt = (first_stitch.x_mm, first_stitch.y_mm)
+                    break
+
+            last_pt: tuple[float, float] | None = None
+            for run in reversed(self.runs):
+                for stitch in reversed(run.stitches):
+                    if stitch.command == StitchCommand.STITCH:
+                        last_pt = (stitch.x_mm, stitch.y_mm)
+                        break
+                if last_pt is not None:
+                    break
+
+            self._cached_endpoints = (first_pt, last_pt)
+        return self._cached_endpoints
+
+    @property
+    def bounds_mm(self) -> tuple[float, float, float, float] | None:
+        """Axis-aligned bounds ``(min_x, min_y, max_x, max_y)`` across all stitches, or None."""
+        self._sync_cache()
+        if not self._cached_bounds_valid:
+            min_x = math.inf
+            min_y = math.inf
+            max_x = -math.inf
+            max_y = -math.inf
+            has_any = False
+            for run in self.runs:
+                for stitch in run.stitches:
+                    has_any = True
+                    x = stitch.x_mm
+                    y = stitch.y_mm
+                    min_x = min(min_x, x)
+                    min_y = min(min_y, y)
+                    max_x = max(max_x, x)
+                    max_y = max(max_y, y)
+            self._cached_bounds_mm = (min_x, min_y, max_x, max_y) if has_any else None
+            self._cached_bounds_valid = True
+        return self._cached_bounds_mm
 
 
 class EmbroideryExportError(RuntimeError):
@@ -416,6 +492,10 @@ class StitchPlan:
     default_spm: int = 400
     _cached_stats: StitchStats | None = field(default=None, init=False, repr=False, compare=False)
     _cached_stats_key: _StatsCacheKey | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _spatial_index: object | None = field(default=None, init=False, repr=False, compare=False)
+    _spatial_index_sig: tuple[int, int] | None = field(
         default=None, init=False, repr=False, compare=False
     )
 

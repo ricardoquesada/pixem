@@ -459,9 +459,13 @@ class StitchPlanCache(QObject):
 
         self._tier1_cache: dict[str, tuple[tuple, LocalLayerPlan]] = {}
         self._tier2_cache: OrderedDict[tuple, Tier2Entry] = OrderedDict()
+        self._tier2_total_bytes: int = 0
+        self._tier2_by_layer_mode: dict[tuple[str, int], set[tuple]] = {}
         self._current_plan: StitchPlan | None = None
         self._layer_stitch_digests: dict[str, bytes] = {}
         self._last_world_fingerprint: tuple | None = None
+        self._last_quick_header: tuple | None = None
+        self._plan_dirty: bool = True
 
         self._generation_id: int = 0
         self._active_cancel_event: threading.Event | None = None
@@ -520,10 +524,12 @@ class StitchPlanCache(QObject):
         self._unbind_state_signals()
         self._generation_id += 1
         self._tier1_cache.clear()
-        self._tier2_cache.clear()
+        self._clear_tier2_storage()
         self._current_plan = None
         self._layer_stitch_digests.clear()
         self._last_world_fingerprint = None
+        self._last_quick_header = None
+        self._plan_dirty = True
 
         self._state = state
         if state is not None:
@@ -584,10 +590,12 @@ class StitchPlanCache(QObject):
                 release_main_thread_gc_guard()
         self.unbind_state()
         self._tier1_cache.clear()
-        self._tier2_cache.clear()
+        self._clear_tier2_storage()
         self._current_plan = None
         self._layer_stitch_digests.clear()
         self._last_world_fingerprint = None
+        self._last_quick_header = None
+        self._plan_dirty = True
         self._is_digitizing = False
 
     def get_layer_block_hash(
@@ -669,14 +677,18 @@ class StitchPlanCache(QObject):
         target_dpr = round(dpr, 4)
         best_score: tuple[float, int] | None = None
         best_entry: Tier2Entry | None = None
+        bucket_keys = self._tier2_by_layer_mode.get((layer_uuid, int(view_mode)))
+        if not bucket_keys:
+            return None
 
-        for key, entry in self._tier2_cache.items():
+        for key in bucket_keys:
             if not isinstance(key, Tier2CacheKey):
                 continue
+            entry = self._tier2_cache.get(key)
+            if entry is None:
+                continue
             if (
-                key.layer_uuid != layer_uuid
-                or key.view_mode != view_mode
-                or key.bg_color != bg_color
+                key.bg_color != bg_color
                 or key.dpr != target_dpr
                 or key.show_underlay != show_underlay
                 or key.selected_partition_uuid != selected_partition_uuid
@@ -697,19 +709,54 @@ class StitchPlanCache(QObject):
 
         return best_entry
 
+    @staticmethod
+    def _tier2_bucket_key(key: tuple) -> tuple[str, int]:
+        if isinstance(key, Tier2CacheKey):
+            return (key.layer_uuid, int(key.view_mode))
+        return (str(key[0]), int(key[1]))
+
+    def _clear_tier2_storage(self) -> None:
+        self._tier2_cache.clear()
+        self._tier2_total_bytes = 0
+        self._tier2_by_layer_mode.clear()
+
+    def _remove_tier2_key(self, key: tuple) -> None:
+        removed = self._tier2_cache.pop(key, None)
+        if removed is None:
+            return
+        self._tier2_total_bytes = max(0, self._tier2_total_bytes - removed.size_bytes)
+        bucket_id = self._tier2_bucket_key(key)
+        bucket = self._tier2_by_layer_mode.get(bucket_id)
+        if bucket is not None:
+            bucket.discard(key)
+            if not bucket:
+                self._tier2_by_layer_mode.pop(bucket_id, None)
+
     def put_tier2(self, key: tuple, entry: Tier2Entry) -> None:
         """Insert a Tier-2 raster entry with count- and byte-bounded LRU eviction."""
         if self._disposed:
             return
+        existing = self._tier2_cache.get(key)
+        if existing is not None:
+            self._tier2_total_bytes = max(0, self._tier2_total_bytes - existing.size_bytes)
         self._tier2_cache[key] = entry
+        self._tier2_total_bytes += entry.size_bytes
         self._tier2_cache.move_to_end(key)
-        total_bytes = sum(e.size_bytes for e in self._tier2_cache.values())
+        bucket_id = self._tier2_bucket_key(key)
+        self._tier2_by_layer_mode.setdefault(bucket_id, set()).add(key)
+
         while self._tier2_cache and (
             len(self._tier2_cache) > self._max_tier2_entries
-            or (len(self._tier2_cache) > 1 and total_bytes > self._max_tier2_bytes)
+            or (len(self._tier2_cache) > 1 and self._tier2_total_bytes > self._max_tier2_bytes)
         ):
-            _evicted_key, evicted_entry = self._tier2_cache.popitem(last=False)
-            total_bytes -= evicted_entry.size_bytes
+            evicted_key, evicted_entry = self._tier2_cache.popitem(last=False)
+            self._tier2_total_bytes = max(0, self._tier2_total_bytes - evicted_entry.size_bytes)
+            evicted_bucket_id = self._tier2_bucket_key(evicted_key)
+            evicted_bucket = self._tier2_by_layer_mode.get(evicted_bucket_id)
+            if evicted_bucket is not None:
+                evicted_bucket.discard(evicted_key)
+                if not evicted_bucket:
+                    self._tier2_by_layer_mode.pop(evicted_bucket_id, None)
 
     def invalidate_tier2(self, layer_uuid: str | None = None) -> None:
         """Invalidate either a specific layer's Tier-2 entries or all Tier-2 entries.
@@ -719,15 +766,42 @@ class StitchPlanCache(QObject):
                 to clear all Tier-2 entries.
         """
         if layer_uuid is None:
-            self._tier2_cache.clear()
+            self._clear_tier2_storage()
             return
         stale_keys = [
             key
-            for key in self._tier2_cache
-            if (key.layer_uuid if isinstance(key, Tier2CacheKey) else key[0]) == layer_uuid
+            for (uid, _mode), bucket in list(self._tier2_by_layer_mode.items())
+            if uid == layer_uuid
+            for key in bucket
         ]
         for key in stale_keys:
-            self._tier2_cache.pop(key, None)
+            self._remove_tier2_key(key)
+
+    def _compute_quick_header(self, state: State) -> tuple:
+        """Returns an O(layers) header avoiding partition BLAKE2b hashing on clean reads."""
+        hoop = (round(float(state.hoop_size[0]), 6), round(float(state.hoop_size[1]), 6))
+        entries = []
+        for layer in state.layers:
+            props = layer.properties
+            route_len_sum = sum(len(part.route) for part in layer.partitions.values())
+            entries.append(
+                (
+                    layer.uuid,
+                    bool(props.visible),
+                    round(float(props.opacity), 6),
+                    round(float(props.position[0]), 6),
+                    round(float(props.position[1]), 6),
+                    int(props.rotation),
+                    round(float(props.pixel_size[0]), 6),
+                    round(float(props.pixel_size[1]), 6),
+                    layer.embroidery_params,
+                    id(layer.partitions),
+                    len(layer.partitions),
+                    route_len_sum,
+                    int(layer.image.cacheKey()),
+                )
+            )
+        return (hoop, tuple(entries))
 
     def request_plan(self, state: State | None, allow_async: bool = True) -> StitchPlan | None:
         """Return the current ``StitchPlan``, computing dirty layers sync or async.
@@ -745,6 +819,15 @@ class StitchPlanCache(QObject):
             return None
         if self._state is None:
             self.bind_state(state)
+        elif (
+            not self._plan_dirty
+            and not self._is_digitizing
+            and self._current_plan is not None
+            and state is self._state
+        ):
+            quick_header = self._compute_quick_header(state)
+            if quick_header == self._last_quick_header:
+                return self._current_plan
         return self._sync_plan_internal(state, allow_async=allow_async, emit_signal=True)
 
     def ensure_up_to_date(self, state: State | None) -> StitchPlan:
@@ -858,7 +941,7 @@ class StitchPlanCache(QObject):
             if hashes is None or block_hash != hashes[1 if show_underlay else 0]:
                 stale_keys.append(key)
         for key in stale_keys:
-            self._tier2_cache.pop(key, None)
+            self._remove_tier2_key(key)
 
     def _collect_dirty_layers(
         self, state: State
@@ -908,6 +991,8 @@ class StitchPlanCache(QObject):
 
         world_fp = self._compute_world_fingerprint(state, active_fps)
         if self._current_plan is not None and world_fp == self._last_world_fingerprint:
+            self._plan_dirty = False
+            self._last_quick_header = self._compute_quick_header(state)
             if (
                 was_digitizing
                 and not self._is_digitizing
@@ -937,6 +1022,8 @@ class StitchPlanCache(QObject):
         self._current_plan = plan
         self._layer_stitch_digests = compute_plan_layer_stitch_digests(plan)
         self._last_world_fingerprint = world_fp
+        self._last_quick_header = self._compute_quick_header(state)
+        self._plan_dirty = False
         self._prune_stale_block_tier2(state, plan)
         if emit_signal and not self._disposed and shiboken6.isValid(self):
             self.plan_updated.emit(plan)
@@ -1028,6 +1115,7 @@ class StitchPlanCache(QObject):
                 break
 
         if still_dirty:
+            self._plan_dirty = True
             self._sync_plan_internal(self._state, allow_async=True, emit_signal=True)
             return
 
@@ -1038,6 +1126,7 @@ class StitchPlanCache(QObject):
 
     def _invalidate_layer_world_and_tier2(self, layer: Layer) -> None:
         self._last_world_fingerprint = None
+        self._plan_dirty = True
         self.invalidate_tier2(layer.uuid)
 
     @Slot(Layer)
@@ -1062,12 +1151,14 @@ class StitchPlanCache(QObject):
     @Slot()
     def _on_layers_reordered(self) -> None:
         self._last_world_fingerprint = None
+        self._plan_dirty = True
 
     @Slot(object, object)
     def _on_state_property_changed(
         self, flags: StatePropertyFlags, _props: StateProperties
     ) -> None:
         if flags & StatePropertyFlags.CANVAS_BACKGROUND_COLOR:
-            self._tier2_cache.clear()
+            self._clear_tier2_storage()
         if flags & StatePropertyFlags.HOOP_SIZE:
             self._last_world_fingerprint = None
+            self._plan_dirty = True
