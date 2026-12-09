@@ -1791,10 +1791,11 @@ class TestMainWindowPrintReport(unittest.TestCase):
                 png_idx = file_actions.index(window._export_to_png_as_action)
                 self.assertIs(file_actions[png_idx + 1], window._print_report_action)
 
-                # Toolbar placement immediately after Save
+                # Toolbar placement immediately after Save: Export then Print / Report
                 toolbar_actions = window._toolbar.actions()
                 save_idx = toolbar_actions.index(window._save_action)
-                self.assertIs(toolbar_actions[save_idx + 1], window._print_report_action)
+                self.assertIs(toolbar_actions[save_idx + 1], window._export_action)
+                self.assertIs(toolbar_actions[save_idx + 2], window._print_report_action)
 
                 # (c) Enablement tracks open project state
                 self.assertFalse(window._print_report_action.isEnabled())

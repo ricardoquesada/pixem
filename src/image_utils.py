@@ -6,9 +6,23 @@
 import base64
 import logging
 import math
+from collections.abc import Callable, Mapping
+from types import MappingProxyType
 
-from PySide6.QtCore import QBuffer, QByteArray, QFile, QIODevice, Qt
-from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
+from PySide6.QtCore import QBuffer, QByteArray, QFile, QIODevice, QPointF, QRectF, Qt
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QGuiApplication,
+    QIcon,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPalette,
+    QPen,
+    QPixmap,
+    QPolygonF,
+)
 from PySide6.QtSvg import QSvgRenderer
 
 logger = logging.getLogger(__name__)
@@ -226,3 +240,185 @@ def contrast_text_color(color: QColor) -> str:
     b = alpha * color.blue() + (1.0 - alpha) * 255.0
     luminance = 0.299 * r + 0.587 * g + 0.114 * b
     return "#000000" if luminance >= 140.0 else "#ffffff"
+
+
+def _paint_glyph_export(painter: QPainter, fg: QColor) -> None:
+    pen = QPen(fg, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    # Tray at bottom
+    path = QPainterPath()
+    path.moveTo(2.5, 10.5)
+    path.lineTo(2.5, 13.5)
+    path.lineTo(13.5, 13.5)
+    path.lineTo(13.5, 10.5)
+    painter.drawPath(path)
+    # Upward export arrow
+    painter.drawLine(QPointF(8.0, 10.0), QPointF(8.0, 2.5))
+    arrow = QPainterPath()
+    arrow.moveTo(4.8, 5.7)
+    arrow.lineTo(8.0, 2.5)
+    arrow.lineTo(11.2, 5.7)
+    painter.drawPath(arrow)
+
+
+def _paint_glyph_pixel_view(painter: QPainter, fg: QColor) -> None:
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+    painter.setPen(Qt.PenStyle.NoPen)
+    muted = QColor(fg)
+    muted.setAlpha(110)
+    for row in range(3):
+        for col in range(3):
+            color = fg if (row + col) % 2 == 0 else muted
+            painter.fillRect(QRectF(2.0 + col * 4.2, 2.0 + row * 4.2, 3.6, 3.6), color)
+
+
+def _paint_glyph_realistic_stitch(painter: QPainter, fg: QColor) -> None:
+    # Diagonal satin thread stitches
+    pen = QPen(fg, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+    painter.setPen(pen)
+    for offset in (0.0, 3.8, 7.6):
+        painter.drawLine(QPointF(2.5 + offset, 12.5), QPointF(6.0 + offset, 3.5))
+
+
+def _paint_glyph_technical_stitch(painter: QPainter, fg: QColor) -> None:
+    pen = QPen(fg, 1.25, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    nodes = (
+        QPointF(2.5, 12.0),
+        QPointF(5.5, 4.5),
+        QPointF(10.0, 10.5),
+        QPointF(13.5, 3.5),
+    )
+    painter.drawPolyline(QPolygonF(nodes))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(fg))
+    for node in nodes:
+        painter.drawEllipse(node, 1.5, 1.5)
+
+
+def _paint_glyph_jump_stitches(painter: QPainter, fg: QColor) -> None:
+    pen = QPen(fg, 1.35, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    arc = QPainterPath()
+    arc.moveTo(3.0, 11.0)
+    arc.quadTo(8.0, 2.0, 13.0, 11.0)
+    painter.drawPath(arc)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(fg))
+    painter.drawRect(QRectF(1.5, 10.0, 3.0, 3.0))
+    painter.drawRect(QRectF(11.5, 10.0, 3.0, 3.0))
+
+
+def _paint_glyph_stitch_player(painter: QPainter, fg: QColor) -> None:
+    pen = QPen(fg, 1.35, Qt.PenStyle.SolidLine)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawEllipse(QRectF(1.8, 1.8, 12.4, 12.4))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(fg))
+    triangle = QPolygonF([QPointF(6.3, 4.8), QPointF(11.4, 8.0), QPointF(6.3, 11.2)])
+    painter.drawPolygon(triangle)
+
+
+def _paint_glyph_reorder(painter: QPainter, fg: QColor) -> None:
+    pen = QPen(fg, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    # Three stacked bars on the left
+    painter.drawLine(QPointF(2.0, 4.0), QPointF(8.0, 4.0))
+    painter.drawLine(QPointF(2.0, 8.0), QPointF(8.0, 8.0))
+    painter.drawLine(QPointF(2.0, 12.0), QPointF(8.0, 12.0))
+    # Up/down arrow on the right
+    painter.drawLine(QPointF(12.0, 3.0), QPointF(12.0, 13.0))
+    painter.drawPolyline(QPolygonF([QPointF(10.0, 5.2), QPointF(12.0, 3.0), QPointF(14.0, 5.2)]))
+    painter.drawPolyline(QPolygonF([QPointF(10.0, 10.8), QPointF(12.0, 13.0), QPointF(14.0, 10.8)]))
+
+
+def _paint_glyph_edit_partition(painter: QPainter, fg: QColor) -> None:
+    pen = QPen(fg, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    # Pencil body angled from top-right to bottom-left
+    pencil = QPolygonF(
+        [
+            QPointF(11.8, 2.2),
+            QPointF(13.8, 4.2),
+            QPointF(6.0, 12.0),
+            QPointF(3.2, 12.8),
+            QPointF(4.0, 10.0),
+        ]
+    )
+    painter.drawPolygon(pencil)
+    painter.drawLine(QPointF(9.8, 4.2), QPointF(11.8, 6.2))
+
+
+def _paint_glyph_delete(painter: QPainter, fg: QColor) -> None:
+    pen = QPen(fg, 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    # Trash lid and handle
+    painter.drawLine(QPointF(2.8, 4.2), QPointF(13.2, 4.2))
+    painter.drawLine(QPointF(6.2, 2.4), QPointF(9.8, 2.4))
+    # Can body
+    body = QPolygonF(
+        [
+            QPointF(4.2, 4.2),
+            QPointF(5.0, 13.5),
+            QPointF(11.0, 13.5),
+            QPointF(11.8, 4.2),
+        ]
+    )
+    painter.drawPolyline(body)
+    painter.drawLine(QPointF(6.8, 6.8), QPointF(6.8, 11.2))
+    painter.drawLine(QPointF(9.2, 6.8), QPointF(9.2, 11.2))
+
+
+_GLYPH_PAINTERS: Mapping[str, Callable[[QPainter, QColor], None]] = MappingProxyType(
+    {
+        "export": _paint_glyph_export,
+        "pixel_view": _paint_glyph_pixel_view,
+        "realistic_stitch": _paint_glyph_realistic_stitch,
+        "technical_stitch": _paint_glyph_technical_stitch,
+        "jump_stitches": _paint_glyph_jump_stitches,
+        "stitch_player": _paint_glyph_stitch_player,
+        "reorder": _paint_glyph_reorder,
+        "edit_partition": _paint_glyph_edit_partition,
+        "delete": _paint_glyph_delete,
+    }
+)
+
+
+def create_toolbar_glyph_icon(kind: str, size: int = 16) -> QIcon:
+    """Creates a crisp, palette-aware vector glyph ``QIcon`` using ``QPainter``.
+
+    Args:
+        kind: Glyph identifier key (one of ``"export"``, ``"pixel_view"``,
+            ``"realistic_stitch"``, ``"technical_stitch"``, ``"jump_stitches"``,
+            ``"stitch_player"``, ``"reorder"``, ``"edit_partition"``, or ``"delete"``).
+        size: Square icon dimension in logical pixels. Defaults to ``16``.
+
+    Returns:
+        Rendered ``QIcon``.
+
+    Raises:
+        ValueError: If ``kind`` is not a supported glyph key.
+    """
+    paint_fn = _GLYPH_PAINTERS.get(kind)
+    if paint_fn is None:
+        raise ValueError(f"Unsupported toolbar glyph kind: {kind!r}")
+
+    icon_size = max(1, int(size))
+    app = QGuiApplication.instance()
+    fg = (
+        app.palette().color(QPalette.ColorRole.WindowText) if app is not None else QColor("#222222")
+    )
+
+    pixmap = QPixmap(icon_size, icon_size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.scale(icon_size / 16.0, icon_size / 16.0)
+    paint_fn(painter, fg)
+    painter.end()
+    return QIcon(pixmap)

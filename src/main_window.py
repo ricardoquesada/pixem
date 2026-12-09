@@ -104,7 +104,11 @@ from embroidery.model import collect_stitch_plan_warnings
 from embroidery_export_dialog import EmbroideryExportOptionsDialog
 from font_dialog import FontDialog
 from image_parser import ImageParser
-from image_utils import create_icon_from_svg, qimage_to_base64_string
+from image_utils import (
+    create_icon_from_svg,
+    create_toolbar_glyph_icon,
+    qimage_to_base64_string,
+)
 from layer import (
     EMBROIDERY_FLOAT_BOUNDS,
     EMBROIDERY_INT_BOUNDS,
@@ -125,6 +129,7 @@ from preferences import get_global_preferences
 from qt_gc_guard import MainThreadGcScheduler, dispose_dialog
 from report_dialog import EmbroideryReportDialog
 from shape import Path, Point, Rect
+from shortcuts_dialog import ShortcutsDialog
 from state import State
 from state_properties import StateProperties, StatePropertyFlags
 from stitch_inspector import StitchInspectionResult
@@ -464,8 +469,11 @@ class MainWindow(QMainWindow):
 
         file_menu.addSeparator()
 
-        self._export_action = QAction(self.tr("Export Embroidery..."), self)
+        self._export_action = QAction(
+            create_toolbar_glyph_icon("export"), self.tr("Export Embroidery..."), self
+        )
         self._export_action.setShortcut(QKeySequence("Ctrl+E"))
+        self._export_action.setToolTip(self.tr("Export Embroidery... (Ctrl+E)"))
         self._export_action.triggered.connect(self._on_export_embroidery)
         file_menu.addAction(self._export_action)
 
@@ -575,25 +583,38 @@ class MainWindow(QMainWindow):
         self._view_mode_action_group = QActionGroup(self)
         self._view_mode_action_group.setExclusive(True)
 
-        self._pixel_view_action = QAction(self.tr("Pixel View"), self)
+        self._pixel_view_action = QAction(
+            create_toolbar_glyph_icon("pixel_view"), self.tr("Pixel View"), self
+        )
         self._pixel_view_action.setCheckable(True)
         self._pixel_view_action.setChecked(True)
         self._pixel_view_action.setData(ViewMode.PIXEL)
         self._pixel_view_action.setShortcut(QKeySequence("Ctrl+1"))
+        self._pixel_view_action.setToolTip(self.tr("Pixel View (Ctrl+1)"))
         self._view_mode_action_group.addAction(self._pixel_view_action)
         self._view_menu.addAction(self._pixel_view_action)
 
-        self._realistic_stitch_view_action = QAction(self.tr("Realistic Stitch View"), self)
+        self._realistic_stitch_view_action = QAction(
+            create_toolbar_glyph_icon("realistic_stitch"),
+            self.tr("Realistic Stitch View"),
+            self,
+        )
         self._realistic_stitch_view_action.setCheckable(True)
         self._realistic_stitch_view_action.setData(ViewMode.REALISTIC_STITCH)
         self._realistic_stitch_view_action.setShortcut(QKeySequence("Ctrl+2"))
+        self._realistic_stitch_view_action.setToolTip(self.tr("Realistic Stitch View (Ctrl+2)"))
         self._view_mode_action_group.addAction(self._realistic_stitch_view_action)
         self._view_menu.addAction(self._realistic_stitch_view_action)
 
-        self._technical_stitch_view_action = QAction(self.tr("Technical Stitch View"), self)
+        self._technical_stitch_view_action = QAction(
+            create_toolbar_glyph_icon("technical_stitch"),
+            self.tr("Technical Stitch View"),
+            self,
+        )
         self._technical_stitch_view_action.setCheckable(True)
         self._technical_stitch_view_action.setData(ViewMode.TECHNICAL_STITCH)
         self._technical_stitch_view_action.setShortcut(QKeySequence("Ctrl+3"))
+        self._technical_stitch_view_action.setToolTip(self.tr("Technical Stitch View (Ctrl+3)"))
         self._view_mode_action_group.addAction(self._technical_stitch_view_action)
         self._view_menu.addAction(self._technical_stitch_view_action)
 
@@ -601,10 +622,13 @@ class MainWindow(QMainWindow):
 
         self._view_menu.addSeparator()
 
-        self._show_jump_stitches_action = QAction(self.tr("Show Jump Stitches"), self)
+        self._show_jump_stitches_action = QAction(
+            create_toolbar_glyph_icon("jump_stitches"), self.tr("Show Jump Stitches"), self
+        )
         self._show_jump_stitches_action.setCheckable(True)
         self._show_jump_stitches_action.setChecked(True)
         self._show_jump_stitches_action.setShortcut(QKeySequence("Ctrl+J"))
+        self._show_jump_stitches_action.setToolTip(self.tr("Show Jump Stitches (Ctrl+J)"))
         self._show_jump_stitches_action.triggered.connect(self._on_toggle_show_jump_stitches)
         self._view_menu.addAction(self._show_jump_stitches_action)
 
@@ -615,10 +639,13 @@ class MainWindow(QMainWindow):
         self._show_pixel_underlay_action.triggered.connect(self._on_toggle_show_pixel_underlay)
         self._view_menu.addAction(self._show_pixel_underlay_action)
 
-        self._show_stitch_player_action = QAction(self.tr("Show Stitch Simulator"), self)
+        self._show_stitch_player_action = QAction(
+            create_toolbar_glyph_icon("stitch_player"), self.tr("Show Stitch Simulator"), self
+        )
         self._show_stitch_player_action.setCheckable(True)
         self._show_stitch_player_action.setChecked(False)
         self._show_stitch_player_action.setShortcut(QKeySequence("Ctrl+Shift+P"))
+        self._show_stitch_player_action.setToolTip(self.tr("Show Stitch Simulator (Ctrl+Shift+P)"))
         self._show_stitch_player_action.triggered.connect(self._on_toggle_stitch_player)
         self._view_menu.addAction(self._show_stitch_player_action)
 
@@ -788,23 +815,37 @@ class MainWindow(QMainWindow):
         partition_menu = QMenu(self.tr("&Partition"), self)
         menu_bar.addMenu(partition_menu)
 
-        self._edit_partition_action = QAction(self.tr("Edit Partition"), self)
+        self._edit_partition_action = QAction(
+            create_toolbar_glyph_icon("edit_partition"), self.tr("Edit Partition"), self
+        )
         # Reassign from Ctrl+P so QKeySequence.StandardKey.Print stays unambiguous.
         self._edit_partition_action.setShortcut(QKeySequence("Ctrl+Alt+P"))
+        self._edit_partition_action.setToolTip(self.tr("Edit Partition (Ctrl+Alt+P)"))
         self._edit_partition_action.triggered.connect(self._on_partition_edit)
         partition_menu.addAction(self._edit_partition_action)
 
-        self._reorder_partitions_action = QAction(self.tr("Reorder Partitions"), self)
+        self._reorder_partitions_action = QAction(
+            create_toolbar_glyph_icon("reorder"), self.tr("Reorder Partitions"), self
+        )
+        self._reorder_partitions_action.setToolTip(self.tr("Reorder Partitions"))
         self._reorder_partitions_action.triggered.connect(self._on_partition_reorder)
         partition_menu.addAction(self._reorder_partitions_action)
 
-        self._delete_partition_action = QAction(self.tr("Delete Partition"), self)
+        self._delete_partition_action = QAction(
+            create_toolbar_glyph_icon("delete"), self.tr("Delete Partition"), self
+        )
+        self._delete_partition_action.setToolTip(self.tr("Delete Partition"))
         self._delete_partition_action.triggered.connect(self._on_partition_delete)
         partition_menu.addAction(self._delete_partition_action)
 
     def _setup_help_menu(self, menu_bar: QMenuBar) -> None:
         help_menu = QMenu(self.tr("&Help"), self)
         menu_bar.addMenu(help_menu)
+
+        self._shortcuts_action = QAction(self.tr("Keyboard Shortcuts..."), self)
+        self._shortcuts_action.setShortcut(QKeySequence("F1"))
+        self._shortcuts_action.triggered.connect(self._on_show_shortcuts_dialog)
+        help_menu.addAction(self._shortcuts_action)
 
         self.about_action = QAction(self.tr("About"), self)
         self.about_action.triggered.connect(self._on_show_about_dialog)
@@ -818,6 +859,7 @@ class MainWindow(QMainWindow):
 
         self._toolbar.addAction(self._open_action)
         self._toolbar.addAction(self._save_action)
+        self._toolbar.addAction(self._export_action)
         self._toolbar.addAction(self._print_report_action)
         self._toolbar.addSeparator()
 
@@ -825,7 +867,6 @@ class MainWindow(QMainWindow):
         self._toolbar.addAction(self._add_text_layer_action)
         self._toolbar.addSeparator()
 
-        self._toolbar.addAction(self._canvas_mode_move_action)
         self._toolbar.addAction(self._edit_layer_pixels_action)
         self._toolbar.addSeparator()
 
@@ -2896,6 +2937,15 @@ class MainWindow(QMainWindow):
         )
         self._pull_compensation_spinbox.setEnabled(fill_method != "cross_stitch")
         self._cross_stitch_passes_spinbox.setEnabled(fill_method == "cross_stitch")
+
+    @Slot()
+    def _on_show_shortcuts_dialog(self) -> None:
+        """Slot to show the keyboard shortcuts cheat-sheet dialog."""
+        dialog = ShortcutsDialog(self)
+        try:
+            dialog.exec()
+        finally:
+            dispose_dialog(dialog)
 
     @Slot()
     def _on_show_about_dialog(self) -> None:
