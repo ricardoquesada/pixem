@@ -1140,6 +1140,57 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
                 places=2,
             )
 
+    def test_smart_auto_naming_for_images_and_text(self) -> None:
+        self.assertEqual(_default_image_layer_name("/tmp/my_patch.png", 3), "my_patch")
+        self.assertEqual(_default_image_layer_name("   .png", 3), "ImageLayer 3")
+        self.assertEqual(_default_text_layer_name("  Hello\n  World  ", 1), "Hello World")
+        self.assertEqual(_default_text_layer_name("   \n\t ", 2), "TextLayer 2")
+        long_name = _default_text_layer_name("A" * 30, 1)
+        self.assertEqual(len(long_name), 24)
+        self.assertTrue(long_name.endswith("…"))
+
+        win = MainWindow()
+        self.addCleanup(_cleanup_window, win)
+        state = State()
+        win._create_document(state)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            img_path = os.path.join(tmpdir, "flower_patch.png")
+            img = QImage(4, 4, QImage.Format.Format_ARGB32)
+            img.fill(QColor("#cc3300"))
+            img.save(img_path, "PNG")
+
+            with patch.object(
+                QFileDialog,
+                "getOpenFileName",
+                autospec=True,
+                return_value=(img_path, "Images (*.png)"),
+            ):
+                win._on_layer_add_image()
+
+            deadline = time.monotonic() + 3.0
+            while len(state.layers) < 1 and time.monotonic() < deadline:
+                QApplication.processEvents()
+                time.sleep(0.01)
+
+            self.assertEqual(state.layers[0].name, "flower_patch")
+
+        with patch.object(main_window_mod, "FontDialog", autospec=True) as mock_font_dialog:
+            mock_font_dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            mock_font_dialog.return_value.get_data.return_value = (
+                "  Pixel\t  Embroidery   Rocks Forever  ",
+                ":/fonts/petscii-charset.bin",
+                "#ffffff",
+            )
+            win._on_layer_add_text()
+
+        deadline = time.monotonic() + 3.0
+        while len(state.layers) < 2 and time.monotonic() < deadline:
+            QApplication.processEvents()
+            time.sleep(0.01)
+
+        self.assertEqual(state.layers[1].name, "Pixel Embroidery Rocks…")
+
     def test_file_dialogs_remember_last_project_and_image_dirs(self) -> None:
         win = MainWindow()
         self.addCleanup(_cleanup_window, win)
@@ -1228,57 +1279,6 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
             while len(win._active_workers) > 0 and time.monotonic() < deadline:
                 QApplication.processEvents()
                 time.sleep(0.01)
-
-    def test_smart_auto_naming_for_images_and_text(self) -> None:
-        self.assertEqual(_default_image_layer_name("/tmp/my_patch.png", 3), "my_patch")
-        self.assertEqual(_default_image_layer_name("   .png", 3), "ImageLayer 3")
-        self.assertEqual(_default_text_layer_name("  Hello\n  World  ", 1), "Hello World")
-        self.assertEqual(_default_text_layer_name("   \n\t ", 2), "TextLayer 2")
-        long_name = _default_text_layer_name("A" * 30, 1)
-        self.assertEqual(len(long_name), 24)
-        self.assertTrue(long_name.endswith("…"))
-
-        win = MainWindow()
-        self.addCleanup(_cleanup_window, win)
-        state = State()
-        win._create_document(state)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            img_path = os.path.join(tmpdir, "flower_patch.png")
-            img = QImage(4, 4, QImage.Format.Format_ARGB32)
-            img.fill(QColor("#cc3300"))
-            img.save(img_path, "PNG")
-
-            with patch.object(
-                QFileDialog,
-                "getOpenFileName",
-                autospec=True,
-                return_value=(img_path, "Images (*.png)"),
-            ):
-                win._on_layer_add_image()
-
-            deadline = time.monotonic() + 3.0
-            while len(state.layers) < 1 and time.monotonic() < deadline:
-                QApplication.processEvents()
-                time.sleep(0.01)
-
-            self.assertEqual(state.layers[0].name, "flower_patch")
-
-        with patch.object(main_window_mod, "FontDialog", autospec=True) as mock_font_dialog:
-            mock_font_dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
-            mock_font_dialog.return_value.get_data.return_value = (
-                "  Pixel\t  Embroidery   Rocks Forever  ",
-                ":/fonts/petscii-charset.bin",
-                "#ffffff",
-            )
-            win._on_layer_add_text()
-
-        deadline = time.monotonic() + 3.0
-        while len(state.layers) < 2 and time.monotonic() < deadline:
-            QApplication.processEvents()
-            time.sleep(0.01)
-
-        self.assertEqual(state.layers[1].name, "Pixel Embroidery Rocks…")
 
     def test_delete_backspace_shortcuts_and_selection_aware_qactions(self) -> None:
         win = MainWindow()
@@ -1384,6 +1384,52 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
         _send_key(win._name_edit, QKeyEvent.Type.KeyPress, Qt.Key.Key_Backspace)
         self.assertEqual(win._name_edit.text(), "Banne")
         self.assertEqual(len(state.layers), 2)
+
+    def test_png_export_statusbar_feedback_and_recent_menu_disambiguation(self) -> None:
+        win = MainWindow()
+        self.addCleanup(_cleanup_window, win)
+        state = _make_sample_state()
+        win._create_document(state)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            png_target = os.path.join(tmpdir, "preview_out.png")
+            with patch.object(
+                QFileDialog,
+                "getSaveFileName",
+                autospec=True,
+                return_value=(png_target, "PNG (*.png)"),
+            ):
+                win._on_export_to_png_as()
+            self.assertTrue(os.path.exists(png_target))
+            self.assertIn("Exported PNG to", win.statusBar().currentMessage())
+            self.assertIn(png_target, win.statusBar().currentMessage())
+
+        # Recent menu disambiguation & tooltips.
+        recent_paths = [
+            "/alpha/logo.pixemproj",
+            "/beta/logo.pixemproj",
+            "/one/shared/patch.pixemproj",
+            "/two/shared/patch.pixemproj",
+            "/gamma/unique.pixemproj",
+        ]
+        with patch.object(self.prefs, "get_recent_files", return_value=recent_paths):
+            win._populate_recent_menu()
+
+        self.assertTrue(win._recent_menu.toolTipsVisible())
+        file_actions = [a for a in win._recent_menu.actions() if isinstance(a.data(), str)]
+        self.assertEqual(
+            [a.text() for a in file_actions],
+            [
+                "logo.pixemproj — alpha",
+                "logo.pixemproj — beta",
+                "patch.pixemproj — /one/shared",
+                "patch.pixemproj — /two/shared",
+                "unique.pixemproj",
+            ],
+        )
+        for action, full_path in zip(file_actions, recent_paths, strict=True):
+            self.assertEqual(action.toolTip(), full_path)
+            self.assertEqual(action.statusTip(), full_path)
 
 
 if __name__ == "__main__":

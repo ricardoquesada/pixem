@@ -13,6 +13,7 @@ import math
 import os.path
 import re
 import sys
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future
 from contextlib import contextmanager
@@ -1241,10 +1242,28 @@ class MainWindow(QMainWindow):
 
     def _populate_recent_menu(self) -> None:
         self._recent_menu.clear()
+        self._recent_menu.setToolTipsVisible(True)
         recent_files = get_global_preferences().get_recent_files()
+        basename_counts = Counter(os.path.basename(f) for f in recent_files)
+        parent_counts = Counter(
+            (os.path.basename(f), os.path.basename(os.path.dirname(f))) for f in recent_files
+        )
         for file_name in recent_files:
-            action = QAction(os.path.basename(file_name), self)
+            basename = os.path.basename(file_name)
+            if basename_counts[basename] > 1:
+                parent_dir = os.path.dirname(file_name)
+                parent_name = os.path.basename(parent_dir)
+                if parent_name and parent_counts[(basename, parent_name)] == 1:
+                    suffix = parent_name
+                else:
+                    suffix = parent_dir
+                label = f"{basename} — {suffix}" if suffix else basename
+            else:
+                label = basename
+            action = QAction(label, self)
             action.setData(file_name)
+            action.setToolTip(file_name)
+            action.setStatusTip(file_name)
             action.triggered.connect(self._on_recent_file)
             self._recent_menu.addAction(action)
 
@@ -2253,6 +2272,8 @@ class MainWindow(QMainWindow):
                 self.tr("Export Error"),
                 self.tr("Could not write PNG file:\n{}").format(filename),
             )
+            return
+        self.statusBar().showMessage(self.tr("Exported PNG to {}").format(filename), 5000)
 
     @Slot()
     def _on_close_project(self) -> None:
