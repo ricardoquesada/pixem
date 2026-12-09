@@ -9,14 +9,13 @@ import weakref
 
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtGui import QUndoStack
-from PySide6.QtWidgets import QGridLayout, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QVBoxLayout, QWidget
 
-from canvas import DEFAULT_SCALE_FACTOR, Canvas, ViewMode
+from canvas import Canvas, ViewMode
 from embroidery.model import StitchPlan
 from preferences import get_global_preferences
 from rulers import VALID_RULER_UNITS, CanvasRuler, RulerCornerButton
 from state import State
-from state_properties import StatePropertyFlags
 from stitch_cache import StitchPlanCache
 from stitch_player_widget import StitchPlayerWidget
 
@@ -27,7 +26,7 @@ class Document(QWidget):
     """Single open document tab in the application.
 
     Owns the document's ``State``, per-tab ``StitchPlanCache``, ``Canvas`` view,
-    ``QScrollArea`` wrapper, and ``StitchPlayerWidget`` simulation controls.
+    rulers, and ``StitchPlayerWidget`` simulation controls.
     """
 
     stitch_player_visibility_changed = Signal(bool)
@@ -161,24 +160,17 @@ class Document(QWidget):
         self._h_ruler = CanvasRuler(Qt.Orientation.Horizontal, viewport_container)
         self._v_ruler = CanvasRuler(Qt.Orientation.Vertical, viewport_container)
 
-        self._scroll_area = QScrollArea()
-        self._scroll_area.setWidgetResizable(True)
-
         self._canvas = Canvas(self._state, stitch_cache=self._stitch_cache)
-        self._scroll_area.setWidget(self._canvas)
-        self._canvas.bind_scroll_area(self._scroll_area)
 
         grid.addWidget(self._ruler_corner, 0, 0)
         grid.addWidget(self._h_ruler, 0, 1)
         grid.addWidget(self._v_ruler, 1, 0)
-        grid.addWidget(self._scroll_area, 1, 1)
+        grid.addWidget(self._canvas, 1, 1)
         grid.setColumnStretch(1, 1)
         grid.setRowStretch(1, 1)
         layout.addWidget(viewport_container, stretch=1)
 
-        scale_px_per_mm = float(self._state.zoom_factor) * DEFAULT_SCALE_FACTOR
-        self._h_ruler.set_scale(scale_px_per_mm)
-        self._v_ruler.set_scale(scale_px_per_mm)
+        self._on_canvas_viewport_changed(*self._canvas.viewport_offsets_px())
         self.set_ruler_unit(self._ruler_unit)
         self.set_rulers_visible(self._rulers_visible)
 
@@ -192,11 +184,7 @@ class Document(QWidget):
         self._stitch_player.follow_needle_changed.connect(self._on_follow_needle_changed)
         self._canvas.view_mode_changed.connect(self._on_canvas_view_mode_changed)
         self._canvas.cursor_position_changed.connect(self._on_canvas_cursor_position_changed)
-        self._state.state_property_changed.connect(self._on_state_property_changed)
-        self._scroll_area.horizontalScrollBar().valueChanged.connect(
-            self._h_ruler.set_scroll_offset
-        )
-        self._scroll_area.verticalScrollBar().valueChanged.connect(self._v_ruler.set_scroll_offset)
+        self._canvas.viewport_changed.connect(self._on_canvas_viewport_changed)
         self._ruler_corner.clicked.connect(self._on_ruler_corner_clicked)
 
         prefs = get_global_preferences()
@@ -206,12 +194,14 @@ class Document(QWidget):
         if hasattr(prefs, "ruler_unit_changed"):
             prefs.ruler_unit_changed.connect(self.set_ruler_unit)
 
-    @Slot(object, object)
-    def _on_state_property_changed(self, flags: StatePropertyFlags, _props: object) -> None:
-        if flags & StatePropertyFlags.ZOOM_FACTOR:
-            scale_px_per_mm = float(self._state.zoom_factor) * DEFAULT_SCALE_FACTOR
-            self._h_ruler.set_scale(scale_px_per_mm)
-            self._v_ruler.set_scale(scale_px_per_mm)
+    @Slot(float, float, float)
+    def _on_canvas_viewport_changed(
+        self, offset_x: float, offset_y: float, scale_px_per_mm: float
+    ) -> None:
+        self._h_ruler.set_scale(scale_px_per_mm)
+        self._v_ruler.set_scale(scale_px_per_mm)
+        self._h_ruler.set_scroll_offset(offset_x)
+        self._v_ruler.set_scroll_offset(offset_y)
 
     @Slot(object, object, object, object)
     def _on_canvas_cursor_position_changed(

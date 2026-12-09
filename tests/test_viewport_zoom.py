@@ -184,6 +184,43 @@ def _send_native_gesture(
     QApplication.sendEvent(target, event)
 
 
+def _send_wheel_pan(
+    target,
+    local_pos: QPointF,
+    pixel_delta: QPoint,
+    angle_delta: QPoint,
+    modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
+    phase: Qt.ScrollPhase = Qt.ScrollPhase.ScrollUpdate,
+) -> None:
+    event = QWheelEvent(
+        local_pos,
+        local_pos,
+        pixel_delta,
+        angle_delta,
+        Qt.MouseButton.NoButton,
+        modifiers,
+        phase,
+        False,
+    )
+    QApplication.sendEvent(target, event)
+
+
+def _send_native_pan(target, local_pos: QPointF, delta: QPointF) -> None:
+    dev = QPointingDevice.primaryPointingDevice()
+    event = QNativeGestureEvent(
+        Qt.NativeGestureType.PanNativeGesture,
+        dev,
+        2,
+        local_pos,
+        local_pos,
+        local_pos,
+        0.0,
+        delta,
+        0,
+    )
+    QApplication.sendEvent(target, event)
+
+
 def _send_ctrl_wheel(target, local_pos: QPointF, angle_y: int) -> None:
     event = QWheelEvent(
         local_pos,
@@ -305,23 +342,13 @@ class TestCanvasZoomAndGestures(unittest.TestCase):
     def test_cursor_anchored_pinch_and_ctrl_wheel_across_all_canvas_modes(self) -> None:
         state = _make_sample_state()
         doc = Document(state)
-        doc.resize(400, 320)
+        doc.resize(520, 420)
         doc.show()
         self.addCleanup(doc.cleanup)
         self.addCleanup(doc.close)
         QApplication.processEvents()
 
-        # Ensure initial zoom is large enough to have scrollbars, then center on a point.
-        doc.canvas.set_zoom_factor(2.0)
-        QApplication.processEvents()
-
-        scroll_area = doc._scroll_area
-        viewport = scroll_area.viewport()
-        h_bar = scroll_area.horizontalScrollBar()
-        v_bar = scroll_area.verticalScrollBar()
-        self.assertGreater(h_bar.maximum(), 0)
-        self.assertGreater(v_bar.maximum(), 0)
-
+        canvas = doc.canvas
         modes = (
             (ViewMode.PIXEL, False),
             (ViewMode.REALISTIC_STITCH, False),
@@ -329,67 +356,60 @@ class TestCanvasZoomAndGestures(unittest.TestCase):
             (ViewMode.REALISTIC_STITCH, True),  # Stitch Simulator view
         )
 
-        for view_mode, sim_visible in modes:
-            doc.view_mode = view_mode
-            doc.set_stitch_player_visible(sim_visible)
-            doc.canvas.set_zoom_factor(2.0)
-            h_bar.setValue(40)
-            v_bar.setValue(30)
-            QApplication.processEvents()
+        for start_zoom in (0.35, 2.0):
+            for view_mode, sim_visible in modes:
+                with self.subTest(start_zoom=start_zoom, view_mode=view_mode, sim=sim_visible):
+                    doc.view_mode = view_mode
+                    doc.set_stitch_player_visible(sim_visible)
+                    canvas.set_zoom_factor(start_zoom)
+                    canvas.set_view_center_mm(QPointF(30.0, 25.0))
+                    QApplication.processEvents()
 
-            vp_anchor = QPointF(160.0, 110.0)
-            canvas_anchor = vp_anchor - QPointF(doc.canvas.pos())
-            old_scale = state.zoom_factor * DEFAULT_SCALE_FACTOR
-            world_before_x = canvas_anchor.x() / old_scale
-            world_before_y = canvas_anchor.y() / old_scale
+                    vp_anchor = QPointF(160.0, 110.0)
+                    world_before = canvas.screen_to_world(vp_anchor)
 
-            # Native pinch zoom in
-            _send_native_gesture(viewport, Qt.NativeGestureType.BeginNativeGesture, vp_anchor, 0.0)
-            _send_native_gesture(viewport, Qt.NativeGestureType.ZoomNativeGesture, vp_anchor, 0.35)
-            _send_native_gesture(viewport, Qt.NativeGestureType.EndNativeGesture, vp_anchor, 0.0)
-            QApplication.processEvents()
+                    # Native pinch zoom in
+                    _send_native_gesture(
+                        canvas, Qt.NativeGestureType.BeginNativeGesture, vp_anchor, 0.0
+                    )
+                    _send_native_gesture(
+                        canvas, Qt.NativeGestureType.ZoomNativeGesture, vp_anchor, 0.35
+                    )
+                    _send_native_gesture(
+                        canvas, Qt.NativeGestureType.EndNativeGesture, vp_anchor, 0.0
+                    )
+                    QApplication.processEvents()
 
-            self.assertGreater(state.zoom_factor, 2.0)
-            new_scale = state.zoom_factor * DEFAULT_SCALE_FACTOR
-            canvas_after = vp_anchor - QPointF(doc.canvas.pos())
-            world_after_x = canvas_after.x() / new_scale
-            world_after_y = canvas_after.y() / new_scale
+                    self.assertGreater(state.zoom_factor, start_zoom)
+                    new_scale = state.zoom_factor * DEFAULT_SCALE_FACTOR
+                    world_after = canvas.screen_to_world(vp_anchor)
 
-            self.assertLess(
-                abs((world_after_x - world_before_x) * new_scale),
-                2.0,
-                msg=f"X drift in mode={view_mode}, sim={sim_visible}",
-            )
-            self.assertLess(
-                abs((world_after_y - world_before_y) * new_scale),
-                2.0,
-                msg=f"Y drift in mode={view_mode}, sim={sim_visible}",
-            )
+                    self.assertLess(
+                        abs((world_after.x() - world_before.x()) * new_scale),
+                        1.0,
+                    )
+                    self.assertLess(
+                        abs((world_after.y() - world_before.y()) * new_scale),
+                        1.0,
+                    )
 
-            # Ctrl+Wheel zoom out at a different cursor point
-            vp_anchor2 = QPointF(210.0, 140.0)
-            canvas_anchor2 = vp_anchor2 - QPointF(doc.canvas.pos())
-            scale_before_wheel = state.zoom_factor * DEFAULT_SCALE_FACTOR
-            wheel_world_x = canvas_anchor2.x() / scale_before_wheel
-            wheel_world_y = canvas_anchor2.y() / scale_before_wheel
+                    # Ctrl+Wheel zoom out at a different cursor point
+                    vp_anchor2 = QPointF(210.0, 140.0)
+                    wheel_world_before = canvas.screen_to_world(vp_anchor2)
 
-            _send_ctrl_wheel(doc.canvas, canvas_anchor2, -120)
-            QApplication.processEvents()
+                    _send_ctrl_wheel(canvas, vp_anchor2, -120)
+                    QApplication.processEvents()
 
-            scale_after_wheel = state.zoom_factor * DEFAULT_SCALE_FACTOR
-            canvas_after_wheel = vp_anchor2 - QPointF(doc.canvas.pos())
-            self.assertLess(
-                abs(
-                    (canvas_after_wheel.x() / scale_after_wheel - wheel_world_x) * scale_after_wheel
-                ),
-                2.0,
-            )
-            self.assertLess(
-                abs(
-                    (canvas_after_wheel.y() / scale_after_wheel - wheel_world_y) * scale_after_wheel
-                ),
-                2.0,
-            )
+                    scale_after_wheel = state.zoom_factor * DEFAULT_SCALE_FACTOR
+                    wheel_world_after = canvas.screen_to_world(vp_anchor2)
+                    self.assertLess(
+                        abs((wheel_world_after.x() - wheel_world_before.x()) * scale_after_wheel),
+                        1.0,
+                    )
+                    self.assertLess(
+                        abs((wheel_world_after.y() - wheel_world_before.y()) * scale_after_wheel),
+                        1.0,
+                    )
 
     def test_smart_zoom_toggles_between_fit_and_closeup(self) -> None:
         state = _make_sample_state()
@@ -405,14 +425,14 @@ class TestCanvasZoomAndGestures(unittest.TestCase):
         anchor = QPointF(200.0, 180.0)
 
         _send_native_gesture(
-            doc._scroll_area.viewport(),
+            doc.canvas,
             Qt.NativeGestureType.SmartZoomNativeGesture,
             anchor,
         )
         self.assertGreater(state.zoom_factor, fit_zoom)
 
         _send_native_gesture(
-            doc._scroll_area.viewport(),
+            doc.canvas,
             Qt.NativeGestureType.SmartZoomNativeGesture,
             anchor,
         )
@@ -434,25 +454,264 @@ class TestCanvasZoomAndGestures(unittest.TestCase):
         initial_keys = set(doc.stitch_cache._tier2_cache.keys())
         self.assertEqual(len(initial_keys), 1)
 
-        viewport = doc._scroll_area.viewport()
+        canvas = doc.canvas
         anchor = QPointF(150.0, 150.0)
-        _send_native_gesture(viewport, Qt.NativeGestureType.BeginNativeGesture, anchor, 0.0)
+        _send_native_gesture(canvas, Qt.NativeGestureType.BeginNativeGesture, anchor, 0.0)
         for delta in (0.1, 0.12, 0.08):
-            _send_native_gesture(viewport, Qt.NativeGestureType.ZoomNativeGesture, anchor, delta)
-            doc.canvas.repaint()
+            _send_native_gesture(canvas, Qt.NativeGestureType.ZoomNativeGesture, anchor, delta)
+            canvas.repaint()
 
         # Active pinch frames reuse nearest Tier-2 tile without inserting intermediate zoom keys.
         self.assertEqual(set(doc.stitch_cache._tier2_cache.keys()), initial_keys)
         final_zoom = state.zoom_factor
         self.assertGreater(final_zoom, 1.2)
 
-        _send_native_gesture(viewport, Qt.NativeGestureType.EndNativeGesture, anchor, 0.0)
-        doc.canvas.repaint()
+        _send_native_gesture(canvas, Qt.NativeGestureType.EndNativeGesture, anchor, 0.0)
+        canvas.repaint()
 
         # After settling, exact final zoom tile is rasterized and cached.
         after_keys = set(doc.stitch_cache._tier2_cache.keys())
         self.assertEqual(len(after_keys), 2)
         self.assertTrue(any(abs(k.zoom - final_zoom) < 1e-4 for k in after_keys))
+
+    def test_initial_hoop_centering_preserved_across_resizes(self) -> None:
+        state = _make_sample_state()
+        doc = Document(state)
+        doc.resize(800, 600)
+        doc.show()
+        self.addCleanup(doc.cleanup)
+        self.addCleanup(doc.close)
+        QApplication.processEvents()
+
+        canvas = doc.canvas
+        hoop_center = QPointF(5.0 * 25.4 * 0.5, 7.0 * 25.4 * 0.5)
+        screen_pt = canvas.world_to_screen(hoop_center)
+        self.assertAlmostEqual(screen_pt.x(), canvas.width() * 0.5, places=3)
+        self.assertAlmostEqual(screen_pt.y(), canvas.height() * 0.5, places=3)
+
+        doc.resize(1100, 740)
+        QApplication.processEvents()
+        screen_pt_resized = canvas.world_to_screen(hoop_center)
+        self.assertAlmostEqual(screen_pt_resized.x(), canvas.width() * 0.5, places=3)
+        self.assertAlmostEqual(screen_pt_resized.y(), canvas.height() * 0.5, places=3)
+
+    def test_two_finger_trackpad_pan_at_any_zoom_syncs_rulers(self) -> None:
+        state = _make_sample_state()
+        doc = Document(state)
+        doc.resize(700, 560)
+        doc.show()
+        self.addCleanup(doc.cleanup)
+        self.addCleanup(doc.close)
+        QApplication.processEvents()
+
+        canvas = doc.canvas
+        for zoom in (0.25, 1.0, 4.0):
+            with self.subTest(zoom=zoom):
+                canvas.set_zoom_factor(zoom)
+                canvas.center_on_hoop()
+                before_center = canvas.view_center_mm
+                scale = zoom * DEFAULT_SCALE_FACTOR
+
+                _send_wheel_pan(
+                    canvas,
+                    QPointF(200.0, 180.0),
+                    QPoint(40, -30),
+                    QPoint(0, 0),
+                )
+                QApplication.processEvents()
+
+                after_center = canvas.view_center_mm
+                self.assertAlmostEqual(after_center.x(), before_center.x() - 40.0 / scale, places=4)
+                self.assertAlmostEqual(after_center.y(), before_center.y() + 30.0 / scale, places=4)
+
+                expected_off_x, expected_off_y, expected_scale = canvas.viewport_offsets_px()
+                self.assertAlmostEqual(doc._h_ruler.scroll_offset_px, expected_off_x, places=4)
+                self.assertAlmostEqual(doc._v_ruler.scroll_offset_px, expected_off_y, places=4)
+                self.assertAlmostEqual(doc._h_ruler.scale_px_per_mm, expected_scale, places=4)
+                self.assertAlmostEqual(doc._v_ruler.scale_px_per_mm, expected_scale, places=4)
+
+        # Panning far right/down pushes world origin right/below viewport -> negative ruler offset.
+        canvas.set_zoom_factor(0.25)
+        canvas.pan_by_pixels(500.0, 400.0)
+        QApplication.processEvents()
+        self.assertLess(doc._h_ruler.scroll_offset_px, 0.0)
+        self.assertLess(doc._v_ruler.scroll_offset_px, 0.0)
+        doc._h_ruler.repaint()
+        doc._v_ruler.repaint()
+
+    def test_mouse_wheel_shift_wheel_and_native_pan_gesture(self) -> None:
+        state = _make_sample_state()
+        doc = Document(state)
+        doc.resize(640, 480)
+        doc.show()
+        self.addCleanup(doc.cleanup)
+        self.addCleanup(doc.close)
+        QApplication.processEvents()
+
+        canvas = doc.canvas
+        scale = state.zoom_factor * DEFAULT_SCALE_FACTOR
+
+        # Standard vertical mouse wheel (angleDelta)
+        before = canvas.view_center_mm
+        _send_wheel_pan(
+            canvas,
+            QPointF(150.0, 150.0),
+            QPoint(0, 0),
+            QPoint(0, 120),
+            phase=Qt.ScrollPhase.NoScrollPhase,
+        )
+        self.assertAlmostEqual(
+            canvas.view_center_mm.y(),
+            before.y() - canvas_mod.WHEEL_PAN_PX_PER_STEP / scale,
+            places=4,
+        )
+
+        # Shift+Wheel horizontal panning
+        before_shift = canvas.view_center_mm
+        _send_wheel_pan(
+            canvas,
+            QPointF(150.0, 150.0),
+            QPoint(0, 0),
+            QPoint(0, -120),
+            modifiers=Qt.KeyboardModifier.ShiftModifier,
+            phase=Qt.ScrollPhase.NoScrollPhase,
+        )
+        self.assertAlmostEqual(
+            canvas.view_center_mm.x(),
+            before_shift.x() + canvas_mod.WHEEL_PAN_PX_PER_STEP / scale,
+            places=4,
+        )
+        self.assertAlmostEqual(canvas.view_center_mm.y(), before_shift.y(), places=4)
+
+        # Native PanNativeGesture via ViewportZoomController
+        before_native = canvas.view_center_mm
+        _send_native_pan(canvas, QPointF(150.0, 150.0), QPointF(-25.0, 35.0))
+        self.assertAlmostEqual(
+            canvas.view_center_mm.x(), before_native.x() + 25.0 / scale, places=4
+        )
+        self.assertAlmostEqual(
+            canvas.view_center_mm.y(), before_native.y() - 35.0 / scale, places=4
+        )
+
+    def test_space_drag_middle_drag_zoom_fit_and_offscreen_render_invariance(self) -> None:
+        from PySide6.QtGui import QKeyEvent, QMouseEvent
+
+        state = _make_sample_state()
+        doc = Document(state)
+        doc.resize(700, 560)
+        doc.show()
+        self.addCleanup(doc.cleanup)
+        self.addCleanup(doc.close)
+        QApplication.processEvents()
+
+        canvas = doc.canvas
+        canvas.set_zoom_factor(0.25)
+        scale = 0.25 * DEFAULT_SCALE_FACTOR
+        baseline_img = canvas.render_to_qimage()
+        baseline_preview = canvas.render_stitch_preview_qimage(ViewMode.REALISTIC_STITCH)
+
+        # Middle-mouse drag pans at low zoom (0.25x, smaller than viewport)
+        before_mid = canvas.view_center_mm
+        QApplication.sendEvent(
+            canvas,
+            QMouseEvent(
+                QMouseEvent.Type.MouseButtonPress,
+                QPointF(200.0, 200.0),
+                QPointF(200.0, 200.0),
+                Qt.MouseButton.MiddleButton,
+                Qt.MouseButton.MiddleButton,
+                Qt.KeyboardModifier.NoModifier,
+            ),
+        )
+        QApplication.sendEvent(
+            canvas,
+            QMouseEvent(
+                QMouseEvent.Type.MouseMove,
+                QPointF(260.0, 170.0),
+                QPointF(260.0, 170.0),
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.MiddleButton,
+                Qt.KeyboardModifier.NoModifier,
+            ),
+        )
+        QApplication.sendEvent(
+            canvas,
+            QMouseEvent(
+                QMouseEvent.Type.MouseButtonRelease,
+                QPointF(260.0, 170.0),
+                QPointF(260.0, 170.0),
+                Qt.MouseButton.MiddleButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            ),
+        )
+        self.assertAlmostEqual(canvas.view_center_mm.x(), before_mid.x() - 60.0 / scale, places=4)
+        self.assertAlmostEqual(canvas.view_center_mm.y(), before_mid.y() + 30.0 / scale, places=4)
+
+        # Space + Left drag pans at low zoom
+        before_space = canvas.view_center_mm
+        QApplication.sendEvent(
+            canvas,
+            QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier),
+        )
+        QApplication.sendEvent(
+            canvas,
+            QMouseEvent(
+                QMouseEvent.Type.MouseButtonPress,
+                QPointF(150.0, 150.0),
+                QPointF(150.0, 150.0),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            ),
+        )
+        QApplication.sendEvent(
+            canvas,
+            QMouseEvent(
+                QMouseEvent.Type.MouseMove,
+                QPointF(120.0, 195.0),
+                QPointF(120.0, 195.0),
+                Qt.MouseButton.NoButton,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            ),
+        )
+        QApplication.sendEvent(
+            canvas,
+            QMouseEvent(
+                QMouseEvent.Type.MouseButtonRelease,
+                QPointF(120.0, 195.0),
+                QPointF(120.0, 195.0),
+                Qt.MouseButton.LeftButton,
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            ),
+        )
+        QApplication.sendEvent(
+            canvas,
+            QKeyEvent(QKeyEvent.Type.KeyRelease, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier),
+        )
+        self.assertAlmostEqual(canvas.view_center_mm.x(), before_space.x() + 30.0 / scale, places=4)
+        self.assertAlmostEqual(canvas.view_center_mm.y(), before_space.y() - 45.0 / scale, places=4)
+
+        # Pan far away, verify offscreen renders are completely invariant to panning
+        canvas.set_view_center_mm(QPointF(1200.0, -900.0))
+        panned_img = canvas.render_to_qimage()
+        panned_preview = canvas.render_stitch_preview_qimage(ViewMode.REALISTIC_STITCH)
+        self.assertEqual(
+            bytes(baseline_img.constBits())[: baseline_img.sizeInBytes()],
+            bytes(panned_img.constBits())[: panned_img.sizeInBytes()],
+        )
+        self.assertEqual(
+            bytes(baseline_preview.constBits())[: baseline_preview.sizeInBytes()],
+            bytes(panned_preview.constBits())[: panned_preview.sizeInBytes()],
+        )
+
+        # zoom_fit() re-centers the hoop/layers in the viewport
+        canvas.zoom_fit()
+        hoop_center = QPointF(5.0 * 25.4 * 0.5, 7.0 * 25.4 * 0.5)
+        self.assertAlmostEqual(canvas.view_center_mm.x(), hoop_center.x(), places=3)
+        self.assertAlmostEqual(canvas.view_center_mm.y(), hoop_center.y(), places=3)
 
 
 class TestDialogZoomAndMainWindowPill(unittest.TestCase):

@@ -131,6 +131,7 @@ class ViewportZoomController(QObject):
     """
 
     zoom_by = Signal(float, object, bool)
+    pan_by = Signal(float, float)
     gesture_started = Signal()
     gesture_ended = Signal()
     smart_zoom_requested = Signal(object)
@@ -231,6 +232,15 @@ class ViewportZoomController(QObject):
         if gesture_type == Qt.NativeGestureType.SmartZoomNativeGesture and self._handle_smart_zoom:
             vp_pos = self._to_viewport_pos(watched, event.position())
             self.smart_zoom_requested.emit(vp_pos)
+            event.accept()
+            return True
+
+        if gesture_type == Qt.NativeGestureType.PanNativeGesture:
+            delta = event.delta()
+            dx = float(delta.x())
+            dy = float(delta.y())
+            if math.isfinite(dx) and math.isfinite(dy) and (dx != 0.0 or dy != 0.0):
+                self.pan_by.emit(dx, dy)
             event.accept()
             return True
 

@@ -24,11 +24,13 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPaintEvent,
+    QPalette,
     QPen,
+    QResizeEvent,
     QTransform,
     QWheelEvent,
 )
-from PySide6.QtWidgets import QScrollArea, QWidget
+from PySide6.QtWidgets import QSizePolicy, QWidget
 
 import image_utils
 import stitch_rendering
@@ -40,7 +42,7 @@ from state import State
 from state_properties import StatePropertyFlags
 from stitch_cache import StitchPlanCache, Tier2CacheKey, Tier2Entry
 from stitch_inspector import StitchInspectionResult, inspect_stitch_at
-from viewport_zoom import ViewportZoomController, apply_anchored_scroll_zoom
+from viewport_zoom import ViewportZoomController
 
 # Re-export extracted stitch shader symbols and private aliases for Canvas callers and tests.
 HIGH_ZOOM_DOT_SCALE_THRESHOLD = stitch_rendering.HIGH_ZOOM_DOT_SCALE_THRESHOLD
@@ -75,6 +77,9 @@ MAX_ZOOM_FACTOR = 12.0
 MAX_FIT_ZOOM_FACTOR = 4.0
 ZOOM_STEP_FACTOR = 1.25
 INTERACTIVE_ZOOM_SETTLE_MS = 120
+WHEEL_PAN_PX_PER_STEP = 48.0
+MAX_PAN_MM = 10000.0
+FIT_VIEWPORT_MARGIN_PX = 48.0
 HANDLE_HIT_RADIUS_PX = 8.0
 NUDGE_STEP_MM = 0.5
 NUDGE_SHIFT_STEP_MM = 5.0
@@ -87,6 +92,14 @@ _NUDGE_KEY_DELTAS = MappingProxyType(
     }
 )
 _UNSET = object()
+
+
+def _format_dimension(value: float) -> str:
+    """Formats a hoop dimension compactly without trailing decimal zeros."""
+    rounded = round(value)
+    if abs(value - rounded) < 1e-6:
+        return str(rounded)
+    return f"{value:.1f}".rstrip("0").rstrip(".")
 
 
 def _center_rotation_transform(center: QPointF, angle_deg: float) -> QTransform:
@@ -398,6 +411,7 @@ class Canvas(QWidget):
     view_mode_changed = Signal(object)
     stitch_hovered = Signal(object)
     canvas_context_menu_requested = Signal(object, object)
+    viewport_changed = Signal(float, float, float)
 
     class Mode(IntEnum):
         """The operating mode of the canvas."""
@@ -463,12 +477,13 @@ class Canvas(QWidget):
         self._stitch_cache.plan_updated.connect(self._on_stitch_plan_updated)
 
         self.setMouseTracking(True)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         preferences = get_global_preferences()
         self._init_cached_appearance(preferences)
-        self.recalculate_fixed_size()
-
+        self._view_center_mm = self._hoop_center_mm()
         self._mouse_start_coords = QPointF(0.0, 0.0)
+        self._mouse_start_world = QPointF(0.0, 0.0)
         self._mouse_delta = QPointF(0.0, 0.0)
         self._scale_preview = QSizeF(1.0, 1.0)
         self._position_preview_delta = QPointF(0.0, 0.0)
@@ -499,7 +514,9 @@ class Canvas(QWidget):
         self._zoom_settle_timer.timeout.connect(self._on_zoom_settle_timeout)
 
         self._zoom_controller = ViewportZoomController(parent=self)
+        self._zoom_controller.set_viewport(self)
         self._zoom_controller.zoom_by.connect(self._on_zoom_by)
+        self._zoom_controller.pan_by.connect(self._on_pan_by)
         self._zoom_controller.gesture_started.connect(self._on_zoom_gesture_begin)
         self._zoom_controller.gesture_ended.connect(self._on_zoom_gesture_end)
         self._zoom_controller.smart_zoom_requested.connect(self.smart_zoom)
@@ -507,6 +524,7 @@ class Canvas(QWidget):
 
         self._connect_state_signals(self._state)
         self._connect_preference_signals(preferences)
+        self.recalculate_fixed_size()
 
     def _init_cached_appearance(self, preferences: Preferences) -> None:
         self._cached_handle_color = QColor(preferences.get_canvas_handle_color_name())
@@ -541,22 +559,105 @@ class Canvas(QWidget):
         preferences.grid_visible_changed.connect(self._on_grid_visible_changed)
         preferences.grid_size_changed.connect(self._on_grid_size_changed)
 
-    def _find_parent_scroll_area(self) -> QScrollArea | None:
-        widget: object = self
-        while widget is not None and not isinstance(widget, QScrollArea):
-            widget = widget.parent() if isinstance(widget, QWidget) else None
-        return widget
+    def _hoop_dimensions_in(self) -> tuple[float, float]:
+        raw_hw = float(self._cached_hoop_size[0]) if self._cached_hoop_size else 7.0
+        raw_hh = float(self._cached_hoop_size[1]) if self._cached_hoop_size else 5.0
+        hoop_w_in = raw_hw if math.isfinite(raw_hw) and raw_hw > 0.0 else 7.0
+        hoop_h_in = raw_hh if math.isfinite(raw_hh) and raw_hh > 0.0 else 5.0
+        return hoop_w_in, hoop_h_in
 
-    def bind_scroll_area(self, scroll_area: QScrollArea) -> None:
-        """Attach zoom gesture and Ctrl+Wheel listeners to ``scroll_area``'s viewport."""
-        self._zoom_controller.set_viewport(scroll_area.viewport())
-        self._zoom_controller.attach(scroll_area.viewport())
+    def _hoop_dimensions_mm(self) -> tuple[float, float]:
+        hoop_w_in, hoop_h_in = self._hoop_dimensions_in()
+        return hoop_w_in * INCHES_TO_MM, hoop_h_in * INCHES_TO_MM
+
+    def _hoop_center_mm(self) -> QPointF:
+        hoop_w_mm, hoop_h_mm = self._hoop_dimensions_mm()
+        return QPointF(hoop_w_mm * 0.5, hoop_h_mm * 0.5)
+
+    def _effective_scale(self) -> float:
+        raw_zoom = float(self._state.zoom_factor) if self._state is not None else 1.0
+        zoom = raw_zoom if math.isfinite(raw_zoom) and raw_zoom > 0.0 else 1.0
+        return zoom * DEFAULT_SCALE_FACTOR
+
+    def _viewport_origin_px(self) -> QPointF:
+        scale = self._effective_scale()
+        return QPointF(
+            self.width() * 0.5 - self._view_center_mm.x() * scale,
+            self.height() * 0.5 - self._view_center_mm.y() * scale,
+        )
+
+    def world_to_screen(self, point_mm: QPointF) -> QPointF:
+        """Maps world millimeter coordinates to widget pixel coordinates."""
+        scale = self._effective_scale()
+        vp_center = QPointF(self.width() * 0.5, self.height() * 0.5)
+        return vp_center + (point_mm - self._view_center_mm) * scale
+
+    def screen_to_world(self, pos_px: QPointF) -> QPointF:
+        """Maps widget pixel coordinates to world millimeter coordinates."""
+        scale = self._effective_scale()
+        vp_center = QPointF(self.width() * 0.5, self.height() * 0.5)
+        return self._view_center_mm + (pos_px - vp_center) / scale
+
+    def viewport_offsets_px(self) -> tuple[float, float, float]:
+        """Returns ``(offset_x_px, offset_y_px, scale_px_per_mm)`` for ruler sync."""
+        origin = self._viewport_origin_px()
+        return (-origin.x(), -origin.y(), self._effective_scale())
+
+    def _emit_viewport_changed(self) -> None:
+        self.viewport_changed.emit(*self.viewport_offsets_px())
+
+    @property
+    def view_center_mm(self) -> QPointF:
+        """World millimeter coordinate currently centered in the viewport."""
+        return QPointF(self._view_center_mm)
+
+    def set_view_center_mm(self, center_mm: QPointF) -> None:
+        """Sets the world millimeter coordinate centered in the viewport, clamped to pan bounds."""
+        cx = float(center_mm.x())
+        cy = float(center_mm.y())
+        if not (math.isfinite(cx) and math.isfinite(cy)):
+            return
+        clamped = QPointF(
+            max(-MAX_PAN_MM, min(MAX_PAN_MM, cx)),
+            max(-MAX_PAN_MM, min(MAX_PAN_MM, cy)),
+        )
+        if clamped == self._view_center_mm:
+            return
+        self._view_center_mm = clamped
+        self._emit_viewport_changed()
+        self.update()
+
+    def pan_by_pixels(self, dx_px: float, dy_px: float) -> None:
+        """Pans the canvas content by ``(dx_px, dy_px)`` screen pixels."""
+        dx = float(dx_px)
+        dy = float(dy_px)
+        if not (math.isfinite(dx) and math.isfinite(dy)) or (dx == 0.0 and dy == 0.0):
+            return
+        scale = self._effective_scale()
+        self.set_view_center_mm(
+            QPointF(
+                self._view_center_mm.x() - dx / scale,
+                self._view_center_mm.y() - dy / scale,
+            )
+        )
+
+    def center_on_hoop(self) -> None:
+        """Centers the viewport camera on the center of the embroidery hoop."""
+        self.set_view_center_mm(self._hoop_center_mm())
+
+    @Slot(float, float)
+    def _on_pan_by(self, dx_px: float, dy_px: float) -> None:
+        self.pan_by_pixels(dx_px, dy_px)
+
+    @override
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._emit_viewport_changed()
 
     def _apply_state_zoom(self, zoom: float) -> None:
         if not self._state:
             return
         self._state.zoom_factor = zoom
-        self.recalculate_fixed_size()
 
     @Slot()
     def _on_zoom_gesture_begin(self) -> None:
@@ -606,8 +707,8 @@ class Canvas(QWidget):
 
         Args:
             target_zoom: Desired zoom multiplier (clamped to ``[0.1, 12.0]``).
-            anchor_viewport_pos: Anchor point in enclosing ``QScrollArea`` viewport
-                coordinates, or ``None`` to anchor around the viewport center.
+            anchor_viewport_pos: Anchor point in canvas viewport coordinates,
+                or ``None`` to anchor around the viewport center.
             interactive: True during continuous pinch or wheel input to enable
                 two-phase Tier-2 stitch tile scaling until input settles.
         """
@@ -628,14 +729,22 @@ class Canvas(QWidget):
             self._is_interactive_zooming = False
             self._zoom_settle_timer.stop()
 
-        apply_anchored_scroll_zoom(
-            self._find_parent_scroll_area(),
-            self,
-            old_zoom,
-            new_zoom,
-            self._apply_state_zoom,
-            anchor_viewport_pos,
+        anchor_px = (
+            QPointF(anchor_viewport_pos)
+            if anchor_viewport_pos is not None
+            else QPointF(self.width() * 0.5, self.height() * 0.5)
         )
+        world_before = self.screen_to_world(anchor_px)
+        self._apply_state_zoom(new_zoom)
+        world_after = self.screen_to_world(anchor_px)
+        delta_mm = world_before - world_after
+        if abs(delta_mm.x()) > 1e-12 or abs(delta_mm.y()) > 1e-12:
+            self._view_center_mm = QPointF(
+                max(-MAX_PAN_MM, min(MAX_PAN_MM, self._view_center_mm.x() + delta_mm.x())),
+                max(-MAX_PAN_MM, min(MAX_PAN_MM, self._view_center_mm.y() + delta_mm.y())),
+            )
+        self._emit_viewport_changed()
+        self.update()
 
     def zoom_in(self) -> None:
         """Increases the canvas zoom factor by 25%, clamped at 12.0x."""
@@ -652,60 +761,83 @@ class Canvas(QWidget):
         if self._state:
             self.set_zoom_factor(1.0)
 
-    def _compute_fit_zoom(self) -> float | None:
+    def _compute_fit_view(self) -> tuple[float, QPointF] | None:
         if not self._state:
             return None
 
-        scroll_area = self._find_parent_scroll_area()
-        if not scroll_area:
+        vw = self.width()
+        vh = self.height()
+        if vw <= 0 or vh <= 0:
             return None
 
-        viewport_w = scroll_area.viewport().width()
-        viewport_h = scroll_area.viewport().height()
-
-        max_w = self._cached_hoop_size[0] * INCHES_TO_MM
-        max_h = self._cached_hoop_size[1] * INCHES_TO_MM
-        margin = 5
+        hoop_w_mm, hoop_h_mm = self._hoop_dimensions_mm()
+        min_x = 0.0
+        min_y = 0.0
+        max_x = hoop_w_mm
+        max_y = hoop_h_mm
 
         for layer in self._state.layers:
-            orig_w = layer.image.width() * layer.pixel_size.width()
-            orig_h = layer.image.height() * layer.pixel_size.height()
-            rot_w, rot_h = image_utils.rotated_rectangle_dimensions(orig_w, orig_h, layer.rotation)
-            diff_w = (orig_w - rot_w) / 2
-            diff_h = (orig_h - rot_h) / 2
-            w = layer.position.x() - diff_w + rot_w
-            h = layer.position.y() - diff_h + rot_h
-            max_w = max(max_w, w)
-            max_h = max(max_h, h)
+            pw = float(layer.pixel_size.width())
+            ph = float(layer.pixel_size.height())
+            rot = float(layer.rotation)
+            px = float(layer.position.x())
+            py = float(layer.position.y())
+            if not all(math.isfinite(val) for val in (pw, ph, rot, px, py)):
+                continue
+            if pw <= 0.0 or ph <= 0.0:
+                continue
+            orig_w = layer.image.width() * pw
+            orig_h = layer.image.height() * ph
+            rot_w, rot_h = image_utils.rotated_rectangle_dimensions(orig_w, orig_h, rot)
+            diff_w = (orig_w - rot_w) * 0.5
+            diff_h = (orig_h - rot_h) * 0.5
+            lx0 = px + diff_w
+            ly0 = py + diff_h
+            min_x = min(min_x, lx0)
+            min_y = min(min_y, ly0)
+            max_x = max(max_x, lx0 + rot_w)
+            max_y = max(max_y, ly0 + rot_h)
 
-        unzoomed_pixel_w = (max_w + margin) * DEFAULT_SCALE_FACTOR
-        unzoomed_pixel_h = (max_h + margin) * DEFAULT_SCALE_FACTOR
+        center_mm = QPointF((min_x + max_x) * 0.5, (min_y + max_y) * 0.5)
+        target_w = max(10.0, float(vw) - FIT_VIEWPORT_MARGIN_PX)
+        target_h = max(10.0, float(vh) - FIT_VIEWPORT_MARGIN_PX)
+        world_w = max(1.0, max_x - min_x)
+        world_h = max(1.0, max_y - min_y)
 
-        padding = 20
-        target_w = max(10, viewport_w - padding)
-        target_h = max(10, viewport_h - padding)
-
-        target_zoom = min(target_w / unzoomed_pixel_w, target_h / unzoomed_pixel_h)
-        return max(MIN_ZOOM_FACTOR, min(MAX_FIT_ZOOM_FACTOR, target_zoom))
+        target_zoom = min(
+            target_w / (world_w * DEFAULT_SCALE_FACTOR),
+            target_h / (world_h * DEFAULT_SCALE_FACTOR),
+        )
+        fit_zoom = max(MIN_ZOOM_FACTOR, min(MAX_FIT_ZOOM_FACTOR, target_zoom))
+        return fit_zoom, center_mm
 
     def zoom_fit(self) -> None:
-        """Fits the canvas zoom to the parent scroll area viewport size."""
-        fit_zoom = self._compute_fit_zoom()
-        if fit_zoom is not None:
-            self.set_zoom_factor(fit_zoom)
+        """Fits and centers the hoop and layers in the viewport."""
+        fit_view = self._compute_fit_view()
+        if fit_view is None or self._state is None:
+            return
+        fit_zoom, center_mm = fit_view
+        self._gesture_pinch_active = False
+        self._is_interactive_zooming = False
+        self._zoom_settle_timer.stop()
+        self._view_center_mm = center_mm
+        self._apply_state_zoom(fit_zoom)
+        self._emit_viewport_changed()
+        self.update()
 
     @Slot(object)
     def smart_zoom(self, anchor_viewport_pos: QPointF | None = None) -> None:
         """Toggle between fit-to-viewport zoom and close-up inspection zoom."""
-        fit_zoom = self._compute_fit_zoom()
-        if fit_zoom is None or not self._state:
+        fit_view = self._compute_fit_view()
+        if fit_view is None or not self._state:
             return
+        fit_zoom, _center_mm = fit_view
         current = float(self._state.zoom_factor)
         if abs(current - fit_zoom) <= 0.05 * fit_zoom:
             target = min(MAX_ZOOM_FACTOR, max(1.0, fit_zoom * 2.0))
             self.set_zoom_factor(target, anchor_viewport_pos, interactive=False)
         else:
-            self.set_zoom_factor(fit_zoom, None, interactive=False)
+            self.zoom_fit()
 
     def _draw_grid(self, painter: QPainter) -> None:
         painter.save()
@@ -780,6 +912,58 @@ class Canvas(QWidget):
             sel_rotation = selected_layer.rotation + self._rotation_preview
         return sel_offset, sel_pixel_size, sel_rotation
 
+    def _draw_workspace_artboard(
+        self,
+        painter: QPainter,
+        origin_px: QPointF,
+        scale: float,
+        bg_color: QColor,
+        show_background_color: bool,
+        show_hoop: bool,
+    ) -> None:
+        is_dark = self.palette().color(QPalette.ColorRole.Window).lightness() < 128
+        desk_color = QColor(26, 26, 28) if is_dark else QColor(216, 218, 222)
+        painter.fillRect(QRectF(0.0, 0.0, float(self.width()), float(self.height())), desk_color)
+
+        hoop_w_in, hoop_h_in = self._hoop_dimensions_in()
+        hoop_w_mm = hoop_w_in * INCHES_TO_MM
+        hoop_h_mm = hoop_h_in * INCHES_TO_MM
+        hoop_rect_px = QRectF(origin_px.x(), origin_px.y(), hoop_w_mm * scale, hoop_h_mm * scale)
+
+        shadow_alpha_base = 55 if is_dark else 26
+        for spread, y_off, alpha in (
+            (8.0, 6.0, shadow_alpha_base // 3),
+            (4.0, 3.0, shadow_alpha_base // 2),
+            (1.5, 1.5, shadow_alpha_base),
+        ):
+            painter.fillRect(
+                hoop_rect_px.adjusted(-spread, -spread + y_off, spread, spread + y_off),
+                QColor(0, 0, 0, alpha),
+            )
+
+        if show_background_color:
+            painter.fillRect(hoop_rect_px, bg_color)
+
+        border_color = QColor(255, 255, 255, 34) if is_dark else QColor(0, 0, 0, 48)
+        painter.save()
+        painter.setPen(QPen(border_color, 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(hoop_rect_px)
+
+        if show_hoop:
+            label = (
+                f"{_format_dimension(hoop_w_in)}×{_format_dimension(hoop_h_in)} in "
+                f"({_format_dimension(hoop_w_mm)} × {_format_dimension(hoop_h_mm)} mm)"
+            )
+            label_color = QColor(180, 180, 185) if is_dark else QColor(90, 95, 105)
+            font = painter.font()
+            font.setPointSize(9)
+            painter.setFont(font)
+            painter.setPen(label_color)
+            painter.drawText(QPointF(hoop_rect_px.left(), hoop_rect_px.top() - 6.0), label)
+
+        painter.restore()
+
     def _paint_to_qimage(
         self,
         image: QPaintDevice,
@@ -817,19 +1001,27 @@ class Canvas(QWidget):
             active_stitch_limit = max(0, int(active_stitch_limit))
 
         bg_color = self._cached_canvas_background_color
+        scale = self._state.zoom_factor * DEFAULT_SCALE_FACTOR * render_scale_factor
         painter = QPainter(image)
-        if show_background_color:
-            if isinstance(image, QImage):
+        if isinstance(image, QImage):
+            if show_background_color:
                 logical_size = image.deviceIndependentSize()
                 painter.fillRect(
                     QRectF(0, 0, logical_size.width(), logical_size.height()), bg_color
                 )
-            else:
-                size = self.sizeHint()
-                painter.fillRect(QRectF(0, 0, size.width(), size.height()), bg_color)
-
-        scale = self._state.zoom_factor * DEFAULT_SCALE_FACTOR * render_scale_factor
-        painter.scale(scale, scale)
+            painter.scale(scale, scale)
+        else:
+            origin_px = self._viewport_origin_px()
+            self._draw_workspace_artboard(
+                painter,
+                origin_px,
+                scale,
+                bg_color,
+                show_background_color,
+                show_hoop,
+            )
+            painter.translate(origin_px.x(), origin_px.y())
+            painter.scale(scale, scale)
 
         if self._cached_grid_visible:
             self._draw_grid(painter)
@@ -1930,6 +2122,7 @@ class Canvas(QWidget):
         self._mode_status = Canvas.ModeStatus.IDLE
         self._active_handle = Canvas.HandleType.NONE
         self._mouse_start_coords = QPointF(0.0, 0.0)
+        self._mouse_start_world = QPointF(0.0, 0.0)
         self._mouse_delta = QPointF(0.0, 0.0)
         self._scale_preview = QSizeF(1.0, 1.0)
         self._position_preview_delta = QPointF(0.0, 0.0)
@@ -1990,8 +2183,8 @@ class Canvas(QWidget):
         if self._state is None or self._mode != Canvas.Mode.MOVE:
             self.unsetCursor()
             return
-        scale = self._state.zoom_factor * DEFAULT_SCALE_FACTOR
-        handle = self._handle_at_canvas_pos(pos / scale, scale)
+        scale = self._effective_scale()
+        handle = self._handle_at_canvas_pos(self.screen_to_world(pos), scale)
         if handle != Canvas.HandleType.NONE and self._state.selected_layer is not None:
             self.setCursor(self._cursor_for_handle(handle, self._state.selected_layer.rotation))
             return
@@ -2002,6 +2195,35 @@ class Canvas(QWidget):
 
     @override
     def wheelEvent(self, event: QWheelEvent) -> None:
+        if self._state is None:
+            event.ignore()
+            return
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            event.ignore()
+            return
+
+        pixel_delta = event.pixelDelta()
+        angle_delta = event.angleDelta()
+        if not pixel_delta.isNull():
+            self.pan_by_pixels(float(pixel_delta.x()), float(pixel_delta.y()))
+            self._emit_cursor_position(event.position())
+            event.accept()
+            return
+
+        if not angle_delta.isNull():
+            dx = float(angle_delta.x()) / 120.0 * WHEEL_PAN_PX_PER_STEP
+            dy = float(angle_delta.y()) / 120.0 * WHEEL_PAN_PX_PER_STEP
+            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier and dx == 0.0 and dy != 0.0:
+                dx, dy = dy, 0.0
+            self.pan_by_pixels(dx, dy)
+            self._emit_cursor_position(event.position())
+            event.accept()
+            return
+
+        if event.phase() != Qt.ScrollPhase.NoScrollPhase:
+            event.accept()
+            return
+
         super().wheelEvent(event)
 
     def _get_layer_handles(self, layer: Layer) -> dict[HandleType, QPointF]:
@@ -2074,8 +2296,7 @@ class Canvas(QWidget):
         if not self._state or not self._state.layers:
             return None
 
-        scale = self._state.zoom_factor * DEFAULT_SCALE_FACTOR
-        point = QPointF(pos.x() / scale, pos.y() / scale)
+        point = self.screen_to_world(pos)
 
         for layer in reversed(self._state.layers):
             if not layer.visible or layer.opacity == 0:
@@ -2264,8 +2485,8 @@ class Canvas(QWidget):
             event.ignore()
             return
 
-        scale = self._state.zoom_factor * DEFAULT_SCALE_FACTOR
-        pos_canvas = event.position() / scale
+        scale = self._effective_scale()
+        pos_canvas = self.screen_to_world(event.position())
 
         selected_layer = self._state.selected_layer
         if selected_layer is not None and selected_layer.visible:
@@ -2275,6 +2496,7 @@ class Canvas(QWidget):
                 event.accept()
                 self._active_handle = handle_type
                 self._mouse_start_coords = event.position()
+                self._mouse_start_world = pos_canvas
                 if handle_type == Canvas.HandleType.ROTATION:
                     self._mode_status = Canvas.ModeStatus.ROTATING
                     self._start_rotation = selected_layer.rotation
@@ -2290,6 +2512,7 @@ class Canvas(QWidget):
         if layer:
             event.accept()
             self._mouse_start_coords = event.position()
+            self._mouse_start_world = pos_canvas
             self._mode_status = Canvas.ModeStatus.MOVING
             if layer.uuid != self._state.selected_layer_uuid:
                 self.layer_selection_changed.emit(layer.uuid)
@@ -2303,8 +2526,8 @@ class Canvas(QWidget):
     def _emit_cursor_position(self, pos: QPointF) -> None:
         if not self._state:
             return
-        scale = self._state.zoom_factor * DEFAULT_SCALE_FACTOR
-        pos_canvas = pos / scale
+        scale = self._effective_scale()
+        pos_canvas = self.screen_to_world(pos)
         col: int | None = None
         row: int | None = None
         selected_layer = self._state.selected_layer
@@ -2348,25 +2571,19 @@ class Canvas(QWidget):
         )
         if not is_panning or self._pan_last_pos is None:
             return False
-        scroll_area = self._find_parent_scroll_area()
-        if scroll_area:
-            delta = event.position() - self._pan_last_pos
-            h_bar = scroll_area.horizontalScrollBar()
-            v_bar = scroll_area.verticalScrollBar()
-            h_bar.setValue(h_bar.value() - delta.x())
-            v_bar.setValue(v_bar.value() - delta.y())
-            self._pan_last_pos = event.position()
-            event.accept()
-            return True
-        return False
+        delta = event.position() - self._pan_last_pos
+        self._pan_last_pos = event.position()
+        self.pan_by_pixels(delta.x(), delta.y())
+        event.accept()
+        return True
 
-    def _handle_drag_rotate(self, layer: Layer, event: QMouseEvent, scale: float) -> None:
+    def _handle_drag_rotate(self, layer: Layer, event: QMouseEvent, _scale: float) -> None:
         orig_w = layer.image.width() * layer.pixel_size.width()
         orig_h = layer.image.height() * layer.pixel_size.height()
         center = QRectF(layer.position.x(), layer.position.y(), orig_w, orig_h).center()
 
-        v_start = self._mouse_start_coords / scale - center
-        v_curr = event.position() / scale - center
+        v_start = self._mouse_start_world - center
+        v_curr = self.screen_to_world(event.position()) - center
         angle_start = math.degrees(math.atan2(v_start.y(), v_start.x()))
         angle_curr = math.degrees(math.atan2(v_curr.y(), v_curr.x()))
         new_rotation = self._start_rotation + (angle_curr - angle_start)
@@ -2377,7 +2594,7 @@ class Canvas(QWidget):
         self._rotation_preview = new_rotation - layer.rotation
         self.update()
 
-    def _handle_drag_scale(self, layer: Layer, event: QMouseEvent, scale: float) -> None:
+    def _handle_drag_scale(self, layer: Layer, event: QMouseEvent, _scale: float) -> None:
         orig_w = layer.image.width() * layer.pixel_size.width()
         orig_h = layer.image.height() * layer.pixel_size.height()
         rect = QRectF(layer.position.x(), layer.position.y(), orig_w, orig_h)
@@ -2388,7 +2605,7 @@ class Canvas(QWidget):
 
         self._snap_guide_x = None
         self._snap_guide_y = None
-        snapped_curr = self._snap_point(event.position() / scale, exclude_layer=layer)
+        snapped_curr = self._snap_point(self.screen_to_world(event.position()), exclude_layer=layer)
         local_mouse = inverse_transform.map(snapped_curr)
         local_anchor = inverse_transform.map(self._global_anchor)
 
@@ -2428,14 +2645,14 @@ class Canvas(QWidget):
             event.ignore()
             return
 
-        scale = self._state.zoom_factor * DEFAULT_SCALE_FACTOR
+        scale = self._effective_scale()
         layer = self._state.selected_layer
         if self._mode_status == Canvas.ModeStatus.MOVING:
             event.accept()
             if not layer:
                 return
-            delta = event.position() - self._mouse_start_coords
-            candidate_pos = layer.position + QPointF(delta.x() / scale, delta.y() / scale)
+            delta_mm = self.screen_to_world(event.position()) - self._mouse_start_world
+            candidate_pos = layer.position + delta_mm
             self._snap_guide_x = None
             self._snap_guide_y = None
             snapped_pos = self._snap_position(layer, candidate_pos)
@@ -2510,6 +2727,7 @@ class Canvas(QWidget):
 
         self._active_handle = Canvas.HandleType.NONE
         self._mouse_start_coords = QPointF(0.0, 0.0)
+        self._mouse_start_world = QPointF(0.0, 0.0)
         self._mouse_delta = QPointF(0.0, 0.0)
         self._snap_guide_x = None
         self._snap_guide_y = None
@@ -2597,9 +2815,9 @@ class Canvas(QWidget):
         self._init_cached_appearance(prefs)
 
     def recalculate_fixed_size(self) -> None:
-        """Recalculates the fixed size of the canvas."""
+        """Notifies layout geometry and viewport listeners after canvas bounds or zoom change."""
         self.updateGeometry()
-        self.setFixedSize(self.sizeHint())
+        self._emit_viewport_changed()
         self.update()
 
     def render_to_qimage(self) -> QImage | None:
@@ -2735,7 +2953,7 @@ class Canvas(QWidget):
     def ensure_world_point_visible(
         self, x_mm: float, y_mm: float, margin_ratio: float = 0.2
     ) -> None:
-        """Gently scroll enclosing ``QScrollArea`` so ``(x_mm, y_mm)`` stays inside deadzone."""
+        """Gently pan viewport so ``(x_mm, y_mm)`` stays inside the deadzone."""
         if (
             self._state is None
             or self._pan_last_pos is not None
@@ -2744,17 +2962,12 @@ class Canvas(QWidget):
             or not math.isfinite(y_mm)
         ):
             return
-        scroll_area = self._find_parent_scroll_area()
-        if scroll_area is None:
-            return
-        viewport = scroll_area.viewport()
-        vw = viewport.width()
-        vh = viewport.height()
+        vw = self.width()
+        vh = self.height()
         if vw <= 0 or vh <= 0:
             return
 
-        scale = float(self._state.zoom_factor) * DEFAULT_SCALE_FACTOR
-        pt_vp = QPointF(x_mm * scale, y_mm * scale) + QPointF(self.pos())
+        pt_vp = self.world_to_screen(QPointF(x_mm, y_mm))
         mx = vw * margin_ratio
         my = vh * margin_ratio
 
@@ -2770,12 +2983,8 @@ class Canvas(QWidget):
         elif pt_vp.y() > vh - my:
             dy = pt_vp.y() - (vh - my)
 
-        if abs(dx) >= 1.0:
-            h_bar = scroll_area.horizontalScrollBar()
-            h_bar.setValue(round(h_bar.value() + dx))
-        if abs(dy) >= 1.0:
-            v_bar = scroll_area.verticalScrollBar()
-            v_bar.setValue(round(v_bar.value() + dy))
+        if abs(dx) >= 1.0 or abs(dy) >= 1.0:
+            self.pan_by_pixels(-dx, -dy)
 
     @property
     def show_jump_stitches(self) -> bool:
@@ -2837,4 +3046,5 @@ class Canvas(QWidget):
             self._stitch_cache.unbind_state()
         self._connect_state_signals(value)
         self.on_preferences_updated()
+        self._view_center_mm = self._hoop_center_mm()
         self.recalculate_fixed_size()

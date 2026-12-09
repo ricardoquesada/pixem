@@ -36,7 +36,7 @@ import document as document_mod
 import main_window as main_window_mod
 import partition_dialog as partition_dialog_mod
 import state as state_mod
-from canvas import DEFAULT_SCALE_FACTOR, NUDGE_SHIFT_STEP_MM, NUDGE_STEP_MM, Canvas, ViewMode
+from canvas import NUDGE_SHIFT_STEP_MM, NUDGE_STEP_MM, Canvas, ViewMode
 from document import Document
 from embroidery.model import ColorBlock, Stitch, StitchCommand, StitchPlan, StitchRun, ThreadSpec
 from layer import ImageLayer, Layer, LayerProperties, TextLayer
@@ -546,28 +546,25 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
         doc.set_stitch_player_visible(True)
         QApplication.processEvents()
 
-        h_bar = doc._scroll_area.horizontalScrollBar()
-        v_bar = doc._scroll_area.verticalScrollBar()
-        h_bar.setValue(0)
-        v_bar.setValue(0)
+        doc.canvas.set_view_center_mm(QPointF(0.0, 0.0))
         QApplication.processEvents()
 
         doc.stitch_player.set_follow_needle(True)
         self.assertTrue(doc.canvas.follow_needle)
 
-        # Layer sits at (50mm, 50mm) -> at 6.0x zoom (30 px/mm), needle >1500 px is outside
-        # the viewport, so seeking to stitch 1 must pan both scrollbars automatically.
+        # Layer sits at (50mm, 50mm) -> at 6.0x zoom (30 px/mm), needle is outside the
+        # (0, 0)-centered viewport, so seeking to stitch 1 must pan the camera toward (50, 50).
         doc.stitch_player.seek(1)
         QApplication.processEvents()
-        self.assertGreater(h_bar.value(), 200)
-        self.assertGreater(v_bar.value(), 200)
+        self.assertGreater(doc.canvas.view_center_mm.x(), 20.0)
+        self.assertGreater(doc.canvas.view_center_mm.y(), 20.0)
 
         # Active user panning suppresses Follow Needle camera adjustments.
-        saved_h = h_bar.value()
+        saved_center = doc.canvas.view_center_mm
         doc.canvas._pan_last_pos = QPointF(0.0, 0.0)
         doc.canvas.ensure_world_point_visible(10.0, 10.0)
         doc.canvas._pan_last_pos = None
-        self.assertEqual(h_bar.value(), saved_h)
+        self.assertEqual(doc.canvas.view_center_mm, saved_center)
 
     def test_main_window_rulers_shuttles_inspector_context_menu_and_dnd(self) -> None:
         win = MainWindow()
@@ -626,9 +623,8 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
         plan = doc.stitch_cache.plan
         self.assertIsNotNone(plan)
         first_stitch = plan.blocks[0].runs[0].stitches[0]
-        scale = state.zoom_factor * DEFAULT_SCALE_FACTOR
         doc.canvas._emit_cursor_position(
-            QPointF(first_stitch.x_mm * scale, first_stitch.y_mm * scale)
+            doc.canvas.world_to_screen(QPointF(first_stitch.x_mm, first_stitch.y_mm))
         )
         self.assertIn("Stitch #", win._cursor_position_label.text())
         self.assertIn("Hero", win._cursor_position_label.text())
@@ -656,10 +652,9 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
 
         doc.canvas.canvas_context_menu_requested.disconnect(win._on_canvas_context_menu)
         doc.canvas.canvas_context_menu_requested.connect(_record_ctx)
-        layer_px = QPoint(
-            round((layer.position.x() + 1.0) * scale),
-            round((layer.position.y() + 1.0) * scale),
-        )
+        layer_px = doc.canvas.world_to_screen(
+            QPointF(layer.position.x() + 1.0, layer.position.y() + 1.0)
+        ).toPoint()
         ctx_ev = QContextMenuEvent(
             QContextMenuEvent.Reason.Mouse,
             layer_px,
@@ -808,17 +803,16 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
 
         canvas = Canvas(state)
         self.addCleanup(canvas.stitch_cache.cleanup)
-        scale = state.zoom_factor * DEFAULT_SCALE_FACTOR
+        canvas.resize(600, 500)
 
         # Hovering corner handle sets diagonal resize cursor; rotation handle sets pointing hand.
         handles = canvas._get_layer_handles(layer)
-        top_left_px = handles[Canvas.HandleType.TOP_LEFT] * scale
-        rotation_px = handles[Canvas.HandleType.ROTATION] * scale
-        inside_px = QPointF(
-            (layer.position.x() + 2.0) * scale,
-            (layer.position.y() + 1.0) * scale,
+        top_left_px = canvas.world_to_screen(handles[Canvas.HandleType.TOP_LEFT])
+        rotation_px = canvas.world_to_screen(handles[Canvas.HandleType.ROTATION])
+        inside_px = canvas.world_to_screen(
+            QPointF(layer.position.x() + 2.0, layer.position.y() + 1.0)
         )
-        outside_px = QPointF(2.0, 2.0)
+        outside_px = canvas.world_to_screen(QPointF(-5.0, -5.0))
 
         _send_mouse(
             canvas,
@@ -864,7 +858,9 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
             rotation=45,
         )
         state.set_layer_properties(layer, rotated_props)
-        rotated_top_left_px = canvas._get_layer_handles(layer)[Canvas.HandleType.TOP_LEFT] * scale
+        rotated_top_left_px = canvas.world_to_screen(
+            canvas._get_layer_handles(layer)[Canvas.HandleType.TOP_LEFT]
+        )
         _send_mouse(
             canvas,
             QMouseEvent.Type.MouseMove,

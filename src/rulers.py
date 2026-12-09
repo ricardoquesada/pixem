@@ -107,7 +107,7 @@ class CanvasRuler(QWidget):
         super().__init__(parent)
         self._orientation = orientation
         self._scale_px_per_mm: float = 5.0
-        self._scroll_offset_px: int = 0
+        self._scroll_offset_px: float = 0.0
         self._unit: str = "mm"
         self._cursor_mm: float | None = None
 
@@ -131,7 +131,7 @@ class CanvasRuler(QWidget):
         return self._scale_px_per_mm
 
     @property
-    def scroll_offset_px(self) -> int:
+    def scroll_offset_px(self) -> float:
         """Current scroll offset in display pixels."""
         return self._scroll_offset_px
 
@@ -150,13 +150,15 @@ class CanvasRuler(QWidget):
         self._scale_px_per_mm = float(px_per_mm)
         self.update()
 
-    @Slot(int)
-    def set_scroll_offset(self, offset_px: int) -> None:
-        """Update scrollbar pixel offset and repaint."""
-        coerced = int(offset_px)
-        if coerced == self._scroll_offset_px:
+    @Slot(float)
+    def set_scroll_offset(self, offset_px: float) -> None:
+        """Update viewport pixel offset and repaint."""
+        val = float(offset_px)
+        if not math.isfinite(val):
             return
-        self._scroll_offset_px = coerced
+        if abs(self._scroll_offset_px - val) < 1e-6:
+            return
+        self._scroll_offset_px = val
         self.update()
 
     @Slot(str)

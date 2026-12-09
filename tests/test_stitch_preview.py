@@ -549,7 +549,7 @@ class TestStitchPreview(unittest.TestCase):
             wraps=canvas.stitch_cache._planner.digitize_local_layer,
         ) as spy_digitize:
             # 1) Simulate MOVING mousePress + mouseMove BEFORE mouseRelease
-            start_pt = QPointF(14.5 * scale, 14.5 * scale)
+            start_pt = canvas.world_to_screen(QPointF(14.5, 14.5))
             move_delta_px = QPointF(25.0 * scale, 15.0 * scale)
             canvas.mousePressEvent(
                 QMouseEvent(
@@ -608,7 +608,7 @@ class TestStitchPreview(unittest.TestCase):
 
             # 2) Simulate ROTATING preview + release
             handles = canvas._get_layer_handles(l1)
-            rot_pt = handles[Canvas.HandleType.ROTATION] * scale
+            rot_pt = canvas.world_to_screen(handles[Canvas.HandleType.ROTATION])
             canvas.mousePressEvent(
                 QMouseEvent(
                     QEvent.Type.MouseButtonPress,
@@ -650,7 +650,7 @@ class TestStitchPreview(unittest.TestCase):
             # 3) Simulate SCALING preview + mouseReleaseEvent on rotated L1
             handles = canvas._get_layer_handles(l1)
             anchor_tl_before = handles[Canvas.HandleType.TOP_LEFT]
-            scale_pt = handles[Canvas.HandleType.BOTTOM_RIGHT] * scale
+            scale_pt = canvas.world_to_screen(handles[Canvas.HandleType.BOTTOM_RIGHT])
             scale_drag_pt = scale_pt + QPointF(25.0, 25.0)
             canvas.mousePressEvent(
                 QMouseEvent(
@@ -719,24 +719,23 @@ class TestStitchPreview(unittest.TestCase):
             self.assertEqual(digitized_uuids, [l1.uuid])
 
     def test_sp08_space_drag_pan_in_stitch_views(self) -> None:
-        """SP-08: Hold Space + Left drag pans QScrollArea cleanly in stitch views."""
+        """SP-08: Hold Space + Left drag pans free-camera Canvas cleanly in stitch views."""
         state = State()
         state.zoom_factor = 3.0
         state.add_layer(_make_solid_layer("#ff00aa", w=4, h=4))
 
-        scroll = QScrollArea()
         canvas = Canvas(state)
         self.addCleanup(canvas.stitch_cache.cleanup)
-        scroll.setWidget(canvas)
-        scroll.resize(200, 200)
-        scroll.show()
+        self.addCleanup(canvas.close)
+        canvas.resize(400, 300)
+        canvas.show()
         self.app.processEvents()
 
         for mode in (ViewMode.REALISTIC_STITCH, ViewMode.TECHNICAL_STITCH):
             with self.subTest(view_mode=mode):
                 canvas.view_mode = mode
-                scroll.horizontalScrollBar().setValue(0)
-                scroll.verticalScrollBar().setValue(0)
+                canvas.center_on_hoop()
+                before_center = canvas.view_center_mm
 
                 canvas.keyPressEvent(
                     QKeyEvent(
@@ -778,8 +777,10 @@ class TestStitchPreview(unittest.TestCase):
                         Qt.KeyboardModifier.NoModifier,
                     )
                 )
-                self.assertGreater(scroll.horizontalScrollBar().value(), 0)
-                self.assertGreater(scroll.verticalScrollBar().value(), 0)
+                after_center = canvas.view_center_mm
+                scale = state.zoom_factor * 5.0
+                self.assertAlmostEqual(after_center.x() - before_center.x(), 50.0 / scale)
+                self.assertAlmostEqual(after_center.y() - before_center.y(), 40.0 / scale)
 
                 canvas.keyReleaseEvent(
                     QKeyEvent(
