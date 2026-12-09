@@ -711,6 +711,10 @@ class TextLayer(Layer):
         """Hex color string used to render the text, or None if unset."""
         return self._color_name
 
+    @color_name.setter
+    def color_name(self, value: str | None) -> None:
+        self._color_name = value
+
     @override
     def to_dict(self) -> dict[str, Any]:
         data = super().to_dict()

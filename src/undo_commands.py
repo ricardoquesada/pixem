@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import copy
 import logging
-from collections.abc import Mapping, Sequence
+import re
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import fields
 from enum import IntEnum, auto
 from typing import TYPE_CHECKING, override
@@ -16,12 +17,43 @@ from PySide6.QtGui import QColor, QImage, QUndoCommand
 
 from layer import EmbroideryParameters, Layer, LayerProperties, TextLayer
 from partition import Partition
-from shape import Shape
+from shape import Rect, Shape
 
 if TYPE_CHECKING:
     from state import State
 
 logger = logging.getLogger(__name__)
+
+_AUTO_PARTITION_NAME_RE = re.compile(r"^#[0-9a-fA-F]{6}_(\d+)$")
+
+
+def compute_recolored_partition_name(
+    current_name: str,
+    new_color_hex: str,
+    existing_names: Collection[str],
+) -> str:
+    """Computes a collision-safe partition name when recoloring a partition.
+
+    Custom (non-auto-generated) names are preserved verbatim. Auto-generated
+    ``#rrggbb_N`` names adopt ``new_color_hex`` with the lowest non-negative
+    integer suffix not present in ``existing_names``.
+
+    Args:
+        current_name: Existing partition name.
+        new_color_hex: Target hex color string (e.g., ``"#ff00aa"``).
+        existing_names: Names already used by sibling partitions in the layer.
+
+    Returns:
+        Updated partition name string.
+    """
+    if not _AUTO_PARTITION_NAME_RE.match(current_name):
+        return current_name
+    prefix = new_color_hex.lower()
+    used = set(existing_names)
+    idx = 0
+    while f"{prefix}_{idx}" in used:
+        idx += 1
+    return f"{prefix}_{idx}"
 
 
 class CommandID(IntEnum):
@@ -580,6 +612,95 @@ class DeletePartitionCommand(QUndoCommand):
     def redo(self) -> None:
         self._layer.has_custom_routing = True
         self._state._update_layer_partitions(self._layer, self._new_partitions)
+
+
+class ChangePartitionColorCommand(QUndoCommand):
+    """Undoable command for recoloring a partition while preserving its stitch route."""
+
+    def __init__(
+        self,
+        state: State,
+        layer: Layer,
+        partition: Partition,
+        new_color_hex: str,
+        parent: QUndoCommand | None,
+    ):
+        """Initializes the instance and prepares recolored image and metadata snapshots.
+
+        Args:
+            state: Owning project ``State``.
+            layer: Target ``Layer`` containing ``partition``.
+            partition: ``Partition`` whose pixels and color metadata are updated.
+            new_color_hex: Target hex color string (e.g., ``"#00ff88"``).
+            parent: Optional parent ``QUndoCommand``, or None.
+        """
+        target_qcolor = QColor(new_color_hex)
+        normalized_hex = target_qcolor.name()
+        super().__init__(f"Change Partition Color: {partition.name} -> {normalized_hex}", parent)
+        self._state = state
+        self._layer = layer
+        self._partition = partition
+
+        self._old_image = layer.image.copy()
+        new_image = layer.image.convertToFormat(QImage.Format.Format_ARGB32)
+        img_w = new_image.width()
+        img_h = new_image.height()
+        for shape in partition.route:
+            if isinstance(shape, Rect) and 0 <= shape.x < img_w and 0 <= shape.y < img_h:
+                new_image.setPixelColor(shape.x, shape.y, target_qcolor)
+        self._new_image = new_image
+
+        self._old_color = partition.color
+        self._new_color = normalized_hex
+        self._old_name = partition.name
+        if partition.name is not None:
+            sibling_names = [
+                part.name
+                for part in layer.partitions.values()
+                if part is not partition and part.name is not None
+            ]
+            self._new_name: str | None = compute_recolored_partition_name(
+                partition.name, normalized_hex, sibling_names
+            )
+        else:
+            self._new_name = None
+
+        self._update_text_color = isinstance(layer, TextLayer) and (
+            len(layer.partitions) == 1
+            or (
+                layer.color_name is not None
+                and self._old_color is not None
+                and layer.color_name.lower() == self._old_color.lower()
+            )
+        )
+        self._old_text_color_name = layer.color_name if isinstance(layer, TextLayer) else None
+        self._new_text_color_name = (
+            normalized_hex if self._update_text_color else self._old_text_color_name
+        )
+
+    @override
+    def undo(self) -> None:
+        self._state._apply_partition_color(
+            self._layer,
+            self._partition,
+            self._old_image,
+            self._old_color,
+            self._old_name,
+            self._old_text_color_name if self._update_text_color else None,
+            update_text_color=self._update_text_color,
+        )
+
+    @override
+    def redo(self) -> None:
+        self._state._apply_partition_color(
+            self._layer,
+            self._partition,
+            self._new_image,
+            self._new_color,
+            self._new_name,
+            self._new_text_color_name if self._update_text_color else None,
+            update_text_color=self._update_text_color,
+        )
 
 
 class UpdateStateLayersCommand(QUndoCommand):

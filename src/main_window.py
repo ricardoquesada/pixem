@@ -56,6 +56,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QDialog,
     QDockWidget,
@@ -870,6 +871,15 @@ class MainWindow(QMainWindow):
         self._edit_partition_action.triggered.connect(self._on_partition_edit)
         partition_menu.addAction(self._edit_partition_action)
 
+        self._change_partition_color_action = QAction(
+            create_toolbar_glyph_icon("change_color"), self.tr("Change Color..."), self
+        )
+        self._change_partition_color_action.setToolTip(
+            self.tr("Change Partition Color (Preserves Stitch Route)")
+        )
+        self._change_partition_color_action.triggered.connect(self._on_partition_change_color)
+        partition_menu.addAction(self._change_partition_color_action)
+
         self._optimize_all_partitions_action = QAction(
             create_icon_from_svg(":/icons/svg/actions/simplify-symbolic.svg"),
             self.tr("Optimize All Partitions"),
@@ -1027,6 +1037,7 @@ class MainWindow(QMainWindow):
         self._partitions_dock_toolbar.setObjectName("partitions_dock_toolbar")
         self._partitions_dock_toolbar.setIconSize(QSize(16, 16))
         self._partitions_dock_toolbar.addAction(self._edit_partition_action)
+        self._partitions_dock_toolbar.addAction(self._change_partition_color_action)
         self._partitions_dock_toolbar.addAction(self._optimize_all_partitions_action)
         self._partitions_dock_toolbar.addAction(self._reorder_partitions_action)
         self._partitions_dock_toolbar.addAction(self._delete_partition_action)
@@ -1458,6 +1469,7 @@ class MainWindow(QMainWindow):
         self._fit_to_hoop_action.setEnabled(layer_selected)
 
         self._edit_partition_action.setEnabled(partition_selected)
+        self._change_partition_color_action.setEnabled(partition_selected)
 
         self._zoom_in_action.setEnabled(enabled)
         self._zoom_out_action.setEnabled(enabled)
@@ -2928,6 +2940,22 @@ class MainWindow(QMainWindow):
             partition.route = route
 
     @Slot()
+    def _on_partition_change_color(self) -> None:
+        """Opens a color picker to recolor the selected partition while preserving its route."""
+        if self.state is None:
+            return
+        layer = self.state.selected_layer
+        if layer is None:
+            return
+        partition = layer.selected_partition
+        if partition is None:
+            return
+        initial = QColor(partition.color) if partition.color else QColor(Qt.GlobalColor.white)
+        color = QColorDialog.getColor(initial, self, self.tr("Change Partition Color"))
+        if color.isValid():
+            self.state.change_partition_color(layer, partition, color.name())
+
+    @Slot()
     def _on_partition_delete(self) -> None:
         """Slot to delete the selected partition."""
         if self.state is None:
@@ -3428,6 +3456,7 @@ class MainWindow(QMainWindow):
         self._partition_list.setCurrentItem(item)
         menu = QMenu(self)
         menu.addAction(self._edit_partition_action)
+        menu.addAction(self._change_partition_color_action)
         menu.addAction(self._optimize_all_partitions_action)
         menu.addAction(self._reorder_partitions_action)
         menu.addSeparator()

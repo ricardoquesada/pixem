@@ -14,18 +14,19 @@ from typing import Any, Self
 
 import toml
 from PySide6.QtCore import QByteArray, QObject, Signal
-from PySide6.QtGui import QImage, QImageWriter, QUndoStack
+from PySide6.QtGui import QColor, QImage, QImageWriter, QUndoStack
 
 from embroidery import EmbroideryExporter, StitchPlan, StitchPlanner
 from embroidery.exporter import atomic_temp_output
 from export_svg import ExportToSvg
-from layer import EmbroideryParameters, Layer, LayerProperties
+from layer import EmbroideryParameters, Layer, LayerProperties, TextLayer
 from partition import Partition
 from preferences import get_global_preferences
 from shape import Shape
 from state_properties import StateProperties, StatePropertyFlags
 from undo_commands import (
     AddLayerCommand,
+    ChangePartitionColorCommand,
     DeleteLayerCommand,
     DeletePartitionCommand,
     NudgeLayerPositionCommand,
@@ -474,6 +475,47 @@ class State(QObject):
         del new_partitions[partition_uuid]
         self._undo_stack.push(DeletePartitionCommand(self, layer, partition, new_partitions, None))
 
+    def change_partition_color(self, layer: Layer, partition: Partition, new_color: str) -> bool:
+        """Recolors a partition's pixels and metadata while preserving its stitch route.
+
+        Args:
+            layer: Owning ``Layer`` in this project state.
+            partition: Target ``Partition`` inside ``layer``.
+            new_color: New color specification accepted by ``QColor`` (e.g., ``"#00ff88"``).
+
+        Returns:
+            True if a recolor undo command was pushed, False if validation failed
+            or ``new_color`` matches the partition's current color.
+        """
+        if layer.uuid not in self._layers:
+            logger.error(
+                "Cannot change partition color. Layer %s does not belong to this state",
+                layer.name,
+            )
+            return False
+
+        if partition not in layer.partitions.values():
+            logger.error("Partition %s does not belong to layer %s", partition.name, layer.name)
+            return False
+
+        if not isinstance(new_color, str) or not new_color.strip():
+            logger.warning("Invalid partition color: %r", new_color)
+            return False
+
+        qcolor = QColor(new_color)
+        if not qcolor.isValid():
+            logger.warning("Invalid partition color: %r", new_color)
+            return False
+
+        normalized = qcolor.name()
+        if partition.color is not None:
+            old_qcolor = QColor(partition.color)
+            if old_qcolor.isValid() and old_qcolor.name() == normalized:
+                return False
+
+        self._undo_stack.push(ChangePartitionColorCommand(self, layer, partition, normalized, None))
+        return True
+
     def update_text_layer(self, layer: Layer, text: str, font_name: str, color_name: str) -> None:
         """Pushes an undoable command regenerating a ``TextLayer``."""
         if layer.uuid not in self._layers:
@@ -826,4 +868,31 @@ class State(QObject):
             return
         layer.image = image
         layer.partitions = dict(partitions)
+        self.layer_pixels_changed.emit(layer)
+
+    def _apply_partition_color(
+        self,
+        layer: Layer,
+        partition: Partition,
+        image: QImage,
+        color: str | None,
+        name: str | None,
+        text_color_name: str | None,
+        *,
+        update_text_color: bool = False,
+    ) -> None:
+        if layer.uuid not in self._layers:
+            logger.error(
+                "Cannot apply partition color. Layer %s does not belong to this state",
+                layer.name,
+            )
+            return
+        if partition not in layer.partitions.values():
+            logger.error("Partition %s does not belong to layer %s", partition.name, layer.name)
+            return
+        layer.image = image
+        partition.color = color
+        partition.name = name
+        if update_text_color and isinstance(layer, TextLayer):
+            layer.color_name = text_color_name
         self.layer_pixels_changed.emit(layer)

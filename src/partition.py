@@ -136,6 +136,10 @@ class Partition:
         """Hex color string for this partition, or None if unset."""
         return self._color
 
+    @color.setter
+    def color(self, value: str | None) -> None:
+        self._color = value
+
     @property
     def pixel_count(self) -> int:
         """Number of pixel ``Rect`` entries in the partition route."""
