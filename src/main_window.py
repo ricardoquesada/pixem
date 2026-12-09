@@ -13,11 +13,12 @@ import math
 import os.path
 import re
 import sys
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path as FilePath
+from types import MappingProxyType
 from typing import TYPE_CHECKING, override
 
 from coloraide import Color
@@ -166,6 +167,9 @@ ALLOWED_EMBROIDERY_PARAM_KEYS: frozenset[str] = frozenset(
 
 VALID_PIXEL_ASPECT_RATIO_MODES: frozenset[str] = frozenset(
     {"Square", "VGA / NTSC", "PAL-N", "Freeform"}
+)
+_PIXEL_ASPECT_RATIOS: Mapping[str, float] = MappingProxyType(
+    {"Square": 1.0, "VGA / NTSC": 1.2, "PAL-N": 0.83}
 )
 
 
@@ -1080,6 +1084,26 @@ class MainWindow(QMainWindow):
         self._pixel_height_spinbox.valueChanged.connect(self._on_update_layer_property)
         self._property_layout.addRow(self.tr("Pixel Height (mm):"), self._pixel_height_spinbox)
 
+        self._layer_width_spinbox = QDoubleSpinBox()
+        self._layer_width_spinbox.setDecimals(1)
+        self._layer_width_spinbox.setSingleStep(1.0)
+        self._layer_width_spinbox.setRange(1.0, 9999.9)
+        self._layer_width_spinbox.setKeyboardTracking(False)
+        self._layer_width_spinbox.valueChanged.connect(self._on_layer_width_changed)
+
+        self._layer_height_spinbox = QDoubleSpinBox()
+        self._layer_height_spinbox.setDecimals(1)
+        self._layer_height_spinbox.setSingleStep(1.0)
+        self._layer_height_spinbox.setRange(1.0, 9999.9)
+        self._layer_height_spinbox.setKeyboardTracking(False)
+        self._layer_height_spinbox.valueChanged.connect(self._on_layer_height_changed)
+
+        size_hbox = QHBoxLayout()
+        size_hbox.addWidget(self._layer_width_spinbox)
+        size_hbox.addWidget(QLabel("×"))
+        size_hbox.addWidget(self._layer_height_spinbox)
+        self._property_layout.addRow(self.tr("Size (mm):"), size_hbox)
+
         self._rotation_slider = QSlider(Qt.Horizontal)
         self._rotation_slider.setRange(0, 360)
         self._rotation_slider.setValue(0)
@@ -1810,6 +1834,27 @@ class MainWindow(QMainWindow):
 
         # Update UI state based on mode
         self._pixel_height_spinbox.setEnabled(properties.pixel_aspect_ratio_mode == "Freeform")
+
+        selected_layer = self.state.selected_layer if self.state is not None else None
+        if selected_layer is not None:
+            img_w = selected_layer.image.width()
+            img_h = selected_layer.image.height()
+            if img_w > 0 and img_h > 0:
+                with block_signals((self._layer_width_spinbox, self._layer_height_spinbox)):
+                    self._layer_width_spinbox.setValue(img_w * properties.pixel_size[0])
+                    self._layer_height_spinbox.setValue(img_h * properties.pixel_size[1])
+
+    def _sync_physical_size_spinboxes(self, layer: Layer | None) -> None:
+        """Syncs the physical layer width and height spinboxes from ``layer``."""
+        if layer is None:
+            return
+        img_w = layer.image.width()
+        img_h = layer.image.height()
+        if img_w <= 0 or img_h <= 0:
+            return
+        with block_signals((self._layer_width_spinbox, self._layer_height_spinbox)):
+            self._layer_width_spinbox.setValue(img_w * layer.pixel_size.width())
+            self._layer_height_spinbox.setValue(img_h * layer.pixel_size.height())
 
     def _populate_embroidery_editor(self, embroidery_params: EmbroideryParameters):
         """Populates the embroidery editor with parameters from the selected layer.
@@ -2984,10 +3029,64 @@ class MainWindow(QMainWindow):
     def _sync_pixel_height_for_aspect_ratio(self, width: float, mode: str) -> None:
         if mode == "Freeform":
             return
-        scale_map = {"VGA / NTSC": 1.2, "PAL-N": 0.83}
-        height = width * scale_map.get(mode, 1.0)
+        height = width * _PIXEL_ASPECT_RATIOS.get(mode, 1.0)
         with block_signals(self._pixel_height_spinbox):
             self._pixel_height_spinbox.setValue(height)
+
+    def _apply_physical_dimension_change(self, *, edited_width: bool) -> None:
+        """Applies a user edit to physical layer width or height in mm."""
+        if self.state is None:
+            return
+        layer = self.state.selected_layer
+        if layer is None:
+            return
+        img_w = layer.image.width()
+        img_h = layer.image.height()
+        if img_w <= 0 or img_h <= 0:
+            return
+
+        min_px = self._pixel_width_spinbox.minimum()
+        max_px = self._pixel_width_spinbox.maximum()
+        mode = self._pixel_aspect_ratio_combo.currentText()
+
+        if mode != "Freeform":
+            ratio = _PIXEL_ASPECT_RATIOS.get(mode, 1.0)
+            if edited_width:
+                px_w = max(min_px, min(max_px, self._layer_width_spinbox.value() / img_w))
+                px_h = max(min_px, min(max_px, px_w * ratio))
+            else:
+                px_h = max(min_px, min(max_px, self._layer_height_spinbox.value() / img_h))
+                px_w = max(min_px, min(max_px, px_h / ratio))
+            with block_signals(
+                (
+                    self._pixel_width_spinbox,
+                    self._pixel_height_spinbox,
+                    self._layer_width_spinbox,
+                    self._layer_height_spinbox,
+                )
+            ):
+                self._pixel_width_spinbox.setValue(px_w)
+                self._pixel_height_spinbox.setValue(px_h)
+                self._layer_width_spinbox.setValue(img_w * px_w)
+                self._layer_height_spinbox.setValue(img_h * px_h)
+        elif edited_width:
+            px_w = max(min_px, min(max_px, self._layer_width_spinbox.value() / img_w))
+            with block_signals(self._pixel_width_spinbox):
+                self._pixel_width_spinbox.setValue(px_w)
+        else:
+            px_h = max(min_px, min(max_px, self._layer_height_spinbox.value() / img_h))
+            with block_signals(self._pixel_height_spinbox):
+                self._pixel_height_spinbox.setValue(px_h)
+
+        self._on_update_layer_property()
+
+    @Slot()
+    def _on_layer_width_changed(self) -> None:
+        self._apply_physical_dimension_change(edited_width=True)
+
+    @Slot()
+    def _on_layer_height_changed(self) -> None:
+        self._apply_physical_dimension_change(edited_width=False)
 
     @Slot()
     def _on_pixel_width_changed(self) -> None:
@@ -3611,6 +3710,7 @@ class MainWindow(QMainWindow):
         item = self._layer_list.currentItem()
         if item and item.data(Qt.UserRole) == layer.uuid:
             self._populate_partitions(layer)
+            self._sync_physical_size_spinboxes(layer)
 
         self._refresh_active_stitch_plan()
         self._update_statusbar()

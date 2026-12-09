@@ -91,6 +91,13 @@ _NUDGE_KEY_DELTAS = MappingProxyType(
         Qt.Key.Key_Down: (0.0, 1.0),
     }
 )
+_PIXEL_ASPECT_RATIOS: Mapping[str, float] = MappingProxyType(
+    {
+        "Square": 1.0,
+        "VGA / NTSC": 1.2,
+        "PAL-N": 0.83,
+    }
+)
 _UNSET = object()
 
 
@@ -496,6 +503,7 @@ class Canvas(QWidget):
         self._start_position = QPointF(0.0, 0.0)
         self._scale_anchor_type = Canvas.HandleType.NONE
         self._global_anchor = QPointF(0.0, 0.0)
+        self._scale_unlocked_aspect = False
 
         self._cached_grid_visible = preferences.get_grid_visible()
         self._cached_grid_size = preferences.get_grid_size_mm()
@@ -2142,6 +2150,7 @@ class Canvas(QWidget):
         self._scale_preview = QSizeF(1.0, 1.0)
         self._position_preview_delta = QPointF(0.0, 0.0)
         self._rotation_preview = 0.0
+        self._scale_unlocked_aspect = False
         self._snap_guide_x = None
         self._snap_guide_y = None
         if not self._space_held:
@@ -2626,7 +2635,11 @@ class Canvas(QWidget):
 
         new_w = max(1.0, abs(local_mouse.x() - local_anchor.x()))
         new_h = max(1.0, abs(local_mouse.y() - local_anchor.y()))
-        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+        is_freeform = layer.pixel_aspect_ratio_mode == "Freeform"
+        shift_held = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        lock_aspect = (not is_freeform) if not shift_held else is_freeform
+        self._scale_unlocked_aspect = not lock_aspect
+        if lock_aspect and orig_h > 0 and orig_w > 0:
             orig_ratio = orig_w / orig_h
             if new_w / new_h > orig_ratio:
                 new_w = new_h * orig_ratio
@@ -2713,6 +2726,7 @@ class Canvas(QWidget):
         layer = self._state.selected_layer
         if not layer:
             self._mode_status = Canvas.ModeStatus.IDLE
+            self._scale_unlocked_aspect = False
             return
 
         status = self._mode_status
@@ -2738,8 +2752,15 @@ class Canvas(QWidget):
             props = copy.deepcopy(layer.properties)
             props.pixel_size = new_pixel_size
             props.position = (new_position.x(), new_position.y())
+            if self._scale_unlocked_aspect and props.pixel_aspect_ratio_mode != "Freeform":
+                expected_ratio = _PIXEL_ASPECT_RATIOS.get(props.pixel_aspect_ratio_mode, 1.0)
+                if new_pixel_size[0] > 0:
+                    actual_ratio = new_pixel_size[1] / new_pixel_size[0]
+                    if abs(actual_ratio - expected_ratio) > 1e-3:
+                        props.pixel_aspect_ratio_mode = "Freeform"
             self._state.set_layer_properties(layer, props)
 
+        self._scale_unlocked_aspect = False
         self._active_handle = Canvas.HandleType.NONE
         self._mouse_start_coords = QPointF(0.0, 0.0)
         self._mouse_start_world = QPointF(0.0, 0.0)
