@@ -37,7 +37,6 @@ from PySide6.QtGui import (
     QMouseEvent,
     QPainter,
     QPaintEvent,
-    QPalette,
     QPen,
     QPixmap,
     QUndoCommand,
@@ -55,14 +54,19 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
-    QScrollArea,
+    QSizePolicy,
     QToolBar,
     QVBoxLayout,
     QWidget,
 )
 
 from image_utils import create_icon_from_svg, create_toolbar_glyph_icon
-from viewport_zoom import ViewportZoomController, apply_anchored_scroll_zoom
+from viewport_zoom import (
+    ViewportCamera2D,
+    ViewportZoomController,
+    draw_editor_desk_backdrop,
+    wheel_event_pan_delta,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -186,7 +190,14 @@ class PixelImageWidget(QWidget):
         """
         super().__init__(parent)
         self._image = image.convertToFormat(QImage.Format.Format_ARGB32)
-        self._zoom_factor = 16.0
+        self._camera = ViewportCamera2D(
+            zoom=DEFAULT_PIXEL_ZOOM_FACTOR,
+            min_zoom=MIN_PIXEL_ZOOM_FACTOR,
+            max_zoom=MAX_PIXEL_ZOOM_FACTOR,
+            content_w=self._image.width(),
+            content_h=self._image.height(),
+        )
+        self._zoom_factor = self._camera.zoom
         self._tool = self.Tool.PENCIL
         self._active_color = QColor(Qt.GlobalColor.black)
         self._show_grid = True
@@ -200,13 +211,46 @@ class PixelImageWidget(QWidget):
         self._checkerboard_brush = _create_checkerboard_brush()
 
         self.setMouseTracking(True)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self._update_widget_size()
+        self.updateGeometry()
 
     @property
     def zoom_factor(self) -> float:
         """Current magnification factor of the pixel editor canvas."""
-        return self._zoom_factor
+        return self._camera.zoom
+
+    @property
+    def view_center(self) -> QPointF:
+        """Image-pixel coordinate currently centered in the viewport."""
+        return QPointF(self._camera.view_center)
+
+    def set_view_center(self, center: QPointF) -> None:
+        """Centers the camera on ``center`` in image pixels within generous overscroll bounds."""
+        if self._camera.set_view_center(center, self._image.width(), self._image.height()):
+            self.update()
+
+    def center_view(self) -> None:
+        """Centers the image inside the pixel editor viewport."""
+        self._camera.center_on(self._image.width(), self._image.height())
+        self.update()
+
+    def pan_by_pixels(self, dx_px: float, dy_px: float) -> None:
+        """Pans the pixel editor view by ``(dx_px, dy_px)`` screen pixels."""
+        if self._camera.pan_by_pixels(dx_px, dy_px, self._image.width(), self._image.height()):
+            self.update()
+
+    @Slot(float, float)
+    def _on_pan_by(self, dx_px: float, dy_px: float) -> None:
+        self.pan_by_pixels(dx_px, dy_px)
+
+    def screen_to_image(self, pos_px: QPointF) -> QPointF:
+        """Maps widget pixel coordinates into image pixel coordinates."""
+        return self._camera.screen_to_image(pos_px, float(self.width()), float(self.height()))
+
+    def image_to_screen(self, point_img: QPointF) -> QPointF:
+        """Maps image pixel coordinates into widget pixel coordinates."""
+        return self._camera.image_to_screen(point_img, float(self.width()), float(self.height()))
 
     @property
     def tool(self) -> Tool:
@@ -245,58 +289,53 @@ class PixelImageWidget(QWidget):
         self._show_grid = show
         self.update()
 
-    def _find_parent_scroll_area(self) -> QScrollArea | None:
-        widget: object = self
-        while widget is not None and not isinstance(widget, QScrollArea):
-            widget = widget.parent() if isinstance(widget, QWidget) else None
-        return widget
-
-    def _apply_zoom(self, zoom: float) -> None:
-        self._zoom_factor = zoom
-        self._update_widget_size()
-        self.zoom_changed.emit(zoom)
-
     def set_zoom_factor(
         self,
         target_zoom: float,
         anchor_viewport_pos: QPointF | None = None,
     ) -> None:
         """Sets the pixel editor zoom factor, anchored at ``anchor_viewport_pos``."""
-        if not math.isfinite(target_zoom):
-            return
-        new_zoom = max(MIN_PIXEL_ZOOM_FACTOR, min(MAX_PIXEL_ZOOM_FACTOR, float(target_zoom)))
-        old_zoom = float(self._zoom_factor)
-        if abs(new_zoom - old_zoom) < 1e-6:
-            return
-        apply_anchored_scroll_zoom(
-            self._find_parent_scroll_area(),
-            self,
-            old_zoom,
-            new_zoom,
-            self._apply_zoom,
+        changed = self._camera.set_zoom(
+            target_zoom,
+            float(self.width()),
+            float(self.height()),
+            float(self._image.width()),
+            float(self._image.height()),
             anchor_viewport_pos,
         )
+        if not changed:
+            return
+        self._zoom_factor = self._camera.zoom
+        self.updateGeometry()
+        self.update()
+        self.zoom_changed.emit(self._zoom_factor)
 
     def zoom_in(self) -> None:
         """Increases zoom factor by 25%, clamped at 64x."""
-        self.set_zoom_factor(self._zoom_factor * ZOOM_STEP_FACTOR)
+        self.set_zoom_factor(self._camera.zoom * ZOOM_STEP_FACTOR)
 
     def zoom_out(self) -> None:
         """Decreases zoom factor by 20%, clamped at 1x."""
-        self.set_zoom_factor(self._zoom_factor / ZOOM_STEP_FACTOR)
+        self.set_zoom_factor(self._camera.zoom / ZOOM_STEP_FACTOR)
 
     def zoom_reset(self) -> None:
-        """Resets the zoom factor back to the default 16x magnification."""
+        """Resets zoom to 16x and recenters the image."""
         self.set_zoom_factor(DEFAULT_PIXEL_ZOOM_FACTOR)
+        self.center_view()
 
-    def zoom_fit(self, viewport_size: QSize) -> None:
-        """Adjusts zoom factor so the full image fits inside ``viewport_size``."""
-        img_w = self._image.width()
-        img_h = self._image.height()
-        if img_w <= 0 or img_h <= 0 or viewport_size.width() <= 0 or viewport_size.height() <= 0:
+    def zoom_fit(self, viewport_size: QSize | None = None) -> None:
+        """Fits the full image inside ``viewport_size`` (or current size) and recenters."""
+        target = viewport_size if viewport_size is not None else self.size()
+        fit_zoom = self._camera.compute_fit_zoom(
+            float(target.width()),
+            float(target.height()),
+            float(self._image.width()),
+            float(self._image.height()),
+        )
+        if fit_zoom is None:
             return
-        fit_zoom = min(viewport_size.width() / img_w, viewport_size.height() / img_h)
         self.set_zoom_factor(fit_zoom)
+        self.center_view()
 
     @Slot(float, object, bool)
     def zoom_by(
@@ -306,38 +345,43 @@ class PixelImageWidget(QWidget):
         _interactive: bool = False,
     ) -> None:
         """Scales the pixel editor zoom factor multiplicatively around an anchor."""
-        self.set_zoom_factor(self._zoom_factor * multiplier, anchor_viewport_pos)
+        self.set_zoom_factor(self._camera.zoom * multiplier, anchor_viewport_pos)
 
     @Slot(object)
     def smart_zoom(self, anchor_viewport_pos: QPointF | None = None) -> None:
         """Toggles between 16x and 32x pixel magnification around the cursor."""
-        if abs(self._zoom_factor - DEFAULT_PIXEL_ZOOM_FACTOR) <= 0.5:
+        if abs(self._camera.zoom - DEFAULT_PIXEL_ZOOM_FACTOR) <= 0.5:
             self.set_zoom_factor(DEFAULT_PIXEL_ZOOM_FACTOR * 2.0, anchor_viewport_pos)
         else:
             self.set_zoom_factor(DEFAULT_PIXEL_ZOOM_FACTOR, anchor_viewport_pos)
 
-    def _update_widget_size(self) -> None:
-        self.resize(self.sizeHint())
-        self.updateGeometry()
-        self.update()
-
     @override
     def sizeHint(self) -> QSize:
         return QSize(
-            int(self._image.width() * self._zoom_factor),
-            int(self._image.height() * self._zoom_factor),
+            int(self._image.width() * self._camera.zoom),
+            int(self._image.height() * self._camera.zoom),
         )
 
     @override
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
+        zoom = self._camera.zoom
+        origin = self._camera.viewport_origin_px(float(self.width()), float(self.height()))
+        artboard_rect = QRectF(
+            origin.x(),
+            origin.y(),
+            self._image.width() * zoom,
+            self._image.height() * zoom,
+        )
 
-        # 1. Draw Checkerboard Background
-        self._draw_checkerboard(painter, self.rect())
+        # 1. Draw Desk Backdrop + Checkerboard inside Sprite Bounds
+        draw_editor_desk_backdrop(painter, self, artboard_rect)
+        self._draw_checkerboard(painter, artboard_rect)
 
         # 2. Draw Image
         painter.save()
-        painter.scale(self._zoom_factor, self._zoom_factor)
+        painter.translate(origin.x(), origin.y())
+        painter.scale(zoom, zoom)
         if self._cached_pixmap is None:
             self._cached_pixmap = QPixmap.fromImage(self._image)
         painter.drawPixmap(0, 0, self._cached_pixmap)
@@ -345,49 +389,57 @@ class PixelImageWidget(QWidget):
 
         # 3. Draw Grid
         if self._show_grid:
-            self._draw_grid(painter, event.rect())
+            self._draw_grid(painter, event.rect(), origin)
 
         # 4. Draw Hover Cursor
         if self._hover_pos is not None:
-            self._draw_hover_cursor(painter)
+            self._draw_hover_cursor(painter, origin, zoom)
 
         painter.end()
 
-    def _draw_checkerboard(self, painter: QPainter, rect: QRect) -> None:
+    def _draw_checkerboard(self, painter: QPainter, rect: QRectF) -> None:
         painter.save()
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(self._checkerboard_brush)
         painter.drawRect(rect)
         painter.restore()
 
-    def _draw_grid(self, painter: QPainter, clip_rect: QRect) -> None:
+    def _draw_grid(self, painter: QPainter, clip_rect: QRect, origin: QPointF) -> None:
         painter.save()
         pen = QPen(QColor(100, 100, 100, 80), 1)
         pen.setCosmetic(True)
         painter.setPen(pen)
         w = self._image.width()
         h = self._image.height()
-        zoom = self._zoom_factor
-        max_x_px = w * zoom
-        max_y_px = h * zoom
-        x0 = max(0, math.floor(clip_rect.left() / zoom))
-        x1 = min(w, math.ceil((clip_rect.right() + 1) / zoom))
-        y0 = max(0, math.floor(clip_rect.top() / zoom))
-        y1 = min(h, math.ceil((clip_rect.bottom() + 1) / zoom))
+        zoom = self._camera.zoom
+        ox = origin.x()
+        oy = origin.y()
+        min_x_px = ox
+        max_x_px = ox + w * zoom
+        min_y_px = oy
+        max_y_px = oy + h * zoom
+        x0 = max(0, math.floor((clip_rect.left() - ox) / zoom))
+        x1 = min(w, math.ceil((clip_rect.right() + 1 - ox) / zoom))
+        y0 = max(0, math.floor((clip_rect.top() - oy) / zoom))
+        y1 = min(h, math.ceil((clip_rect.bottom() + 1 - oy) / zoom))
 
-        lines = [QLineF(x * zoom, 0.0, x * zoom, max_y_px) for x in range(x0, x1 + 1)]
-        lines.extend(QLineF(0.0, y * zoom, max_x_px, y * zoom) for y in range(y0, y1 + 1))
+        lines = [
+            QLineF(ox + x * zoom, min_y_px, ox + x * zoom, max_y_px) for x in range(x0, x1 + 1)
+        ]
+        lines.extend(
+            QLineF(min_x_px, oy + y * zoom, max_x_px, oy + y * zoom) for y in range(y0, y1 + 1)
+        )
         if lines:
             painter.drawLines(lines)
         painter.restore()
 
-    def _draw_hover_cursor(self, painter: QPainter) -> None:
+    def _draw_hover_cursor(self, painter: QPainter, origin: QPointF, zoom: float) -> None:
         if self._hover_pos is None:
             return
         painter.save()
-        x = self._hover_pos.x() * self._zoom_factor
-        y = self._hover_pos.y() * self._zoom_factor
-        rect = QRectF(x, y, self._zoom_factor, self._zoom_factor)
+        x = origin.x() + self._hover_pos.x() * zoom
+        y = origin.y() + self._hover_pos.y() * zoom
+        rect = QRectF(x, y, zoom, zoom)
 
         # Draw a thin black and white dashed rect around the hovered pixel
         pen = QPen(Qt.GlobalColor.black, 1)
@@ -498,9 +550,9 @@ class PixelImageWidget(QWidget):
 
         # Right click acts as quick color picker
         if event.button() == Qt.MouseButton.RightButton:
-            pos = event.position()
-            x = int(pos.x() / self._zoom_factor)
-            y = int(pos.y() / self._zoom_factor)
+            img_pt = self.screen_to_image(event.position())
+            x = math.floor(img_pt.x())
+            y = math.floor(img_pt.y())
             if 0 <= x < self._image.width() and 0 <= y < self._image.height():
                 color = self._image.pixelColor(x, y)
                 self.color_picked.emit(color)
@@ -509,9 +561,9 @@ class PixelImageWidget(QWidget):
 
         if event.button() == Qt.MouseButton.LeftButton:
             event.accept()
-            pos = event.position()
-            x = int(pos.x() / self._zoom_factor)
-            y = int(pos.y() / self._zoom_factor)
+            img_pt = self.screen_to_image(event.position())
+            x = math.floor(img_pt.x())
+            y = math.floor(img_pt.y())
             if self._tool == self.Tool.FLOOD_FILL:
                 self._apply_flood_fill(x, y)
                 return
@@ -529,17 +581,30 @@ class PixelImageWidget(QWidget):
         )
         if not is_panning or self._pan_last_pos is None:
             return False
-        scroll_area = self._find_parent_scroll_area()
-        if not isinstance(scroll_area, QScrollArea):
-            return False
         delta = event.position() - self._pan_last_pos
-        h_bar = scroll_area.horizontalScrollBar()
-        v_bar = scroll_area.verticalScrollBar()
-        h_bar.setValue(h_bar.value() - delta.x())
-        v_bar.setValue(v_bar.value() - delta.y())
+        self.pan_by_pixels(delta.x(), delta.y())
         self._pan_last_pos = event.position()
         event.accept()
         return True
+
+    def _update_hover_from_screen_pos(self, pos_px: QPointF) -> tuple[int, int]:
+        img_pt = self.screen_to_image(pos_px)
+        x = math.floor(img_pt.x())
+        y = math.floor(img_pt.y())
+
+        if 0 <= x < self._image.width() and 0 <= y < self._image.height():
+            new_hover: QPoint | None = QPoint(x, y)
+        else:
+            new_hover = None
+
+        if new_hover != self._hover_pos:
+            self._hover_pos = new_hover
+            if new_hover is None:
+                self.hover_position_changed.emit(None, None)
+            else:
+                self.hover_position_changed.emit(new_hover.x(), new_hover.y())
+        self.update()
+        return (x, y)
 
     def _draw_stroke_to(self, x: int, y: int) -> None:
         if self._tool in (self.Tool.PENCIL, self.Tool.ERASER) and self._last_draw_pos is not None:
@@ -558,22 +623,7 @@ class PixelImageWidget(QWidget):
         if self._handle_pan_move(event):
             return
 
-        pos = event.position()
-        x = int(pos.x() / self._zoom_factor)
-        y = int(pos.y() / self._zoom_factor)
-
-        if 0 <= x < self._image.width() and 0 <= y < self._image.height():
-            new_hover: QPoint | None = QPoint(x, y)
-        else:
-            new_hover = None
-
-        if new_hover != self._hover_pos:
-            self._hover_pos = new_hover
-            if new_hover is None:
-                self.hover_position_changed.emit(None, None)
-            else:
-                self.hover_position_changed.emit(new_hover.x(), new_hover.y())
-        self.update()
+        x, y = self._update_hover_from_screen_pos(event.position())
 
         if self._is_drawing and event.buttons() & Qt.MouseButton.LeftButton:
             self._draw_stroke_to(x, y)
@@ -657,6 +707,13 @@ class PixelImageWidget(QWidget):
 
     @override
     def wheelEvent(self, event: QWheelEvent) -> None:
+        pan_delta = wheel_event_pan_delta(event)
+        if pan_delta is not None:
+            dx, dy = pan_delta
+            self.pan_by_pixels(dx, dy)
+            self._update_hover_from_screen_pos(event.position())
+            event.accept()
+            return
         super().wheelEvent(event)
 
 
@@ -685,17 +742,12 @@ class PixelEditorDialog(QDialog):
         self._undo_stack = QUndoStack(self)
         self._image_widget = PixelImageWidget(self._original_image, self)
 
-        self._scroll_area = QScrollArea()
-        self._scroll_area.setWidget(self._image_widget)
-        self._scroll_area.setWidgetResizable(False)
-        self._scroll_area.setBackgroundRole(QPalette.ColorRole.Dark)
-
         self._zoom_controller = ViewportZoomController(parent=self)
-        self._zoom_controller.set_viewport(self._scroll_area.viewport())
+        self._zoom_controller.set_viewport(self._image_widget)
         self._zoom_controller.zoom_by.connect(self._image_widget.zoom_by)
+        self._zoom_controller.pan_by.connect(self._image_widget._on_pan_by)
         self._zoom_controller.smart_zoom_requested.connect(self._image_widget.smart_zoom)
         self._zoom_controller.attach(self._image_widget)
-        self._zoom_controller.attach(self._scroll_area.viewport())
 
         self._hover_coords: tuple[int | None, int | None] = (None, None)
         self._mode_actions: dict[PixelImageWidget.Tool, QAction] = {}
@@ -862,7 +914,7 @@ class PixelEditorDialog(QDialog):
         bottom_layout.addWidget(button_box)
 
         image_palette_layout = QHBoxLayout()
-        image_palette_layout.addWidget(self._scroll_area, 1)
+        image_palette_layout.addWidget(self._image_widget, 1)
         image_palette_layout.addWidget(palette_group, 0)
 
         main_layout = QVBoxLayout()
@@ -891,7 +943,7 @@ class PixelEditorDialog(QDialog):
 
     @Slot()
     def _on_zoom_fit(self) -> None:
-        self._image_widget.zoom_fit(self._scroll_area.viewport().size())
+        self._image_widget.zoom_fit(self._image_widget.size())
 
     @Slot(int)
     def _on_undo_index_changed(self, _index: int) -> None:
