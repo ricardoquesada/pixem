@@ -8,6 +8,7 @@ import weakref
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from enum import IntEnum, auto
+from itertools import pairwise
 from types import MappingProxyType
 from typing import TypeVar, override
 
@@ -16,10 +17,12 @@ from PySide6.QtCore import (
     QItemSelection,
     QItemSelectionModel,
     QObject,
+    QPoint,
     QPointF,
     QRect,
     QSize,
     Qt,
+    Signal,
     Slot,
 )
 from PySide6.QtGui import (
@@ -57,7 +60,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from image_utils import create_icon_from_svg
+from image_utils import create_icon_from_svg, create_toolbar_glyph_icon
 from partition import Partition
 from path_finder import PathFinder
 from preferences import get_global_preferences
@@ -128,6 +131,19 @@ def _format_shape_label(index: int, shape: Shape) -> str:
     raise TypeError(f"Unknown shape: {shape}")
 
 
+def _count_route_metrics(shapes: Sequence[Shape]) -> tuple[int, int, int]:
+    """Returns ``(shape_count, bridge_count, jump_count)`` for a partition route."""
+    bridge_count = sum(1 for shape in shapes if isinstance(shape, Path))
+    jump_count = sum(
+        1
+        for prev_shape, curr_shape in pairwise(shapes)
+        if isinstance(prev_shape, Rect)
+        and isinstance(curr_shape, Rect)
+        and max(abs(curr_shape.x - prev_shape.x), abs(curr_shape.y - prev_shape.y)) > 1
+    )
+    return len(shapes), bridge_count, jump_count
+
+
 class UpdateShapesCommand(QUndoCommand):
     """Local undo command capturing shape order and selection updates."""
 
@@ -176,6 +192,9 @@ class UpdateShapesCommand(QUndoCommand):
 
 class ImageWidget(QWidget):
     """Canvas widget for painting and path-editing partition shapes."""
+
+    hover_position_changed = Signal(object, object)
+    zoom_changed = Signal(float)
 
     class PrimitiveMode(IntEnum):
         """Supported geometric primitive types for partition editing."""
@@ -263,7 +282,7 @@ class ImageWidget(QWidget):
         self._edit_mode = self.EditMode.PAINT
         self._corner_position = self.CornerPosition.TOP_LEFT
         self._coord_mode: ImageWidget.CoordMode = self.CoordMode.ADD
-        self._show_grid = False
+        self._show_grid = True
 
         prefs = get_global_preferences()
         self._background_color = QColor(prefs.get_partition_background_color_name())
@@ -272,9 +291,17 @@ class ImageWidget(QWidget):
         self._zoom_factor: float = PAINT_SCALE_FACTOR
         self._pan_last_pos = None
         self._space_held = False
+        self._hover_pos: QPoint | None = None
+        self._is_painting = False
 
+        self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._update_widget_size()
+
+    @property
+    def zoom_factor(self) -> float:
+        """Current magnification factor of the partition editor canvas."""
+        return self._zoom_factor
 
     @property
     def _partition_dialog(self) -> "PartitionDialog":
@@ -323,6 +350,7 @@ class ImageWidget(QWidget):
     def _apply_zoom(self, zoom: float) -> None:
         self._zoom_factor = zoom
         self._update_widget_size()
+        self.zoom_changed.emit(zoom)
 
     def set_zoom_factor(
         self,
@@ -360,6 +388,15 @@ class ImageWidget(QWidget):
     def zoom_reset(self) -> None:
         """Resets the zoom factor back to the default `PAINT_SCALE_FACTOR`."""
         self.set_zoom_factor(PAINT_SCALE_FACTOR)
+
+    def zoom_fit(self, viewport_size: QSize) -> None:
+        """Adjusts zoom factor so the full image fits inside ``viewport_size``."""
+        img_w = self._image.width()
+        img_h = self._image.height()
+        if img_w <= 0 or img_h <= 0 or viewport_size.width() <= 0 or viewport_size.height() <= 0:
+            return
+        fit_zoom = min(viewport_size.width() / img_w, viewport_size.height() / img_h)
+        self.set_zoom_factor(fit_zoom)
 
     @Slot(float, object, bool)
     def zoom_by(
@@ -448,6 +485,7 @@ class ImageWidget(QWidget):
     def focusOutEvent(self, event: QFocusEvent) -> None:
         self._space_held = False
         self._pan_last_pos = None
+        self._is_painting = False
         self.unsetCursor()
         super().focusOutEvent(event)
 
@@ -827,6 +865,7 @@ class ImageWidget(QWidget):
 
         match self._edit_mode:
             case ImageWidget.EditMode.PAINT:
+                self._is_painting = True
                 self._coord_mode = (
                     self.CoordMode.ADD if event.button() == Qt.LeftButton else self.CoordMode.REMOVE
                 )
@@ -855,15 +894,34 @@ class ImageWidget(QWidget):
             event.accept()
             return
 
+        pos_f = event.position()
+        px = math.floor(pos_f.x() / self._zoom_factor)
+        py = math.floor(pos_f.y() / self._zoom_factor)
+        if 0 <= px < self._image.width() and 0 <= py < self._image.height():
+            new_hover: QPoint | None = QPoint(px, py)
+        else:
+            new_hover = None
+
+        if new_hover != self._hover_pos:
+            self._hover_pos = new_hover
+            if new_hover is None:
+                self.hover_position_changed.emit(None, None)
+            else:
+                self.hover_position_changed.emit(new_hover.x(), new_hover.y())
+
         if self._edit_mode != ImageWidget.EditMode.PAINT:
             event.ignore()
             return
 
+        if not (
+            self._is_painting
+            or (event.buttons() & (Qt.MouseButton.LeftButton | Qt.MouseButton.RightButton))
+        ):
+            event.ignore()
+            return
+
         event.accept()
-        pos = event.position().toPoint()
-        x = pos.x() / self._zoom_factor
-        y = pos.y() / self._zoom_factor
-        self._update_shape(Rect(int(x), int(y)))
+        self._update_shape(Rect(px, py))
 
     @override
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
@@ -884,6 +942,7 @@ class ImageWidget(QWidget):
             event.ignore()
             return
 
+        self._is_painting = False
         event.accept()
 
         full_shapes = _merge_selected_first(self._selected_shapes, self._original_shapes)
@@ -920,11 +979,34 @@ class ImageWidget(QWidget):
             event.accept()
 
     @override
+    def leaveEvent(self, event: QEvent) -> None:
+        if self._hover_pos is not None:
+            self._hover_pos = None
+            self.hover_position_changed.emit(None, None)
+        super().leaveEvent(event)
+
+    @override
     def sizeHint(self) -> QSize:
         return QSize(
             int(self._image.size().width() * self._zoom_factor),
             int(self._image.size().height() * self._zoom_factor),
         )
+
+
+_MODE_HINTS: Mapping[ImageWidget.EditMode, str] = MappingProxyType(
+    {
+        ImageWidget.EditMode.PAINT: "Paint (P): Left-drag adds pixels to front; Right-drag removes.",
+        ImageWidget.EditMode.ADD_AUTO_PATH: (
+            "Auto Path (A): Click start and end pixels to route a travel stitch."
+        ),
+        ImageWidget.EditMode.ADD_MANUAL_PATH: (
+            "Manual Path (M): Click vertices, Right-click undoes, Enter/Double-click finishes."
+        ),
+        ImageWidget.EditMode.SELECT: (
+            "Select (S): Drag list rows or Shift+Arrows to reorder; Del removes."
+        ),
+    }
+)
 
 
 class OptimizeRouteDialog(QDialog):
@@ -1058,6 +1140,9 @@ class PartitionDialog(QDialog):
 
         self._mode_actions: dict[ImageWidget.EditMode, QAction] = {}
         self._corner_actions: dict[ImageWidget.CornerPosition, QAction] = {}
+        self._hover_coords: tuple[int | None, int | None] = (None, None)
+        self._hint_label = QLabel()
+        self._status_label = QLabel()
 
         self._edit_mode: ImageWidget.EditMode | None = None
         self._set_edit_mode(ImageWidget.EditMode.PAINT)
@@ -1065,7 +1150,10 @@ class PartitionDialog(QDialog):
 
         toolbar = self._build_toolbar()
         self._setup_layout(toolbar)
+        self._image_widget.hover_position_changed.connect(self._on_hover_position_changed)
+        self._image_widget.zoom_changed.connect(self._on_zoom_changed)
         self._resize_dialog()
+        self._update_status_label()
 
     def _build_toolbar(self) -> QToolBar:
         toolbar = QToolBar()
@@ -1089,12 +1177,33 @@ class PartitionDialog(QDialog):
             action.triggered.connect(slot)
             toolbar.addAction(action)
 
+        self._action_zoom_reset = QAction(
+            QIcon.fromTheme("zoom-original"),
+            self.tr("Reset Zoom"),
+            self,
+        )
+        self._action_zoom_reset.setShortcut(QKeySequence("Ctrl+0"))
+        self._action_zoom_reset.setToolTip(self.tr("Reset Zoom (0 / Ctrl+0)"))
+        self._action_zoom_reset.triggered.connect(self._on_zoom_reset)
+        toolbar.addAction(self._action_zoom_reset)
+
+        self._action_zoom_fit = QAction(
+            create_toolbar_glyph_icon("zoom_fit", ICON_SIZE),
+            self.tr("Zoom to Fit"),
+            self,
+        )
+        self._action_zoom_fit.setShortcut(QKeySequence("Ctrl+9"))
+        self._action_zoom_fit.setToolTip(self.tr("Zoom to Fit (Ctrl+9)"))
+        self._action_zoom_fit.triggered.connect(self._on_zoom_fit)
+        toolbar.addAction(self._action_zoom_fit)
+
         self._action_show_grid = QAction(
             create_icon_from_svg(":/icons/svg/actions/show-grid-symbolic.svg", ICON_SIZE),
             self.tr("Show Grid"),
             self,
         )
         self._action_show_grid.setCheckable(True)
+        self._action_show_grid.setChecked(True)
         self._action_show_grid.toggled.connect(self._on_action_show_grid)
         toolbar.addAction(self._action_show_grid)
 
@@ -1192,11 +1301,17 @@ class PartitionDialog(QDialog):
         button_box.accepted.connect(self.accept)
         button_box.rejected.connect(self.reject)
 
+        footer_layout = QHBoxLayout()
+        footer_layout.setContentsMargins(10, 0, 10, 0)
+        footer_layout.addWidget(self._hint_label, 1)
+        footer_layout.addWidget(self._status_label, 0)
+        footer_layout.addWidget(button_box)
+
         main_layout = QVBoxLayout()
         main_layout.setContentsMargins(0, 0, 0, 10)
         main_layout.addWidget(toolbar)
         main_layout.addLayout(image_list_layout)
-        main_layout.addWidget(button_box)
+        main_layout.addLayout(footer_layout)
         self.setLayout(main_layout)
 
         self._toolbar = toolbar
@@ -1229,7 +1344,14 @@ class PartitionDialog(QDialog):
         finally:
             self._list_widget.setUpdatesEnabled(True)
 
+    def set_edit_mode(self, mode: ImageWidget.EditMode) -> None:
+        """Switches the active partition editing mode and updates toolbar state and hints."""
+        for action_mode, action in self._mode_actions.items():
+            action.setChecked(action_mode == mode)
+        self._set_edit_mode(mode)
+
     def _set_edit_mode(self, mode: ImageWidget.EditMode) -> None:
+        self._hint_label.setText(self.tr(_MODE_HINTS[mode]))
         if mode == self._edit_mode:
             return
         self._edit_mode = mode
@@ -1272,6 +1394,31 @@ class PartitionDialog(QDialog):
     @Slot()
     def _on_zoom_out(self) -> None:
         self._image_widget.zoom_out()
+
+    @Slot()
+    def _on_zoom_reset(self) -> None:
+        self._image_widget.zoom_reset()
+
+    @Slot()
+    def _on_zoom_fit(self) -> None:
+        self._image_widget.zoom_fit(self._scroll_area.viewport().size())
+
+    def _update_status_label(self) -> None:
+        x, y = self._hover_coords
+        zoom_pct = round(self._image_widget.zoom_factor * 100)
+        if x is not None and y is not None:
+            self._status_label.setText(f"X: {x}, Y: {y} · {zoom_pct}%")
+        else:
+            self._status_label.setText(f"{zoom_pct}%")
+
+    @Slot(object, object)
+    def _on_hover_position_changed(self, x: int | None, y: int | None) -> None:
+        self._hover_coords = (x, y)
+        self._update_status_label()
+
+    @Slot(float)
+    def _on_zoom_changed(self, _zoom: float) -> None:
+        self._update_status_label()
 
     @Slot()
     def _on_action_edit_mode(self, value: bool = False) -> None:
@@ -1394,6 +1541,22 @@ class PartitionDialog(QDialog):
             )
             self._undo_stack.push(command)
             self.mark_dirty()
+            before_shapes, before_bridges, before_jumps = _count_route_metrics(old_original)
+            after_shapes, after_bridges, after_jumps = _count_route_metrics(new_original)
+            self._hint_label.setText(
+                self.tr(
+                    "Optimized route: {} -> {} shapes (bridges: {} -> {}, jumps: {} -> {})."
+                ).format(
+                    before_shapes,
+                    after_shapes,
+                    before_bridges,
+                    after_bridges,
+                    before_jumps,
+                    after_jumps,
+                )
+            )
+        else:
+            self._hint_label.setText(self.tr("Route is already optimal."))
 
     @Slot()
     def _on_rows_moved(self, parent: object, start: int, end: int, destination: object) -> None:
@@ -1587,9 +1750,8 @@ class PartitionDialog(QDialog):
         v_bar_w = self._scroll_area.verticalScrollBar().sizeHint().width()
         h_bar_h = self._scroll_area.horizontalScrollBar().sizeHint().height()
 
-        width = (
-            self._image_widget.sizeHint().width()
-            + self._list_widget.sizeHint().width()
+        non_image_w = (
+            self._list_widget.sizeHint().width()
             + scroll_frame
             + v_bar_w
             + max(0, self._image_list_layout.spacing())
@@ -1598,17 +1760,38 @@ class PartitionDialog(QDialog):
             + main_margins.left()
             + main_margins.right()
         )
-        height = (
-            max(self._image_widget.sizeHint().height(), self._list_widget.sizeHint().height())
-            + scroll_frame
+        footer_h = max(
+            self._hint_label.sizeHint().height(),
+            self._status_label.sizeHint().height(),
+            self._button_box.sizeHint().height(),
+        )
+        non_image_h = (
+            scroll_frame
             + h_bar_h
             + self._toolbar.sizeHint().height()
-            + self._button_box.sizeHint().height()
+            + footer_h
             + 2 * max(0, self._main_layout.spacing())
             + row_margins.top()
             + row_margins.bottom()
             + main_margins.top()
             + main_margins.bottom()
+        )
+
+        viewport_budget = QSize(
+            max(1024, max_width - non_image_w),
+            max(1024, max_height - non_image_h),
+        )
+        img_size = self._image_widget._image.size()
+        if (
+            img_size.width() * PAINT_SCALE_FACTOR > viewport_budget.width()
+            or img_size.height() * PAINT_SCALE_FACTOR > viewport_budget.height()
+        ):
+            self._image_widget.zoom_fit(viewport_budget)
+
+        width = self._image_widget.sizeHint().width() + non_image_w
+        height = (
+            max(self._image_widget.sizeHint().height(), self._list_widget.sizeHint().height())
+            + non_image_h
         )
 
         self.resize(min(width, max_width), min(height, max_height))
