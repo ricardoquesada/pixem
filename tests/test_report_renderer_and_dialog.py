@@ -1562,7 +1562,8 @@ class TestEmbroideryReportDialog(unittest.TestCase):
                     _wait_for_debounce(dialog)
                     self.assertEqual(spy_build.call_count, 3)
 
-                # (e) Save as Defaults persists to Preferences
+                # (e) Save as Defaults persists to Preferences and shows feedback
+                self.assertEqual(dialog._feedback_label.text(), "")
                 dialog._save_defaults_btn.click()
                 saved = prefs.get_report_settings()
                 self.assertEqual(saved["paper_size"], "a4")
@@ -1570,6 +1571,8 @@ class TestEmbroideryReportDialog(unittest.TestCase):
                 self.assertEqual(saved["render_style"], "technical")
                 self.assertFalse(saved["include_hoop_in_template"])
                 self.assertEqual(saved["machine_spm"], 850)
+                self.assertEqual(dialog._feedback_label.text(), "Defaults saved.")
+                self.assertTrue(dialog._feedback_timer.isActive())
 
                 # (f) QPrintDialog PageRange (2..2) prints range then resets to AllPages
                 total_before_print = dialog._preview.pageCount()
@@ -1671,6 +1674,11 @@ class TestEmbroideryReportDialog(unittest.TestCase):
                     suggested_arg = mock_save_dialog.call_args.args[2]
                     self.assertTrue(suggested_arg.endswith("sunflower_report.pdf"))
                     self.assertTrue(Path(pdf_target).read_bytes().startswith(b"%PDF-"))
+                    self.assertEqual(
+                        dialog._feedback_label.text(),
+                        "Exported PDF to sunflower_out.pdf.",
+                    )
+                    self.assertTrue(dialog._feedback_timer.isActive())
 
                     with (
                         patch.object(
@@ -1730,11 +1738,19 @@ class TestEmbroideryReportDialog(unittest.TestCase):
                 self.assertFalse(dialog._debounce_timer.isActive())
                 self.assertGreaterEqual(dialog._preview.pageCount(), 3)
 
-                # (h) Pending debounce timer stops cleanly on close()
+                # (h) Pending debounce and feedback timers stop cleanly on close() and done()
                 dialog._tile_overlap_spin.setValue(12.0)
+                dialog._show_feedback("Temporary notice")
                 self.assertTrue(dialog._debounce_timer.isActive())
+                self.assertTrue(dialog._feedback_timer.isActive())
                 dialog.close()
                 self.assertFalse(dialog._debounce_timer.isActive())
+                self.assertFalse(dialog._feedback_timer.isActive())
+
+                dialog._show_feedback("Another notice")
+                self.assertTrue(dialog._feedback_timer.isActive())
+                dialog.done(0)
+                self.assertFalse(dialog._feedback_timer.isActive())
             finally:
                 dialog.close()
 

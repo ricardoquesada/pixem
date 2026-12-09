@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 from PySide6.QtCore import QPointF, Qt, QTimer, Slot
 from PySide6.QtGui import QCloseEvent
@@ -117,11 +117,16 @@ class EmbroideryReportDialog(QDialog):
         self._debounce_timer.setInterval(_PREVIEW_DEBOUNCE_MS)
         self._debounce_timer.timeout.connect(self._refresh_preview)
 
+        self._feedback_timer = QTimer(self)
+        self._feedback_timer.setSingleShot(True)
+        self._feedback_timer.setInterval(3000)
+
         self._report_data: EmbroideryReportData | None = None
         self._report_data_key: tuple[Any, ...] | None = None
 
         saved_settings = self._preferences.get_report_settings()
         self._setup_ui(saved_settings, default_origin_mode, default_snap_to_pec)
+        self._feedback_timer.timeout.connect(self._feedback_label.clear)
         self._current_options = self._collect_options()
         self._connect_signals()
 
@@ -184,6 +189,11 @@ class EmbroideryReportDialog(QDialog):
 
         scroll_area.setWidget(controls_widget)
         left_layout.addWidget(scroll_area, 1)
+
+        self._feedback_label = QLabel(self)
+        self._feedback_label.setWordWrap(True)
+        self._feedback_label.setStyleSheet("color: #2563eb; font-size: 11px;")
+        left_layout.addWidget(self._feedback_label)
 
         left_layout.addLayout(self._build_action_buttons())
         return left_container
@@ -611,6 +621,11 @@ class EmbroideryReportDialog(QDialog):
             self._preview.setCurrentPage(current + 1)
             self._sync_navigation_controls()
 
+    def _show_feedback(self, message: str) -> None:
+        """Display a transient confirmation message above the dialog action buttons."""
+        self._feedback_label.setText(message)
+        self._feedback_timer.start()
+
     @Slot()
     def _on_save_defaults_clicked(self) -> None:
         options = self._collect_options()
@@ -636,6 +651,7 @@ class EmbroideryReportDialog(QDialog):
                 "bobbin_thread_factor": est.bobbin_thread_factor,
             }
         )
+        self._show_feedback(self.tr("Defaults saved."))
 
     def _default_pdf_save_path(self) -> str:
         if self._default_pdf_path:
@@ -681,6 +697,8 @@ class EmbroideryReportDialog(QDialog):
                 self.tr("PDF Export Error"),
                 self.tr("Could not write PDF report:\n{}").format(exc),
             )
+        else:
+            self._show_feedback(self.tr("Exported PDF to {}.").format(Path(filepath).name))
 
     @Slot()
     def _on_print_clicked(self) -> None:
@@ -714,13 +732,17 @@ class EmbroideryReportDialog(QDialog):
             self._preview.updatePreview()
             self._sync_navigation_controls()
 
+    @override
     def closeEvent(self, event: QCloseEvent) -> None:
-        """Stop any pending preview debounce timer before closing the dialog."""
+        """Stop any pending preview/feedback timers before closing the dialog."""
         # Prevent delayed timer callbacks after dialog teardown in headless tests.
         self._debounce_timer.stop()
+        self._feedback_timer.stop()
         super().closeEvent(event)
 
+    @override
     def done(self, result: int) -> None:
-        """Stop any pending preview debounce timer when finishing the dialog."""
+        """Stop any pending preview/feedback timers when finishing the dialog."""
         self._debounce_timer.stop()
+        self._feedback_timer.stop()
         super().done(result)
