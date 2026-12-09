@@ -11,12 +11,10 @@ from unittest.mock import patch
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
-from PySide6.QtCore import QObject, QRectF, Qt, Signal
+from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 
-import canvas as canvas_mod
-import state as state_mod
 import stitch_cache as stitch_cache_mod
 import stitch_inspector as stitch_inspector_mod
 import stitch_player_widget as player_mod
@@ -40,58 +38,7 @@ from state import State
 from stitch_cache import StitchPlanCache, Tier2CacheKey, Tier2Entry
 from stitch_inspector import _StitchSpatialIndex, inspect_stitch_at
 from stitch_player_widget import StitchPlayerWidget
-
-
-class _FakePrefs(QObject):
-    """Minimal isolated preferences stub for headless Canvas tests."""
-
-    partition_background_color_changed = Signal(str)
-    canvas_background_color_changed = Signal(str)
-    canvas_hoop_color_changed = Signal(str)
-    canvas_handle_color_changed = Signal(str)
-    hoop_visible_changed = Signal(bool)
-    hoop_size_changed = Signal(tuple)
-    grid_visible_changed = Signal(bool)
-    grid_size_changed = Signal(float)
-    snap_to_grid_changed = Signal(bool)
-    snap_to_hoop_changed = Signal(bool)
-    snap_to_layers_changed = Signal(bool)
-
-    def get_hoop_size(self) -> tuple[float, float]:
-        return (5.0, 5.0)
-
-    def get_hoop_color_name(self) -> str:
-        return "#ff0000"
-
-    def get_hoop_visible(self) -> bool:
-        return True
-
-    def get_canvas_background_color_name(self) -> str:
-        return "#000000"
-
-    def get_partition_foreground_color_name(self) -> str:
-        return "#ffffff"
-
-    def get_partition_background_color_name(self) -> str:
-        return "#00ff00"
-
-    def get_canvas_handle_color_name(self) -> str:
-        return "#ffaa00"
-
-    def get_grid_visible(self) -> bool:
-        return False
-
-    def get_grid_size_mm(self) -> float:
-        return 10.0
-
-    def get_snap_to_grid(self) -> bool:
-        return False
-
-    def get_snap_to_hoop(self) -> bool:
-        return False
-
-    def get_snap_to_layers(self) -> bool:
-        return False
+from tests.test_helpers import FakePreferences, isolated_preferences
 
 
 def _naive_inspect_stitch_at(
@@ -207,9 +154,7 @@ class TestPerformanceOptimizations(unittest.TestCase):
         layer = Layer(img)
         layer.create_partitions(QColor("#000000"))
 
-        with patch.object(
-            state_mod, "get_global_preferences", autospec=True, return_value=_FakePrefs()
-        ):
+        with isolated_preferences(FakePreferences(hoop_size=(5.0, 5.0))):
             state = State()
             state.add_layer(layer)
             cache = StitchPlanCache(state)
@@ -271,14 +216,7 @@ class TestPerformanceOptimizations(unittest.TestCase):
         layer.embroidery_params = EmbroideryParameters(fill_method="auto_fill", fill_underlay=False)
         layer.create_partitions(QColor("#000000"))
 
-        with (
-            patch.object(
-                state_mod, "get_global_preferences", autospec=True, return_value=_FakePrefs()
-            ),
-            patch.object(
-                canvas_mod, "get_global_preferences", autospec=True, return_value=_FakePrefs()
-            ),
-        ):
+        with isolated_preferences(FakePreferences(hoop_size=(5.0, 5.0))):
             state = State()
             state.add_layer(layer)
             canvas = Canvas(state)

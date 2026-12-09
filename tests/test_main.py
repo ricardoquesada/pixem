@@ -8,25 +8,20 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import ExitStack, contextmanager, redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from unittest.mock import create_autospec, patch
 
 # Ensure src is in path
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
-from PySide6.QtCore import QCoreApplication, QSettings
+from PySide6.QtCore import QCoreApplication
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 import about_dialog
-import canvas
 import main as app_main
 import main_window
-import partition_dialog
-import preference_dialog
-import preferences
-import state
 from about_dialog import VERSION
 from document import Document
 from layer import ImageLayer
@@ -34,33 +29,9 @@ from main import main
 from main_window import MainWindow
 from partition import Partition
 from shape import Rect
+from tests.test_helpers import isolated_ini_preferences
 
-
-@contextmanager
-def _isolated_preferences():
-    """Provide ephemeral Preferences backed by a temporary INI file."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        ini_path = os.path.join(tmpdir, "pixem_test_prefs.ini")
-        with patch.object(
-            preferences,
-            "QSettings",
-            autospec=True,
-            side_effect=lambda *args, **kwargs: QSettings(ini_path, QSettings.Format.IniFormat),
-        ):
-            prefs = preferences.Preferences()
-        with (
-            patch.object(preferences, "get_global_preferences", return_value=prefs, autospec=True),
-            patch.object(main_window, "get_global_preferences", return_value=prefs, autospec=True),
-            patch.object(state, "get_global_preferences", return_value=prefs, autospec=True),
-            patch.object(canvas, "get_global_preferences", return_value=prefs, autospec=True),
-            patch.object(
-                partition_dialog, "get_global_preferences", return_value=prefs, autospec=True
-            ),
-            patch.object(
-                preference_dialog, "get_global_preferences", return_value=prefs, autospec=True
-            ),
-        ):
-            yield prefs
+_isolated_preferences = isolated_ini_preferences
 
 
 def _close_clean_window(window: MainWindow) -> None:

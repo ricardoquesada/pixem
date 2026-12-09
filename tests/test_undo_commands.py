@@ -13,6 +13,7 @@ from partition import Partition
 from partition_dialog import ImageWidget, PartitionDialog, UpdateShapesCommand
 from shape import Rect
 from state import State
+from tests.test_helpers import isolated_preferences
 from undo_commands import (
     AddLayerCommand,
     DeleteLayerCommand,
@@ -24,6 +25,9 @@ from undo_commands import (
 
 class TestUndoCommands(unittest.TestCase):
     def setUp(self):
+        self._prefs_cm = isolated_preferences()
+        self._prefs_cm.__enter__()
+        self.addCleanup(self._prefs_cm.__exit__, None, None, None)
         self.state = State()
         image = QImage(10, 10, QImage.Format_ARGB32)
         image.fill(QColor("red"))

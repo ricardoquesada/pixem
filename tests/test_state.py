@@ -15,10 +15,14 @@ from partition import Partition
 from shape import Rect
 from state import State
 from state_properties import StatePropertyFlags
+from tests.test_helpers import isolated_preferences
 
 
 class TestState(unittest.TestCase):
     def setUp(self):
+        self._prefs_cm = isolated_preferences()
+        self._prefs_cm.__enter__()
+        self.addCleanup(self._prefs_cm.__exit__, None, None, None)
         self.state = State()
         # Create a dummy layer
         image = QImage(10, 10, QImage.Format_ARGB32)

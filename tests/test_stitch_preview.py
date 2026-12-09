@@ -16,12 +16,11 @@ from unittest.mock import patch
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
-from PySide6.QtCore import QEvent, QObject, QPointF, Qt, QThreadPool, Signal
+from PySide6.QtCore import QEvent, QPointF, Qt, QThreadPool
 from PySide6.QtGui import QColor, QImage, QKeyEvent, QMouseEvent, QPainter
 from PySide6.QtWidgets import QApplication, QScrollArea
 
 import canvas as canvas_mod
-import state as state_mod
 import stitch_rendering
 from canvas import (
     Canvas,
@@ -37,58 +36,10 @@ from partition import Partition
 from shape import Rect
 from state import State
 from stitch_cache import StitchPlanCache
+from tests.test_helpers import FakePreferences, isolated_preferences
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES_DIR = PROJECT_ROOT / "examples"
-
-
-class _FakePreferences(QObject):
-    """Hermetic preferences stub so tests run independently of host QSettings."""
-
-    partition_background_color_changed = Signal(str)
-    canvas_background_color_changed = Signal(str)
-    canvas_hoop_color_changed = Signal(str)
-    canvas_handle_color_changed = Signal(str)
-    hoop_visible_changed = Signal(bool)
-    hoop_size_changed = Signal(tuple)
-    grid_visible_changed = Signal(bool)
-    grid_size_changed = Signal(float)
-
-    def get_hoop_size(self) -> tuple[float, float]:
-        return (4.0, 4.0)
-
-    def get_hoop_color_name(self) -> str:
-        return "#ff0000"
-
-    def get_hoop_visible(self) -> bool:
-        return False
-
-    def get_canvas_background_color_name(self) -> str:
-        return "#000000"
-
-    def get_partition_foreground_color_name(self) -> str:
-        return "#ffffff"
-
-    def get_partition_background_color_name(self) -> str:
-        return "#00ff00"
-
-    def get_canvas_handle_color_name(self) -> str:
-        return "#ffaa00"
-
-    def get_grid_visible(self) -> bool:
-        return False
-
-    def get_grid_size_mm(self) -> float:
-        return 10.0
-
-    def get_snap_to_grid(self) -> bool:
-        return False
-
-    def get_snap_to_hoop(self) -> bool:
-        return False
-
-    def get_snap_to_layers(self) -> bool:
-        return False
 
 
 def _image_bytes(image: QImage) -> bytes:
@@ -206,17 +157,10 @@ class TestStitchPreview(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
-        self._fake_prefs = _FakePreferences()
-        self._patch_state_prefs = patch.object(
-            state_mod, "get_global_preferences", return_value=self._fake_prefs, autospec=True
-        )
-        self._patch_canvas_prefs = patch.object(
-            canvas_mod, "get_global_preferences", return_value=self._fake_prefs, autospec=True
-        )
-        self._patch_state_prefs.start()
-        self._patch_canvas_prefs.start()
-        self.addCleanup(self._patch_state_prefs.stop)
-        self.addCleanup(self._patch_canvas_prefs.stop)
+        self._fake_prefs = FakePreferences(hoop_visible=False)
+        self._prefs_cm = isolated_preferences(self._fake_prefs)
+        self._prefs_cm.__enter__()
+        self.addCleanup(self._prefs_cm.__exit__, None, None, None)
 
     def test_sp01_view_mode_int_enum_signal_fidelity(self) -> None:
         """SP-01: view_mode_changed emits true ViewMode instances rather than bare ints."""
@@ -1779,9 +1723,7 @@ class TestStitchRenderingPrimitives(unittest.TestCase):
         self.assertEqual(stats.total_jumps, 1)
         self.assertEqual(stats.total_trims, 0)
 
-        with patch.object(
-            canvas_mod, "get_global_preferences", autospec=True, return_value=_FakePreferences()
-        ):
+        with isolated_preferences(FakePreferences(hoop_visible=False)):
             canvas = Canvas(state, stitch_cache=cache)
             scale = 10.0
 

@@ -11,15 +11,10 @@ from unittest.mock import patch
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QSizeF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QSizeF, Qt
 from PySide6.QtGui import QColor, QFocusEvent, QImage, QKeyEvent, QKeySequence, QMouseEvent, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu
 
-import canvas as canvas_mod
-import document as document_mod
-import main_window as main_window_mod
-import partition_dialog as partition_dialog_mod
-import state as state_mod
 from canvas import Canvas, _format_transform_hud_text
 from document import Document
 from image_utils import create_toolbar_glyph_icon
@@ -34,135 +29,8 @@ from res import rc_resources  # noqa: F401
 from shape import Path, Point, Rect
 from shortcuts_dialog import SHORTCUT_SECTIONS, ShortcutsDialog
 from state import State
+from tests.test_helpers import FakePreferences, isolated_preferences
 from welcome_widget import MAX_WELCOME_RECENT_FILES, WelcomeWidget
-
-
-class _HermeticPrefs(QObject):
-    """Isolated preferences double so GUI tests never touch host QSettings."""
-
-    STATE_VERSION = 1
-
-    partition_background_color_changed = Signal(str)
-    canvas_background_color_changed = Signal(str)
-    canvas_hoop_color_changed = Signal(str)
-    canvas_handle_color_changed = Signal(str)
-    hoop_visible_changed = Signal(bool)
-    hoop_size_changed = Signal(tuple)
-    grid_visible_changed = Signal(bool)
-    grid_size_changed = Signal(float)
-    snap_to_grid_changed = Signal(bool)
-    snap_to_hoop_changed = Signal(bool)
-    snap_to_layers_changed = Signal(bool)
-    rulers_visible_changed = Signal(bool)
-    ruler_unit_changed = Signal(str)
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._recent_files: list[str] = []
-
-    def get_hoop_size(self) -> tuple[float, float]:
-        return (5.0, 7.0)
-
-    def get_hoop_color_name(self) -> str:
-        return "#ff0000"
-
-    def get_hoop_visible(self) -> bool:
-        return True
-
-    def get_canvas_background_color_name(self) -> str:
-        return "#000000"
-
-    def get_partition_foreground_color_name(self) -> str:
-        return "#ffffff"
-
-    def get_partition_background_color_name(self) -> str:
-        return "#00ff00"
-
-    def get_canvas_handle_color_name(self) -> str:
-        return "#ffaa00"
-
-    def get_grid_visible(self) -> bool:
-        return False
-
-    def get_grid_size_mm(self) -> float:
-        return 10.0
-
-    def get_snap_to_grid(self) -> bool:
-        return False
-
-    def get_snap_to_hoop(self) -> bool:
-        return False
-
-    def get_snap_to_layers(self) -> bool:
-        return False
-
-    def get_rulers_visible(self) -> bool:
-        return True
-
-    def get_ruler_unit(self) -> str:
-        return "mm"
-
-    def get_open_file_on_startup(self) -> bool:
-        return False
-
-    def get_recent_files(self) -> list[str]:
-        return list(self._recent_files)
-
-    def add_recent_file(self, filename: str) -> None:
-        if filename in self._recent_files:
-            self._recent_files.remove(filename)
-        self._recent_files.insert(0, filename)
-
-    def clear_recent_files(self) -> None:
-        self._recent_files.clear()
-
-    def save_recent_files(self) -> None:
-        pass
-
-    def get_window_geometry(self):
-        return None
-
-    def get_window_state(self):
-        return None
-
-    def set_window_geometry(self, geometry) -> None:
-        pass
-
-    def set_window_state(self, state) -> None:
-        pass
-
-    def get_default_window_geometry(self):
-        return None
-
-    def get_default_window_state(self):
-        return None
-
-    def set_default_window_geometry(self, geometry) -> None:
-        pass
-
-    def set_default_window_state(self, state) -> None:
-        pass
-
-    def set_open_files(self, files: list[str]) -> None:
-        pass
-
-    def set_active_file(self, filename: str | None) -> None:
-        pass
-
-    def get_delete_point_enabled(self) -> bool:
-        return False
-
-    def get_last_project_dir(self) -> str:
-        return ""
-
-    def set_last_project_dir(self, directory: str) -> None:
-        pass
-
-    def get_last_image_dir(self) -> str:
-        return ""
-
-    def set_last_image_dir(self, directory: str) -> None:
-        pass
 
 
 def _cleanup_window(win: MainWindow) -> None:
@@ -362,33 +230,10 @@ class TestTier2UxIntegration(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
-        self.prefs = _HermeticPrefs()
-        self._patchers = [
-            patch.object(
-                state_mod, "get_global_preferences", autospec=True, return_value=self.prefs
-            ),
-            patch.object(
-                canvas_mod, "get_global_preferences", autospec=True, return_value=self.prefs
-            ),
-            patch.object(
-                document_mod, "get_global_preferences", autospec=True, return_value=self.prefs
-            ),
-            patch.object(
-                main_window_mod, "get_global_preferences", autospec=True, return_value=self.prefs
-            ),
-            patch.object(
-                partition_dialog_mod,
-                "get_global_preferences",
-                autospec=True,
-                return_value=self.prefs,
-            ),
-        ]
-        for p in self._patchers:
-            p.start()
-
-    def tearDown(self) -> None:
-        for p in reversed(self._patchers):
-            p.stop()
+        self.prefs = FakePreferences(hoop_size=(5.0, 7.0))
+        self._prefs_cm = isolated_preferences(self.prefs)
+        self._prefs_cm.__enter__()
+        self.addCleanup(self._prefs_cm.__exit__, None, None, None)
 
     def test_physical_size_spinboxes_and_aspect_modes_with_undo(self) -> None:
         win = MainWindow()

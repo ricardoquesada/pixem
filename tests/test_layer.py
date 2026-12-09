@@ -103,20 +103,22 @@ class TestLayer(unittest.TestCase):
         self.assertEqual(clone.name, "Clone")
 
     def test_calculate_fit_to_hoop_properties(self):
-        # 100x100 pixels
-        # pixel_size default is 2.5mm? let's check
-        # Hoop size 4x4 inches = 101.6 x 101.6 mm
-
+        # 100x100 px layer fitted into 4x4 in (101.6 x 101.6 mm) hoop.
         hoop_inches = (4.0, 4.0)
-        self.layer.calculate_fit_to_hoop_properties(hoop_inches)
+        props = self.layer.calculate_fit_to_hoop_properties(hoop_inches)
 
-        # Check that it fits
-        # This one is a bit tricky without knowing exact math, but we can check it doesn't crash
-        # and sets "some" reasonable values.
-
-        props = self.layer.properties
-        self.assertIsNotNone(props.pixel_size)
-        self.assertIsNotNone(props.position)
+        self.assertAlmostEqual(props.pixel_size[0], 101.6 / 100.0, places=5)
+        self.assertAlmostEqual(props.pixel_size[1], 101.6 / 100.0, places=5)
+        self.assertAlmostEqual(props.position[0], 0.0, places=5)
+        self.assertAlmostEqual(props.position[1], 0.0, places=5)
+        self.assertLessEqual(
+            props.position[0] + self.layer.image.width() * props.pixel_size[0],
+            101.6 + 1e-6,
+        )
+        self.assertLessEqual(
+            props.position[1] + self.layer.image.height() * props.pixel_size[1],
+            101.6 + 1e-6,
+        )
 
     def test_flipped_image_and_partitions(self):
         # Setup a small image 10x10

@@ -6,27 +6,19 @@ import json
 import os
 import socket
 import sys
-import tempfile
 import threading
 import time
 import unittest
 from concurrent.futures import Future
-from contextlib import contextmanager
 from unittest.mock import create_autospec, patch
 
 # Ensure src is in path
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
-from PySide6.QtCore import QCoreApplication, QSettings
+from PySide6.QtCore import QCoreApplication
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-import canvas
-import main_window
-import partition_dialog
-import preference_dialog
-import preferences
-import state as state_mod
 from layer import Layer
 from main_window import MainWindow
 from mcp_server import McpBridge, McpServerThread
@@ -34,33 +26,9 @@ from partition import Partition
 from shape import Path as ShapePath
 from shape import Rect
 from state import State
+from tests.test_helpers import isolated_ini_preferences
 
-
-@contextmanager
-def _isolated_preferences():
-    """Provide ephemeral Preferences backed by a temporary INI file."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        ini_path = os.path.join(tmpdir, "pixem_test_prefs.ini")
-        with patch.object(
-            preferences,
-            "QSettings",
-            autospec=True,
-            side_effect=lambda *args, **kwargs: QSettings(ini_path, QSettings.Format.IniFormat),
-        ):
-            prefs = preferences.Preferences()
-        with (
-            patch.object(preferences, "get_global_preferences", return_value=prefs, autospec=True),
-            patch.object(main_window, "get_global_preferences", return_value=prefs, autospec=True),
-            patch.object(state_mod, "get_global_preferences", return_value=prefs, autospec=True),
-            patch.object(canvas, "get_global_preferences", return_value=prefs, autospec=True),
-            patch.object(
-                partition_dialog, "get_global_preferences", return_value=prefs, autospec=True
-            ),
-            patch.object(
-                preference_dialog, "get_global_preferences", return_value=prefs, autospec=True
-            ),
-        ):
-            yield prefs
+_isolated_preferences = isolated_ini_preferences
 
 
 class TestMcpServer(unittest.TestCase):

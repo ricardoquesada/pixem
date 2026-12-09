@@ -12,134 +12,22 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
 import toml
-from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 
-import canvas as canvas_mod
-import main_window as main_window_mod
-import state as state_mod
 from embroidery import DEFAULT_FILL_PARAMS, FillParams, StitchPlanner
 from layer import EmbroideryParameters, Layer, LayerProperties, TextLayer
 from main_window import MainWindow
 from res import rc_resources  # noqa: F401
 from state import State
+from tests.test_helpers import FakePreferences, isolated_preferences
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES_DIR = PROJECT_ROOT / "examples"
-
-
-class _FakePreferences(QObject):
-    """Hermetic preferences stub so tests never read or mutate host QSettings."""
-
-    STATE_VERSION = 1
-
-    partition_background_color_changed = Signal(str)
-    canvas_background_color_changed = Signal(str)
-    canvas_hoop_color_changed = Signal(str)
-    canvas_handle_color_changed = Signal(str)
-    hoop_visible_changed = Signal(bool)
-    hoop_size_changed = Signal(tuple)
-    grid_visible_changed = Signal(bool)
-    grid_size_changed = Signal(float)
-    snap_to_grid_changed = Signal(bool)
-    snap_to_hoop_changed = Signal(bool)
-    snap_to_layers_changed = Signal(bool)
-
-    def get_hoop_size(self) -> tuple[float, float]:
-        return (4.0, 4.0)
-
-    def get_hoop_color_name(self) -> str:
-        return "#ff0000"
-
-    def get_hoop_visible(self) -> bool:
-        return True
-
-    def get_canvas_background_color_name(self) -> str:
-        return "#000000"
-
-    def get_partition_foreground_color_name(self) -> str:
-        return "#ffffff"
-
-    def get_partition_background_color_name(self) -> str:
-        return "#00ff00"
-
-    def get_canvas_handle_color_name(self) -> str:
-        return "#ffaa00"
-
-    def get_grid_visible(self) -> bool:
-        return False
-
-    def get_grid_size_mm(self) -> float:
-        return 10.0
-
-    def get_snap_to_grid(self) -> bool:
-        return False
-
-    def get_snap_to_hoop(self) -> bool:
-        return False
-
-    def get_snap_to_layers(self) -> bool:
-        return False
-
-    def get_open_file_on_startup(self) -> bool:
-        return False
-
-    def get_recent_files(self) -> list[str]:
-        return []
-
-    def add_recent_file(self, filename: str) -> None:
-        pass
-
-    def save_recent_files(self) -> None:
-        pass
-
-    def get_window_geometry(self):
-        return None
-
-    def get_window_state(self):
-        return None
-
-    def set_window_geometry(self, geometry) -> None:
-        pass
-
-    def set_window_state(self, state) -> None:
-        pass
-
-    def get_default_window_geometry(self):
-        return None
-
-    def get_default_window_state(self):
-        return None
-
-    def set_default_window_geometry(self, geometry) -> None:
-        pass
-
-    def set_default_window_state(self, state) -> None:
-        pass
-
-    def set_open_files(self, files: list[str]) -> None:
-        pass
-
-    def set_active_file(self, filename: str | None) -> None:
-        pass
-
-    def get_last_project_dir(self) -> str:
-        return ""
-
-    def set_last_project_dir(self, directory: str) -> None:
-        pass
-
-    def get_last_image_dir(self) -> str:
-        return ""
-
-    def set_last_image_dir(self, directory: str) -> None:
-        pass
 
 
 def _make_solid_layer(color: str = "#ff0000", w: int = 4, h: int = 4) -> Layer:
@@ -159,12 +47,10 @@ class TestEmbroideryUndo(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
-        self._fake_prefs = _FakePreferences()
-        self._pref_patch = patch.object(
-            state_mod, "get_global_preferences", return_value=self._fake_prefs, autospec=True
-        )
-        self._pref_patch.start()
-        self.addCleanup(self._pref_patch.stop)
+        self._fake_prefs = FakePreferences()
+        self._prefs_cm = isolated_preferences(self._fake_prefs)
+        self._prefs_cm.__enter__()
+        self.addCleanup(self._prefs_cm.__exit__, None, None, None)
 
     def test_eu01_backward_and_forward_toml_compatibility(self) -> None:
         """EU-01: Legacy .pixemproj examples and forward-unknown dicts load cleanly."""
@@ -413,101 +299,85 @@ class TestEmbroideryUndo(unittest.TestCase):
 
     def test_eu06_main_window_embroidery_ui_sync_and_undo(self) -> None:
         """EU-06: MainWindow dock controls push undoable updates and sync via signals cleanly."""
-        with (
-            patch.object(
-                main_window_mod,
-                "get_global_preferences",
-                return_value=self._fake_prefs,
-                autospec=True,
-            ),
-            patch.object(
-                canvas_mod,
-                "get_global_preferences",
-                return_value=self._fake_prefs,
-                autospec=True,
-            ),
-        ):
-            window = MainWindow()
-            try:
-                # 1. Empty window null-state guard must never raise.
-                window._on_update_embroidery_property()
-                self.assertFalse(window._embroidery_params_editor.isEnabled())
+        window = MainWindow()
+        try:
+            # 1. Empty window null-state guard must never raise.
+            window._on_update_embroidery_property()
+            self.assertFalse(window._embroidery_params_editor.isEnabled())
 
-                # 2. Verify dock contains new Milestone 4 controls properly.
-                cross_idx = window._fill_method_combo.findData("cross_stitch")
-                self.assertGreaterEqual(cross_idx, 0)
-                self.assertAlmostEqual(window._row_spacing_spinbox.minimum(), 0.15)
-                self.assertAlmostEqual(window._row_spacing_spinbox.maximum(), 2.0)
-                self.assertEqual(window._cross_stitch_passes_spinbox.minimum(), 1)
-                self.assertEqual(window._cross_stitch_passes_spinbox.maximum(), 2)
-                self.assertIs(
-                    window._fill_underlay_checkbox.parent(), window._embroidery_params_editor
-                )
+            # 2. Verify dock contains new Milestone 4 controls properly.
+            cross_idx = window._fill_method_combo.findData("cross_stitch")
+            self.assertGreaterEqual(cross_idx, 0)
+            self.assertAlmostEqual(window._row_spacing_spinbox.minimum(), 0.15)
+            self.assertAlmostEqual(window._row_spacing_spinbox.maximum(), 2.0)
+            self.assertEqual(window._cross_stitch_passes_spinbox.minimum(), 1)
+            self.assertEqual(window._cross_stitch_passes_spinbox.maximum(), 2)
+            self.assertIs(window._fill_underlay_checkbox.parent(), window._embroidery_params_editor)
 
-                state1 = State()
-                layer1 = _make_solid_layer("#ff0000")
-                state1.add_layer(layer1)
-                state1.undo_stack.clear()
-                window._create_document(state1)
+            state1 = State()
+            layer1 = _make_solid_layer("#ff0000")
+            state1.add_layer(layer1)
+            state1.undo_stack.clear()
+            window._create_document(state1)
 
-                # 3. Switching UI fill method to cross_stitch updates state via undo stack.
-                window._fill_method_combo.setCurrentIndex(cross_idx)
-                self.assertEqual(layer1.embroidery_params.fill_method, "cross_stitch")
-                self.assertEqual(state1.undo_stack.count(), 1)
-                self.assertTrue(window._cross_stitch_passes_spinbox.isEnabled())
-                self.assertFalse(window._row_spacing_spinbox.isEnabled())
-                self.assertFalse(window._odd_angle_spinbox.isEnabled())
-                self.assertFalse(window._fill_underlay_checkbox.isEnabled())
+            # 3. Switching UI fill method to cross_stitch updates state via undo stack.
+            window._fill_method_combo.setCurrentIndex(cross_idx)
+            self.assertEqual(layer1.embroidery_params.fill_method, "cross_stitch")
+            self.assertEqual(state1.undo_stack.count(), 1)
+            self.assertTrue(window._cross_stitch_passes_spinbox.isEnabled())
+            self.assertFalse(window._row_spacing_spinbox.isEnabled())
+            self.assertFalse(window._odd_angle_spinbox.isEnabled())
+            self.assertFalse(window._fill_underlay_checkbox.isEnabled())
 
-                window._cross_stitch_passes_spinbox.setValue(2)
-                self.assertEqual(layer1.embroidery_params.cross_stitch_passes, 2)
-                self.assertEqual(state1.undo_stack.count(), 2)
+            window._cross_stitch_passes_spinbox.setValue(2)
+            self.assertEqual(layer1.embroidery_params.cross_stitch_passes, 2)
+            self.assertEqual(state1.undo_stack.count(), 2)
 
-                # 4. Switching to auto_fill enables row spacing + angles + underlay.
-                auto_idx = window._fill_method_combo.findData("auto_fill")
-                self.assertGreaterEqual(auto_idx, 0)
-                window._fill_method_combo.setCurrentIndex(auto_idx)
-                window._row_spacing_spinbox.setValue(0.45)
-                self.assertTrue(window._row_spacing_spinbox.isEnabled())
-                self.assertTrue(window._odd_angle_spinbox.isEnabled())
-                self.assertTrue(window._fill_underlay_checkbox.isEnabled())
-                self.assertFalse(window._cross_stitch_passes_spinbox.isEnabled())
-                self.assertAlmostEqual(layer1.embroidery_params.row_spacing_mm, 0.45)
+            # 4. Switching to auto_fill enables row spacing + angles + underlay.
+            auto_idx = window._fill_method_combo.findData("auto_fill")
+            self.assertGreaterEqual(auto_idx, 0)
+            window._fill_method_combo.setCurrentIndex(auto_idx)
+            window._row_spacing_spinbox.setValue(0.45)
+            self.assertTrue(window._row_spacing_spinbox.isEnabled())
+            self.assertTrue(window._odd_angle_spinbox.isEnabled())
+            self.assertTrue(window._fill_underlay_checkbox.isEnabled())
+            self.assertFalse(window._cross_stitch_passes_spinbox.isEnabled())
+            self.assertAlmostEqual(layer1.embroidery_params.row_spacing_mm, 0.45)
 
-                # 5. Undo updates dock widgets cleanly via
-                # layer_embroidery_params_changed without re-pushing.
-                count_before_undo = state1.undo_stack.count()
-                state1.undo_stack.undo()
-                self.assertAlmostEqual(layer1.embroidery_params.row_spacing_mm, 0.35)
-                self.assertAlmostEqual(window._row_spacing_spinbox.value(), 0.35)
-                self.assertEqual(state1.undo_stack.count(), count_before_undo)
+            # 5. Undo updates dock widgets cleanly via
+            # layer_embroidery_params_changed without re-pushing.
+            count_before_undo = state1.undo_stack.count()
+            state1.undo_stack.undo()
+            self.assertAlmostEqual(layer1.embroidery_params.row_spacing_mm, 0.35)
+            self.assertAlmostEqual(window._row_spacing_spinbox.value(), 0.35)
+            self.assertEqual(state1.undo_stack.count(), count_before_undo)
 
-                # 6. Direct State mutation & tab switching disconnect/reconnect cleanly.
-                state2 = State()
-                layer2 = _make_solid_layer("#00aa00")
-                state2.add_layer(layer2)
-                state2.undo_stack.clear()
-                window._create_document(state2)
+            # 6. Direct State mutation & tab switching disconnect/reconnect cleanly.
+            state2 = State()
+            layer2 = _make_solid_layer("#00aa00")
+            state2.add_layer(layer2)
+            state2.undo_stack.clear()
+            window._create_document(state2)
 
-                # Mutating inactive tab1 must not hijack dock display for active tab2.
-                p_inactive = copy.deepcopy(layer1.embroidery_params)
-                p_inactive.pull_compensation_mm = 0.77
-                state1.set_layer_embroidery_params(layer1, p_inactive)
-                self.assertAlmostEqual(window._pull_compensation_spinbox.value(), 0.0)
+            # Mutating inactive tab1 must not hijack dock display for active tab2.
+            p_inactive = copy.deepcopy(layer1.embroidery_params)
+            p_inactive.pull_compensation_mm = 0.77
+            state1.set_layer_embroidery_params(layer1, p_inactive)
+            self.assertAlmostEqual(window._pull_compensation_spinbox.value(), 0.0)
 
-                # Mutating active tab2 syncs dock immediately without pushing duplicate command.
-                p_active = copy.deepcopy(layer2.embroidery_params)
-                p_active.fill_method = "cross_stitch"
-                p_active.cross_stitch_passes = 2
-                state2.set_layer_embroidery_params(layer2, p_active)
-                self.assertEqual(window._fill_method_combo.currentData(), "cross_stitch")
-                self.assertEqual(window._cross_stitch_passes_spinbox.value(), 2)
-                self.assertEqual(state2.undo_stack.count(), 1)
+            # Mutating active tab2 syncs dock immediately without pushing duplicate command.
+            p_active = copy.deepcopy(layer2.embroidery_params)
+            p_active.fill_method = "cross_stitch"
+            p_active.cross_stitch_passes = 2
+            state2.set_layer_embroidery_params(layer2, p_active)
+            self.assertEqual(window._fill_method_combo.currentData(), "cross_stitch")
+            self.assertEqual(window._cross_stitch_passes_spinbox.value(), 2)
+            self.assertEqual(state2.undo_stack.count(), 1)
 
-                state1.undo_stack.setClean()
-                state2.undo_stack.setClean()
-            finally:
-                window.close()
+            state1.undo_stack.setClean()
+            state2.undo_stack.setClean()
+        finally:
+            window.close()
 
     def test_eu07_corrupt_embroidery_params_and_malformed_project_sanitization(self) -> None:
         """Corrupt params sanitize on load, bad TOML returns None, export opts persist."""

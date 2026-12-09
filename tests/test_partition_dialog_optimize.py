@@ -16,6 +16,7 @@ from partition_dialog import ImageWidget, OptimizeRouteDialog, PartitionDialog
 # Import resources to register :/ prefix
 from res import rc_resources  # noqa: F401
 from shape import Path, Point, Rect
+from tests.test_helpers import isolated_preferences
 
 
 class TestPartitionDialogOptimize(unittest.TestCase):
@@ -25,6 +26,9 @@ class TestPartitionDialogOptimize(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        self._prefs_cm = isolated_preferences()
+        self._prefs_cm.__enter__()
+        self.addCleanup(self._prefs_cm.__exit__, None, None, None)
         # Create a simple 8x8 image
         self.image = QImage(8, 8, QImage.Format_ARGB32)
         self.image.fill(QColor("transparent"))

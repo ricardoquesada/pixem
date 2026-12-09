@@ -20,13 +20,10 @@ from unittest.mock import patch
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
 import pystitch
-from PySide6.QtCore import QCoreApplication, QObject, Qt, Signal
+from PySide6.QtCore import QCoreApplication, Qt
 from PySide6.QtGui import QColor, QImage, QKeyEvent
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QFileDialog, QMessageBox
 
-import canvas as canvas_mod
-import main_window as main_window_mod
-import state as state_mod
 from canvas import ViewMode
 from document import Document
 from embroidery.model import (
@@ -48,114 +45,7 @@ from shape import Path as ShapePath
 from shape import Point, Rect
 from state import State
 from stitch_player_widget import ColorTimelineSlider, StitchPlayerWidget
-
-
-class _HermeticPrefs(QObject):
-    """Isolated preferences double so GUI tests never mutate host QSettings."""
-
-    STATE_VERSION = 1
-
-    partition_background_color_changed = Signal(str)
-    canvas_background_color_changed = Signal(str)
-    canvas_hoop_color_changed = Signal(str)
-    canvas_handle_color_changed = Signal(str)
-    hoop_visible_changed = Signal(bool)
-    hoop_size_changed = Signal(tuple)
-    grid_visible_changed = Signal(bool)
-    grid_size_changed = Signal(float)
-    snap_to_grid_changed = Signal(bool)
-    snap_to_hoop_changed = Signal(bool)
-    snap_to_layers_changed = Signal(bool)
-
-    def get_hoop_size(self) -> tuple[float, float]:
-        return (4.0, 4.0)
-
-    def get_hoop_color_name(self) -> str:
-        return "#ff0000"
-
-    def get_hoop_visible(self) -> bool:
-        return True
-
-    def get_canvas_background_color_name(self) -> str:
-        return "#000000"
-
-    def get_partition_foreground_color_name(self) -> str:
-        return "#ffffff"
-
-    def get_partition_background_color_name(self) -> str:
-        return "#00ff00"
-
-    def get_canvas_handle_color_name(self) -> str:
-        return "#ffaa00"
-
-    def get_grid_visible(self) -> bool:
-        return False
-
-    def get_grid_size_mm(self) -> float:
-        return 10.0
-
-    def get_snap_to_grid(self) -> bool:
-        return False
-
-    def get_snap_to_hoop(self) -> bool:
-        return False
-
-    def get_snap_to_layers(self) -> bool:
-        return False
-
-    def get_open_file_on_startup(self) -> bool:
-        return False
-
-    def get_recent_files(self) -> list[str]:
-        return []
-
-    def add_recent_file(self, filename: str) -> None:
-        pass
-
-    def save_recent_files(self) -> None:
-        pass
-
-    def get_window_geometry(self):
-        return None
-
-    def get_window_state(self):
-        return None
-
-    def set_window_geometry(self, geometry) -> None:
-        pass
-
-    def set_window_state(self, state) -> None:
-        pass
-
-    def get_default_window_geometry(self):
-        return None
-
-    def get_default_window_state(self):
-        return None
-
-    def set_default_window_geometry(self, geometry) -> None:
-        pass
-
-    def set_default_window_state(self, state) -> None:
-        pass
-
-    def set_open_files(self, files: list[str]) -> None:
-        pass
-
-    def set_active_file(self, filename: str | None) -> None:
-        pass
-
-    def get_last_project_dir(self) -> str:
-        return ""
-
-    def set_last_project_dir(self, directory: str) -> None:
-        pass
-
-    def get_last_image_dir(self) -> str:
-        return ""
-
-    def set_last_image_dir(self, directory: str) -> None:
-        pass
+from tests.test_helpers import FakePreferences, isolated_preferences
 
 
 def _make_two_color_state() -> tuple[State, Layer]:
@@ -213,21 +103,10 @@ class TestStitchPlayerAndMcp(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
-        self._prefs = _HermeticPrefs()
-        self._patches = [
-            patch.object(
-                main_window_mod, "get_global_preferences", return_value=self._prefs, autospec=True
-            ),
-            patch.object(
-                state_mod, "get_global_preferences", return_value=self._prefs, autospec=True
-            ),
-            patch.object(
-                canvas_mod, "get_global_preferences", return_value=self._prefs, autospec=True
-            ),
-        ]
-        for p in self._patches:
-            p.start()
-            self.addCleanup(p.stop)
+        self._prefs = FakePreferences()
+        self._prefs_cm = isolated_preferences(self._prefs)
+        self._prefs_cm.__enter__()
+        self.addCleanup(self._prefs_cm.__exit__, None, None, None)
 
     def _new_window(self) -> MainWindow:
         win = MainWindow()

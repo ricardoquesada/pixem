@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
-from PySide6.QtCore import QMimeData, QObject, QPoint, QPointF, Qt, QUrl, Signal
+from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import (
     QColor,
     QContextMenuEvent,
@@ -31,11 +31,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox
 
-import canvas as canvas_mod
-import document as document_mod
 import main_window as main_window_mod
-import partition_dialog as partition_dialog_mod
-import state as state_mod
 from canvas import NUDGE_SHIFT_STEP_MM, NUDGE_STEP_MM, Canvas, ViewMode
 from document import Document
 from embroidery.model import ColorBlock, Stitch, StitchCommand, StitchPlan, StitchRun, ThreadSpec
@@ -49,161 +45,7 @@ from rulers import RULER_THICKNESS_PX, CanvasRuler, choose_ruler_step, format_ru
 from shape import Rect
 from state import State
 from stitch_inspector import inspect_stitch_at
-
-
-class _HermeticPrefs(QObject):
-    """Isolated preferences double so GUI tests never touch user QSettings."""
-
-    STATE_VERSION = 1
-
-    partition_background_color_changed = Signal(str)
-    canvas_background_color_changed = Signal(str)
-    canvas_hoop_color_changed = Signal(str)
-    canvas_handle_color_changed = Signal(str)
-    hoop_visible_changed = Signal(bool)
-    hoop_size_changed = Signal(tuple)
-    grid_visible_changed = Signal(bool)
-    grid_size_changed = Signal(float)
-    snap_to_grid_changed = Signal(bool)
-    snap_to_hoop_changed = Signal(bool)
-    snap_to_layers_changed = Signal(bool)
-    rulers_visible_changed = Signal(bool)
-    ruler_unit_changed = Signal(str)
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._hoop_visible = True
-        self._rulers_visible = True
-        self._ruler_unit = "mm"
-        self._last_project_dir = ""
-        self._last_image_dir = ""
-
-    def get_hoop_size(self) -> tuple[float, float]:
-        return (5.0, 7.0)
-
-    def get_hoop_color_name(self) -> str:
-        return "#ff0000"
-
-    def get_hoop_visible(self) -> bool:
-        return self._hoop_visible
-
-    def set_hoop_visible(self, visible: bool) -> None:
-        flag = bool(visible)
-        if flag != self._hoop_visible:
-            self._hoop_visible = flag
-            self.hoop_visible_changed.emit(flag)
-
-    def get_canvas_background_color_name(self) -> str:
-        return "#000000"
-
-    def get_partition_foreground_color_name(self) -> str:
-        return "#ffffff"
-
-    def get_partition_background_color_name(self) -> str:
-        return "#00ff00"
-
-    def get_canvas_handle_color_name(self) -> str:
-        return "#ffaa00"
-
-    def get_grid_visible(self) -> bool:
-        return False
-
-    def get_grid_size_mm(self) -> float:
-        return 10.0
-
-    def get_snap_to_grid(self) -> bool:
-        return False
-
-    def get_snap_to_hoop(self) -> bool:
-        return False
-
-    def get_snap_to_layers(self) -> bool:
-        return False
-
-    def get_rulers_visible(self) -> bool:
-        return self._rulers_visible
-
-    def set_rulers_visible(self, visible: bool) -> None:
-        flag = bool(visible)
-        if flag != self._rulers_visible:
-            self._rulers_visible = flag
-            self.rulers_visible_changed.emit(flag)
-
-    def get_ruler_unit(self) -> str:
-        return self._ruler_unit
-
-    def set_ruler_unit(self, unit: str) -> None:
-        norm = unit if unit in ("mm", "in") else "mm"
-        if norm != self._ruler_unit:
-            self._ruler_unit = norm
-            self.ruler_unit_changed.emit(norm)
-
-    def get_open_file_on_startup(self) -> bool:
-        return False
-
-    def get_recent_files(self) -> list[str]:
-        return []
-
-    def add_recent_file(self, filename: str) -> None:
-        pass
-
-    def save_recent_files(self) -> None:
-        pass
-
-    def get_window_geometry(self):
-        return None
-
-    def get_window_state(self):
-        return None
-
-    def set_window_geometry(self, geometry) -> None:
-        pass
-
-    def set_window_state(self, state) -> None:
-        pass
-
-    def get_default_window_geometry(self):
-        return None
-
-    def get_default_window_state(self):
-        return None
-
-    def set_default_window_geometry(self, geometry) -> None:
-        pass
-
-    def set_default_window_state(self, state) -> None:
-        pass
-
-    def set_open_files(self, files: list[str]) -> None:
-        pass
-
-    def set_active_file(self, filename: str | None) -> None:
-        pass
-
-    def get_delete_point_enabled(self) -> bool:
-        return False
-
-    def get_last_project_dir(self) -> str:
-        return (
-            self._last_project_dir
-            if self._last_project_dir and os.path.isdir(self._last_project_dir)
-            else ""
-        )
-
-    def set_last_project_dir(self, directory: str) -> None:
-        if directory and os.path.isdir(directory):
-            self._last_project_dir = directory
-
-    def get_last_image_dir(self) -> str:
-        return (
-            self._last_image_dir
-            if self._last_image_dir and os.path.isdir(self._last_image_dir)
-            else ""
-        )
-
-    def set_last_image_dir(self, directory: str) -> None:
-        if directory and os.path.isdir(directory):
-            self._last_image_dir = directory
+from tests.test_helpers import FakePreferences, isolated_preferences
 
 
 def _make_sample_state() -> State:
@@ -392,33 +234,10 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
-        self.prefs = _HermeticPrefs()
-        self._patchers = [
-            patch.object(
-                state_mod, "get_global_preferences", autospec=True, return_value=self.prefs
-            ),
-            patch.object(
-                canvas_mod, "get_global_preferences", autospec=True, return_value=self.prefs
-            ),
-            patch.object(
-                document_mod, "get_global_preferences", autospec=True, return_value=self.prefs
-            ),
-            patch.object(
-                main_window_mod, "get_global_preferences", autospec=True, return_value=self.prefs
-            ),
-            patch.object(
-                partition_dialog_mod,
-                "get_global_preferences",
-                autospec=True,
-                return_value=self.prefs,
-            ),
-        ]
-        for p in self._patchers:
-            p.start()
-
-    def tearDown(self) -> None:
-        for p in reversed(self._patchers):
-            p.stop()
+        self.prefs = FakePreferences(hoop_size=(5.0, 7.0))
+        self._prefs_cm = isolated_preferences(self.prefs)
+        self._prefs_cm.__enter__()
+        self.addCleanup(self._prefs_cm.__exit__, None, None, None)
 
     def test_space_drag_pan_in_partition_and_pixel_dialogs(self) -> None:
         img = QImage(64, 64, QImage.Format.Format_ARGB32)
@@ -774,14 +593,20 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
             win = MainWindow()
             self.addCleanup(_cleanup_window, win)
             win._on_reset_layout()
+            self.assertGreater(win.width(), 0)
+            self.assertGreater(win.height(), 0)
 
             ped = PixelEditorDialog(img)
             self.addCleanup(ped.close)
             ped._resize_dialog()
+            self.assertGreater(ped.width(), 0)
+            self.assertGreater(ped.height(), 0)
 
             pd = PartitionDialog(img, part)
             self.addCleanup(pd.close)
             pd._resize_dialog()
+            self.assertGreater(pd.width(), 0)
+            self.assertGreater(pd.height(), 0)
 
     def test_show_hoop_action_toggles_open_document_and_syncs_tabs(self) -> None:
         win = MainWindow()

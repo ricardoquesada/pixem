@@ -29,6 +29,7 @@ from qt_gc_guard import (
 from res import rc_resources  # noqa: F401
 from state import State
 from stitch_cache import StitchPlanCache
+from tests.test_helpers import isolated_preferences
 
 
 def _make_sprite_image(width: int = 81, height: int = 90) -> QImage:
@@ -57,6 +58,9 @@ class TestQtGcGuard(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
+        self._prefs_cm = isolated_preferences()
+        self._prefs_cm.__enter__()
+        self.addCleanup(self._prefs_cm.__exit__, None, None, None)
         self._initial_gc_enabled = gc.isenabled()
 
     def tearDown(self) -> None:

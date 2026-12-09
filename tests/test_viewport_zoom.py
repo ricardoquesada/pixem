@@ -9,11 +9,10 @@ import os
 import sys
 import unittest
 from concurrent.futures import Future
-from unittest.mock import patch
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
-from PySide6.QtCore import QObject, QPoint, QPointF, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import (
     QColor,
     QImage,
@@ -26,9 +25,6 @@ from PySide6.QtPrintSupport import QPrintPreviewWidget
 from PySide6.QtWidgets import QApplication
 
 import canvas as canvas_mod
-import main_window as main_window_mod
-import partition_dialog as partition_dialog_mod
-import state as state_mod
 import viewport_zoom
 from canvas import DEFAULT_SCALE_FACTOR, MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR, Canvas, ViewMode
 from document import Document
@@ -43,123 +39,7 @@ from shape import Rect
 from state import State
 from state_properties import StatePropertyFlags
 from stitch_cache import StitchPlanCache
-
-
-class _HermeticPrefs(QObject):
-    """Isolated preferences double so GUI tests never touch user QSettings."""
-
-    STATE_VERSION = 1
-
-    partition_background_color_changed = Signal(str)
-    canvas_background_color_changed = Signal(str)
-    canvas_hoop_color_changed = Signal(str)
-    canvas_handle_color_changed = Signal(str)
-    hoop_visible_changed = Signal(bool)
-    hoop_size_changed = Signal(tuple)
-    grid_visible_changed = Signal(bool)
-    grid_size_changed = Signal(float)
-    snap_to_grid_changed = Signal(bool)
-    snap_to_hoop_changed = Signal(bool)
-    snap_to_layers_changed = Signal(bool)
-
-    def get_hoop_size(self) -> tuple[float, float]:
-        return (5.0, 7.0)
-
-    def get_hoop_color_name(self) -> str:
-        return "#ff0000"
-
-    def get_hoop_visible(self) -> bool:
-        return True
-
-    def get_canvas_background_color_name(self) -> str:
-        return "#000000"
-
-    def get_partition_foreground_color_name(self) -> str:
-        return "#ffffff"
-
-    def get_partition_background_color_name(self) -> str:
-        return "#00ff00"
-
-    def get_canvas_handle_color_name(self) -> str:
-        return "#ffaa00"
-
-    def get_grid_visible(self) -> bool:
-        return False
-
-    def get_grid_size_mm(self) -> float:
-        return 10.0
-
-    def get_snap_to_grid(self) -> bool:
-        return False
-
-    def get_snap_to_hoop(self) -> bool:
-        return False
-
-    def get_snap_to_layers(self) -> bool:
-        return False
-
-    def get_open_file_on_startup(self) -> bool:
-        return False
-
-    def get_recent_files(self) -> list[str]:
-        return []
-
-    def add_recent_file(self, filename: str) -> None:
-        pass
-
-    def save_recent_files(self) -> None:
-        pass
-
-    def get_window_geometry(self):
-        return None
-
-    def get_window_state(self):
-        return None
-
-    def set_window_geometry(self, geometry) -> None:
-        pass
-
-    def set_window_state(self, state) -> None:
-        pass
-
-    def get_default_window_geometry(self):
-        return None
-
-    def get_default_window_state(self):
-        return None
-
-    def set_default_window_geometry(self, geometry) -> None:
-        pass
-
-    def set_default_window_state(self, state) -> None:
-        pass
-
-    def set_open_files(self, files: list[str]) -> None:
-        pass
-
-    def set_active_file(self, filename: str | None) -> None:
-        pass
-
-    def get_delete_point_enabled(self) -> bool:
-        return False
-
-    def get_report_settings(self) -> dict[str, object]:
-        return {}
-
-    def set_report_settings(self, settings: dict[str, object]) -> None:
-        pass
-
-    def get_last_project_dir(self) -> str:
-        return ""
-
-    def set_last_project_dir(self, directory: str) -> None:
-        pass
-
-    def get_last_image_dir(self) -> str:
-        return ""
-
-    def set_last_image_dir(self, directory: str) -> None:
-        pass
+from tests.test_helpers import FakePreferences, isolated_preferences
 
 
 def _make_sample_state() -> State:
@@ -277,30 +157,10 @@ class TestCanvasZoomAndGestures(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
-        self.prefs = _HermeticPrefs()
-        self._patchers = [
-            patch.object(
-                state_mod, "get_global_preferences", autospec=True, return_value=self.prefs
-            ),
-            patch.object(
-                canvas_mod, "get_global_preferences", autospec=True, return_value=self.prefs
-            ),
-            patch.object(
-                main_window_mod, "get_global_preferences", autospec=True, return_value=self.prefs
-            ),
-            patch.object(
-                partition_dialog_mod,
-                "get_global_preferences",
-                autospec=True,
-                return_value=self.prefs,
-            ),
-        ]
-        for p in self._patchers:
-            p.start()
-
-    def tearDown(self) -> None:
-        for p in reversed(self._patchers):
-            p.stop()
+        self.prefs = FakePreferences(hoop_size=(5.0, 7.0))
+        self._prefs_cm = isolated_preferences(self.prefs)
+        self._prefs_cm.__enter__()
+        self.addCleanup(self._prefs_cm.__exit__, None, None, None)
 
     def test_zoom_is_non_undoable_and_does_not_dirty_state(self) -> None:
         state = _make_sample_state()
@@ -736,30 +596,10 @@ class TestDialogZoomAndMainWindowPill(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
-        self.prefs = _HermeticPrefs()
-        self._patchers = [
-            patch.object(
-                state_mod, "get_global_preferences", autospec=True, return_value=self.prefs
-            ),
-            patch.object(
-                canvas_mod, "get_global_preferences", autospec=True, return_value=self.prefs
-            ),
-            patch.object(
-                main_window_mod, "get_global_preferences", autospec=True, return_value=self.prefs
-            ),
-            patch.object(
-                partition_dialog_mod,
-                "get_global_preferences",
-                autospec=True,
-                return_value=self.prefs,
-            ),
-        ]
-        for p in self._patchers:
-            p.start()
-
-    def tearDown(self) -> None:
-        for p in reversed(self._patchers):
-            p.stop()
+        self.prefs = FakePreferences(hoop_size=(5.0, 7.0))
+        self._prefs_cm = isolated_preferences(self.prefs)
+        self._prefs_cm.__enter__()
+        self.addCleanup(self._prefs_cm.__exit__, None, None, None)
 
     def test_partition_dialog_pinch_and_smart_zoom(self) -> None:
         img = QImage(32, 32, QImage.Format.Format_ARGB32)

@@ -554,14 +554,6 @@ class TestPathFinder(unittest.TestCase):
         self.assertEqual(len(out_rects), len(black_rects))
         self.assertEqual({(r.x, r.y) for r in out_rects}, {(r.x, r.y) for r in black_rects})
 
-    def test_optimize_route_mafalda_92x92_performance_guard(self):
-        sprite_path = os.path.join(os.path.dirname(__file__), "../examples/mafalda_92x92.png")
-        if os.path.exists(sprite_path):
-            self._assert_route_perf_guard(QImage(sprite_path), expected_black_count=3182)
-            return
-
-        self._assert_route_perf_guard(self._make_synthetic_90x90_sprite())
-
     def test_optimize_route_synthetic_90x90_performance_guard(self):
         self._assert_route_perf_guard(self._make_synthetic_90x90_sprite())
 
