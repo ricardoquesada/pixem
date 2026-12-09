@@ -72,6 +72,7 @@ class FakePreferences(QObject):
         ruler_unit: str = "mm",
         delete_point_enabled: bool = False,
         open_file_on_startup: bool = False,
+        crop_to_content_on_import: bool = False,
     ) -> None:
         super().__init__()
         self._hoop_size = hoop_size
@@ -91,6 +92,7 @@ class FakePreferences(QObject):
         self._ruler_unit = ruler_unit
         self._delete_point_enabled = delete_point_enabled
         self._open_file_on_startup = open_file_on_startup
+        self._crop_to_content_on_import = bool(crop_to_content_on_import)
         self._recent_files: list[str] = []
         self._open_files: list[str] = []
         self._active_file: str | None = None
@@ -309,6 +311,12 @@ class FakePreferences(QObject):
     def set_last_image_dir(self, directory: str) -> None:
         if directory and os.path.isdir(directory):
             self._last_image_dir = directory
+
+    def get_crop_to_content_on_import(self) -> bool:
+        return self._crop_to_content_on_import
+
+    def set_crop_to_content_on_import(self, enabled: bool) -> None:
+        self._crop_to_content_on_import = bool(enabled)
 
 
 def _collect_patch_targets(extra_modules: Iterable[object]) -> list[object]:

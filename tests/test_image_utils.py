@@ -6,6 +6,7 @@ import unittest
 # Ensure src is in path
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
+from PySide6.QtCore import QRect
 from PySide6.QtGui import QColor, QImage
 
 import image_utils
@@ -13,6 +14,8 @@ from image_utils import (
     _ascii_to_petscii_screencode,
     base64_string_to_qimage,
     contrast_text_color,
+    crop_image_to_content,
+    find_content_crop_rect,
     qimage_to_base64_string,
     rotated_rectangle_dimensions,
     text_to_qimage,
@@ -113,6 +116,76 @@ class TestImageUtils(unittest.TestCase):
         assert img is not None
         self.assertEqual(img.width(), 8)
         self.assertEqual(img.height(), 8)
+
+    def test_find_content_crop_rect_and_crop_transparent_margins(self):
+        img = QImage(8, 7, QImage.Format.Format_ARGB32)
+        # Fill transparent pixels with dirty RGB values to verify alpha==0 is ignored.
+        img.fill(QColor(12, 34, 56, 0))
+        img.setPixelColor(2, 1, QColor("#ff0000"))
+        img.setPixelColor(5, 4, QColor("#00ff00"))
+
+        crop_rect = find_content_crop_rect(img)
+        self.assertEqual(crop_rect, QRect(2, 1, 4, 4))
+
+        cropped = crop_image_to_content(img)
+        self.assertEqual(cropped.size(), crop_rect.size())
+        self.assertEqual(cropped.pixelColor(0, 0), QColor("#ff0000"))
+        self.assertEqual(cropped.pixelColor(3, 3), QColor("#00ff00"))
+
+    def test_find_content_crop_rect_solid_border_and_edge_cases(self):
+        # Matching opaque white border around inner artwork.
+        img = QImage(6, 6, QImage.Format.Format_RGB888)
+        img.fill(QColor("#ffffff"))
+        img.setPixelColor(1, 2, QColor("#112233"))
+        img.setPixelColor(3, 4, QColor("#445566"))
+
+        crop_rect = find_content_crop_rect(img)
+        self.assertEqual(crop_rect, QRect(1, 2, 3, 3))
+        cropped = crop_image_to_content(img)
+        self.assertEqual(cropped.format(), QImage.Format.Format_RGB888)
+        self.assertEqual(cropped.width(), 3)
+        self.assertEqual(cropped.height(), 3)
+        self.assertEqual(cropped.pixelColor(0, 0), QColor("#112233"))
+
+        # Transparent edge on top/left/bottom while artwork touches right edge.
+        partial = QImage(5, 4, QImage.Format.Format_ARGB32)
+        partial.fill(QColor(0, 0, 0, 0))
+        partial.setPixelColor(4, 1, QColor("#ffaa00"))
+        self.assertEqual(find_content_crop_rect(partial), QRect(4, 1, 1, 1))
+
+        # Tightly cropped image (all four corners differ / non-matching edges).
+        tight = QImage(3, 3, QImage.Format.Format_ARGB32)
+        tight.fill(QColor("#111111"))
+        tight.setPixelColor(0, 0, QColor("#ff0000"))
+        tight.setPixelColor(2, 0, QColor("#00ff00"))
+        tight.setPixelColor(0, 2, QColor("#0000ff"))
+        tight.setPixelColor(2, 2, QColor("#ffff00"))
+        self.assertEqual(find_content_crop_rect(tight), QRect(0, 0, 3, 3))
+        self.assertEqual(crop_image_to_content(tight).size(), tight.size())
+
+        # Completely transparent and completely solid images return None (no empty crop).
+        all_transparent = QImage(4, 4, QImage.Format.Format_ARGB32)
+        all_transparent.fill(QColor(0, 0, 0, 0))
+        self.assertIsNone(find_content_crop_rect(all_transparent))
+        self.assertEqual(crop_image_to_content(all_transparent).size(), all_transparent.size())
+
+        all_solid = QImage(4, 4, QImage.Format.Format_ARGB32)
+        all_solid.fill(QColor("#336699"))
+        self.assertIsNone(find_content_crop_rect(all_solid))
+        self.assertEqual(crop_image_to_content(all_solid).size(), all_solid.size())
+
+        # Null image returns None / null copy.
+        self.assertIsNone(find_content_crop_rect(QImage()))
+        self.assertTrue(crop_image_to_content(QImage()).isNull())
+
+        # 1px strip with transparent ends and Indexed8 format conversion.
+        strip = QImage(5, 1, QImage.Format.Format_ARGB32)
+        strip.fill(QColor(0, 0, 0, 0))
+        strip.setPixelColor(2, 0, QColor("#abcdef"))
+        self.assertEqual(find_content_crop_rect(strip), QRect(2, 0, 1, 1))
+
+        indexed = img.convertToFormat(QImage.Format.Format_Indexed8)
+        self.assertEqual(find_content_crop_rect(indexed), QRect(1, 2, 3, 3))
 
 
 if __name__ == "__main__":

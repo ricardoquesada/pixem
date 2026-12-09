@@ -586,6 +586,67 @@ class UpdateLayerImageCommand(QUndoCommand):
         )
 
 
+class CropLayerCommand(QUndoCommand):
+    """Undoable command that crops a layer's image, updates partitions, and adjusts position."""
+
+    def __init__(
+        self,
+        state: State,
+        layer: Layer,
+        new_image: QImage,
+        new_partitions: Mapping[str, Partition],
+        new_position: tuple[float, float],
+        *,
+        preserve_custom_routing: bool = False,
+        parent: QUndoCommand | None = None,
+    ):
+        """Initializes the instance.
+
+        Args:
+            state: Owning project ``State``.
+            layer: Target ``Layer`` being cropped.
+            new_image: Cropped raster ``QImage``.
+            new_partitions: Translated or re-parsed partition mapping.
+            new_position: Adjusted world ``(x_mm, y_mm)`` preserving canvas alignment.
+            preserve_custom_routing: True when existing routes were shifted verbatim
+                rather than re-parsed.
+            parent: Optional parent ``QUndoCommand``, or None.
+        """
+        super().__init__(f"Crop Layer to Content: {layer.name}", parent)
+        self._state = state
+        self._layer = layer
+        self._old_image = layer.image.copy()
+        self._new_image = new_image.copy()
+        self._old_partitions = copy.copy(layer.partitions)
+        self._new_partitions = dict(new_partitions)
+        self._old_position = layer.properties.position
+        self._new_position = (float(new_position[0]), float(new_position[1]))
+        self._old_has_custom_routing = layer.has_custom_routing
+        self._new_has_custom_routing = (
+            layer.has_custom_routing if preserve_custom_routing else False
+        )
+
+    @override
+    def undo(self) -> None:
+        self._layer.has_custom_routing = self._old_has_custom_routing
+        self._state._apply_layer_crop(
+            self._layer,
+            self._old_image,
+            self._old_partitions,
+            self._old_position,
+        )
+
+    @override
+    def redo(self) -> None:
+        self._layer.has_custom_routing = self._new_has_custom_routing
+        self._state._apply_layer_crop(
+            self._layer,
+            self._new_image,
+            self._new_partitions,
+            self._new_position,
+        )
+
+
 class DeletePartitionCommand(QUndoCommand):
     """Undoable command for removing a partition from a layer."""
 

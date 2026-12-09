@@ -17,10 +17,12 @@ from PySide6.QtCore import QMimeData, QObject, QPointF, QRunnable, Qt, QThreadPo
 from PySide6.QtGui import QColor, QDropEvent, QImage
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
+import image_utils
 from document import Document
 from embroidery import SUPPORTED_MACHINE_FORMATS, EmbroideryExportError
 from embroidery.exporter import SUPPORTED_EXTENSIONS
 from embroidery_export_dialog import EmbroideryExportOptionsDialog
+from image_import_dialog import ImageImportOptionsDialog
 from image_parser import ImageParser
 from layer import ImageLayer, Layer
 from partition import Partition
@@ -177,7 +179,58 @@ class ProjectIOController:
         self._prefs_getter().add_recent_file(filename)
         win._populate_recent_menu()
 
-    def open_file(self, filename: str) -> None:
+    def _load_image_layer_for_import(
+        self,
+        filename: str,
+        *,
+        interactive: bool,
+        crop_to_content: bool | None = None,
+    ) -> ImageLayer | None:
+        """Loads an image file, optionally showing ``ImageImportOptionsDialog``."""
+        win = self._window
+        raw_image = QImage(filename)
+        if raw_image.isNull():
+            logger.warning("Could not open image file: %s", filename)
+            QMessageBox.warning(
+                win,
+                win.tr("Error"),
+                win.tr("Could not open image file: {}").format(filename),
+            )
+            return None
+
+        prefs = self._prefs_getter()
+        if interactive:
+            dialog = ImageImportOptionsDialog(
+                raw_image,
+                filename=filename,
+                default_crop_to_content=prefs.get_crop_to_content_on_import(),
+                parent=win,
+            )
+            try:
+                if dialog.exec() != QDialog.DialogCode.Accepted:
+                    return None
+                should_crop = dialog.crop_to_content
+                final_image = dialog.result_image()
+            finally:
+                dispose_dialog(dialog)
+            prefs.set_crop_to_content_on_import(should_crop)
+        else:
+            should_crop = (
+                prefs.get_crop_to_content_on_import()
+                if crop_to_content is None
+                else bool(crop_to_content)
+            )
+            final_image = image_utils.crop_image_to_content(raw_image) if should_crop else raw_image
+
+        return ImageLayer(final_image, image_file_name=filename)
+
+    def open_file(
+        self,
+        filename: str,
+        *,
+        interactive: bool = False,
+        crop_to_content: bool | None = None,
+    ) -> None:
         """Opens a project file or imports an image file as a new project."""
         if not filename:
             return
@@ -188,15 +241,12 @@ class ProjectIOController:
             self.open_filename(filename)
             return
 
-        try:
-            layer = ImageLayer(filename)
-        except ValueError:
-            logger.warning("Could not open image file: %s", filename)
-            QMessageBox.warning(
-                win,
-                win.tr("Error"),
-                win.tr("Could not open image file: {}").format(filename),
-            )
+        layer = self._load_image_layer_for_import(
+            filename,
+            interactive=interactive,
+            crop_to_content=crop_to_content,
+        )
+        if layer is None:
             return
         state = State()
         doc = win._create_document(state, None)
@@ -247,7 +297,7 @@ class ProjectIOController:
                 prefs.set_last_project_dir(parent_dir)
             else:
                 prefs.set_last_image_dir(parent_dir)
-            self.open_file(filename)
+            self.open_file(filename, interactive=True)
         else:
             logger.warning("Could not open file. Invalid filename")
 
@@ -504,7 +554,7 @@ class ProjectIOController:
 
             doc = win.active_document
             if doc is None:
-                self.open_file(path)
+                self.open_file(path, interactive=True)
                 continue
 
             drop_pos_mm: tuple[float, float] | None = None
@@ -515,8 +565,8 @@ class ProjectIOController:
                     world_pt = canvas.screen_to_world(QPointF(canvas_local))
                     stagger = image_offset_idx * 5.0
                     drop_pos_mm = (world_pt.x() + stagger, world_pt.y() + stagger)
-            self.import_image_layer_into_doc(doc, path, drop_pos_mm)
-            image_offset_idx += 1
+            if self.import_image_layer_into_doc(doc, path, drop_pos_mm, interactive=True):
+                image_offset_idx += 1
 
         event.acceptProposedAction()
 
@@ -525,19 +575,18 @@ class ProjectIOController:
         doc: Document,
         filename: str,
         center_pos_mm: tuple[float, float] | None = None,
-    ) -> None:
+        *,
+        interactive: bool = False,
+        crop_to_content: bool | None = None,
+    ) -> bool:
         """Imports an image file asynchronously into ``doc`` as a new layer."""
-        win = self._window
-        try:
-            layer = ImageLayer(filename)
-        except ValueError:
-            logger.warning("Could not open image file: %s", filename)
-            QMessageBox.warning(
-                win,
-                win.tr("Error"),
-                win.tr("Could not open image file: {}").format(filename),
-            )
-            return
+        layer = self._load_image_layer_for_import(
+            filename,
+            interactive=interactive,
+            crop_to_content=crop_to_content,
+        )
+        if layer is None:
+            return False
 
         layer.name = default_image_layer_name(filename, len(doc.state.layers) + 1)
         if center_pos_mm is not None:
@@ -562,6 +611,7 @@ class ProjectIOController:
             lambda layer_obj: doc.state.add_layer(layer_obj),
             target_state=doc.state,
         )
+        return True
 
     def _finish_worker(self, worker: ParseImageWorker) -> None:
         self.active_workers.discard(worker)

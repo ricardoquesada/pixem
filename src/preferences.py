@@ -317,6 +317,17 @@ class Preferences(QObject):
         """Persists ``directory`` as the last-used image import directory if it exists."""
         self._set_existing_dir("files/last_image_dir", directory)
 
+    def get_crop_to_content_on_import(self) -> bool:
+        """Returns whether imported images should be cropped to content by default."""
+        return _sanitize_bool(
+            self._settings.value("files/crop_to_content_on_import", defaultValue=False),
+            False,
+        )
+
+    def set_crop_to_content_on_import(self, enabled: bool) -> None:
+        """Persists the default ``Crop to content`` preference for image imports."""
+        self._settings.setValue("files/crop_to_content_on_import", bool(enabled))
+
     def get_partition_foreground_color_name(self) -> str:
         """Returns the selected partition highlight hex color string."""
         return str(self._settings.value("partition/foreground_color", defaultValue="#800000ff"))

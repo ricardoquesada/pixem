@@ -35,6 +35,7 @@ import main_window as main_window_mod
 from canvas import NUDGE_SHIFT_STEP_MM, NUDGE_STEP_MM, Canvas, ViewMode
 from document import Document
 from embroidery.model import ColorBlock, Stitch, StitchCommand, StitchPlan, StitchRun, ThreadSpec
+from image_import_dialog import ImageImportOptionsDialog
 from layer import ImageLayer, Layer, LayerProperties, TextLayer
 from main_window import MainWindow, _default_image_layer_name, _default_text_layer_name
 from partition import Partition
@@ -536,7 +537,13 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
                 Qt.MouseButton.LeftButton,
                 Qt.KeyboardModifier.NoModifier,
             )
-            win.dropEvent(drop_ev)
+            with patch.object(
+                ImageImportOptionsDialog,
+                "exec",
+                autospec=True,
+                return_value=QDialog.DialogCode.Accepted,
+            ):
+                win.dropEvent(drop_ev)
             self.assertTrue(drop_ev.isAccepted())
 
             deadline = time.monotonic() + 3.0
@@ -935,7 +942,13 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
                 Qt.MouseButton.LeftButton,
                 Qt.KeyboardModifier.NoModifier,
             )
-            win.dropEvent(drop_ev)
+            with patch.object(
+                ImageImportOptionsDialog,
+                "exec",
+                autospec=True,
+                return_value=QDialog.DialogCode.Accepted,
+            ):
+                win.dropEvent(drop_ev)
             self.assertTrue(drop_ev.isAccepted())
 
             deadline = time.monotonic() + 3.0
@@ -979,11 +992,19 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
             img.fill(QColor("#cc3300"))
             img.save(img_path, "PNG")
 
-            with patch.object(
-                QFileDialog,
-                "getOpenFileName",
-                autospec=True,
-                return_value=(img_path, "Images (*.png)"),
+            with (
+                patch.object(
+                    QFileDialog,
+                    "getOpenFileName",
+                    autospec=True,
+                    return_value=(img_path, "Images (*.png)"),
+                ),
+                patch.object(
+                    ImageImportOptionsDialog,
+                    "exec",
+                    autospec=True,
+                    return_value=QDialog.DialogCode.Accepted,
+                ),
             ):
                 win._on_layer_add_image()
 
@@ -1042,12 +1063,20 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
             self.assertEqual(self.prefs.get_last_project_dir(), proj_dir)
 
             # 2. _on_layer_add_image prefers last_image_dir, falling back to proj_dir when unset.
-            with patch.object(
-                QFileDialog,
-                "getOpenFileName",
-                autospec=True,
-                return_value=(img_path, "Images (*.png)"),
-            ) as mock_add_img:
+            with (
+                patch.object(
+                    QFileDialog,
+                    "getOpenFileName",
+                    autospec=True,
+                    return_value=(img_path, "Images (*.png)"),
+                ) as mock_add_img,
+                patch.object(
+                    ImageImportOptionsDialog,
+                    "exec",
+                    autospec=True,
+                    return_value=QDialog.DialogCode.Accepted,
+                ),
+            ):
                 win._on_layer_add_image()
 
             self.assertEqual(mock_add_img.call_args.args[2], proj_dir)
@@ -1085,12 +1114,20 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
             self.assertEqual(self.prefs.get_last_project_dir(), new_proj_dir)
 
             # 4. _on_file_open with image updates last_image_dir, and starts in proj_dir.
-            with patch.object(
-                QFileDialog,
-                "getOpenFileName",
-                autospec=True,
-                return_value=(img_path, "All Supported Files (*)"),
-            ) as mock_open_img:
+            with (
+                patch.object(
+                    QFileDialog,
+                    "getOpenFileName",
+                    autospec=True,
+                    return_value=(img_path, "All Supported Files (*)"),
+                ) as mock_open_img,
+                patch.object(
+                    ImageImportOptionsDialog,
+                    "exec",
+                    autospec=True,
+                    return_value=QDialog.DialogCode.Accepted,
+                ),
+            ):
                 win._on_file_open()
             self.assertEqual(mock_open_img.call_args.args[2], new_proj_dir)
             self.assertEqual(self.prefs.get_last_image_dir(), img_dir)

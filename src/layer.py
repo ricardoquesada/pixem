@@ -13,7 +13,7 @@ from enum import IntEnum, auto
 from types import MappingProxyType
 from typing import Any, Self, overload, override
 
-from PySide6.QtCore import QPointF, QRectF, QSizeF, Qt
+from PySide6.QtCore import QPointF, QRect, QRectF, QSizeF, Qt
 from PySide6.QtGui import QColor, QImage, QTransform
 
 import image_utils
@@ -587,6 +587,75 @@ class Layer:
 
         return flipped_image, flipped_partitions
 
+    def calculate_cropped_position(self, crop_rect: QRect) -> tuple[float, float]:
+        """Computes the top-left world position keeping cropped pixels pinned in place.
+
+        Accounts for ``pixel_size`` and clockwise ``rotation`` around the layer center
+        so trimming outer pixels does not shift remaining artwork on the canvas.
+
+        Args:
+            crop_rect: Content rectangle in source pixel coordinates.
+
+        Returns:
+            Updated ``(x_mm, y_mm)`` layer position.
+        """
+        pw, ph = self._properties.pixel_size
+        pos_x, pos_y = self._properties.position
+        orig_w = self._image.width()
+        orig_h = self._image.height()
+        old_cx = pos_x + (orig_w * pw) / 2.0
+        old_cy = pos_y + (orig_h * ph) / 2.0
+
+        dx_local = (crop_rect.x() + crop_rect.width() / 2.0 - orig_w / 2.0) * pw
+        dy_local = (crop_rect.y() + crop_rect.height() / 2.0 - orig_h / 2.0) * ph
+        rotated_delta = (
+            QTransform().rotate(self._properties.rotation).map(QPointF(dx_local, dy_local))
+        )
+
+        new_x = old_cx + rotated_delta.x() - (crop_rect.width() * pw) / 2.0
+        new_y = old_cy + rotated_delta.y() - (crop_rect.height() * ph) / 2.0
+        return (new_x, new_y)
+
+    def cropped_image_and_partitions(
+        self, crop_rect: QRect
+    ) -> tuple[QImage, dict[str, Partition] | None]:
+        """Creates a cropped image copy and translates partitions when safely contained.
+
+        Args:
+            crop_rect: Non-empty target rectangle within ``self._image``.
+
+        Returns:
+            Tuple ``(cropped_image, shifted_partitions)``. ``shifted_partitions`` is
+            ``None`` when any partition pixel or travel-path point lies outside
+            ``crop_rect`` (for example, when solid border pixels were removed),
+            indicating that partitions must be re-parsed from ``cropped_image``.
+        """
+        cropped_image = self._image.copy(crop_rect)
+        left = crop_rect.x()
+        top = crop_rect.y()
+        right_excl = left + crop_rect.width()
+        bottom_excl = top + crop_rect.height()
+
+        shifted_partitions: dict[str, Partition] = {}
+        for uuid_str, partition in self._partitions.items():
+            new_route: list[Shape] = []
+            for shape in partition.route:
+                if isinstance(shape, Rect):
+                    if not (left <= shape.x < right_excl and top <= shape.y < bottom_excl):
+                        return cropped_image, None
+                    new_route.append(Rect(shape.x - left, shape.y - top))
+                elif isinstance(shape, Path):
+                    new_points: list[Point] = []
+                    for point in shape.path:
+                        if not (left <= point.x <= right_excl and top <= point.y <= bottom_excl):
+                            return cropped_image, None
+                        new_points.append(Point(point.x - left, point.y - top))
+                    new_route.append(Path(new_points))
+
+            shifted_partitions[uuid_str] = Partition(new_route, partition.name, partition.color)
+
+        return cropped_image, shifted_partitions
+
     def _copy_common_fields_to(self, target: "Layer") -> None:
         """Copies shared properties, embroidery params, and partitions to ``target``."""
         target._properties = copy.deepcopy(self._properties)
@@ -651,16 +720,32 @@ class ImageLayer(Layer):
     """Layer backed by an imported raster image file or ``QImage``."""
 
     @overload
-    def __init__(self, filename: str): ...
+    def __init__(self, filename: str, *, crop_to_content: bool = False): ...
 
     @overload
-    def __init__(self, image: QImage): ...
+    def __init__(
+        self,
+        image: QImage,
+        *,
+        image_file_name: str | None = None,
+        crop_to_content: bool = False,
+    ): ...
 
-    def __init__(self, filename_or_image: str | QImage):
+    def __init__(
+        self,
+        filename_or_image: str | QImage,
+        *,
+        image_file_name: str | None = None,
+        crop_to_content: bool = False,
+    ):
         """Initializes the instance from a file path or ``QImage``.
 
         Args:
             filename_or_image: Path to an image file, or an in-memory ``QImage``.
+            image_file_name: Optional source filename preserved when passing a
+                pre-loaded ``QImage``.
+            crop_to_content: Whether to trim transparent margins or matching
+                outer borders via ``image_utils.crop_image_to_content``.
 
         Raises:
             ValueError: If loading ``filename_or_image`` fails.
@@ -668,6 +753,7 @@ class ImageLayer(Layer):
         """
         self._image_file_name: str | None = None
         if isinstance(filename_or_image, QImage):
+            self._image_file_name = image_file_name
             image = filename_or_image
         elif isinstance(filename_or_image, str):
             self._image_file_name = filename_or_image
@@ -676,7 +762,14 @@ class ImageLayer(Layer):
                 raise ValueError(f"Invalid image: {filename_or_image}")
         else:
             raise TypeError(f"Invalid image type: {filename_or_image}")
+        if crop_to_content:
+            image = image_utils.crop_image_to_content(image)
         super().__init__(image)
+
+    @property
+    def image_file_name(self) -> str | None:
+        """Original source image file path, or None if created in-memory."""
+        return self._image_file_name
 
     @override
     def populate_from_dict(self, data: Mapping[str, Any]) -> None:

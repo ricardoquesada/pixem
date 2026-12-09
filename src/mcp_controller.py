@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QMessageBox
 from embroidery import SUPPORTED_FILL_METHODS, EmbroideryExporter, EmbroideryExportError
 from embroidery.exporter import VALID_ORIGIN_MODES, _validate_output_path
 from embroidery.model import collect_stitch_plan_warnings
-from image_utils import qimage_to_base64_string
+from image_utils import crop_image_to_content, qimage_to_base64_string
 from layer import (
     EMBROIDERY_FLOAT_BOUNDS,
     EMBROIDERY_INT_BOUNDS,
@@ -403,6 +403,9 @@ class McpCommandController:
         """Validates arguments and constructs an ``ImageLayer`` or ``TextLayer`` for MCP."""
         filepath = args.get("filepath")
         text = args.get("text")
+        crop_to_content = args.get("crop_to_content", False)
+        if not isinstance(crop_to_content, bool):
+            return None, {"success": False, "error": "crop_to_content must be a boolean"}
 
         if filepath is not None:
             if not isinstance(filepath, str) or not filepath.strip():
@@ -439,6 +442,8 @@ class McpCommandController:
                         f"exceed limit {MAX_MCP_IMAGE_DIM}x{MAX_MCP_IMAGE_DIM}"
                     ),
                 }
+            if crop_to_content:
+                layer.image = crop_image_to_content(layer.image)
             layer.name = os.path.basename(filepath) or "Image Layer"
             return layer, None
 

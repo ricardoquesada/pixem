@@ -178,10 +178,12 @@ class TestMcpServer(unittest.TestCase):
                 "text": "hello",
                 "font_name": "Arial",
                 "color_name": "#ff0000",
+                "crop_to_content": True,
             },
         )
         self.assertEqual(received_args["filepath"], "image.png")
         self.assertEqual(received_args["text"], "hello")
+        self.assertIs(received_args["crop_to_content"], True)
         self.assertGreater(len(res[0]), 0)
         self.assertIn("new-layer-uuid", res[0][0].text)
 

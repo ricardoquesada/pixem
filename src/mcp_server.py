@@ -237,6 +237,7 @@ class McpServerThread(QThread):
         text: str | None = None,
         font_name: str | None = None,
         color_name: str | None = None,
+        crop_to_content: bool = False,
     ) -> str:
         """Add a new image or text layer.
 
@@ -250,12 +251,15 @@ class McpServerThread(QThread):
                 defaults to ':/fonts/petscii-charset.bin').
             color_name: Hex color code, e.g., '#RRGGBB' (for text layers,
                 defaults to black '#000000').
+            crop_to_content: When True for an image layer, trims transparent
+                margins or matching solid outer borders around the artwork.
         """
         args = {
             "filepath": filepath,
             "text": text,
             "font_name": font_name,
             "color_name": color_name,
+            "crop_to_content": crop_to_content,
         }
         return await self._invoke_bridge(self.bridge.add_layer_requested, args)
 

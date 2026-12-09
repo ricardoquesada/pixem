@@ -6,10 +6,11 @@
 import base64
 import logging
 import math
+import sys
 from collections.abc import Callable, Mapping
 from types import MappingProxyType
 
-from PySide6.QtCore import QBuffer, QByteArray, QFile, QIODevice, QPointF, QRectF, Qt
+from PySide6.QtCore import QBuffer, QByteArray, QFile, QIODevice, QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -514,3 +515,167 @@ def create_toolbar_glyph_icon(kind: str, size: int = 16) -> QIcon:
     paint_fn(painter, fg)
     painter.end()
     return QIcon(pixmap)
+
+
+def _is_transparent_argb(argb: int) -> bool:
+    """Returns True when the 8-bit alpha channel of a 32-bit ARGB pixel is zero."""
+    return (argb >> 24) == 0
+
+
+def _collect_border_matchers(
+    tl: int,
+    tr: int,
+    bl: int,
+    br: int,
+) -> tuple[tuple[bool, int | None], ...]:
+    """Determines ordered GIMP-style border matchers from the four image corners.
+
+    Returns tuples of ``(match_transparent, target_argb)`` in priority order:
+    transparent margins take precedence whenever any adjacent corner pair is
+    transparent; otherwise opaque corner colors shared by at least one adjacent
+    edge pair are ordered by matching-pair count descending, then ``tl -> tr -> bl``.
+    """
+    pairs = ((tl, tr), (bl, br), (tl, bl), (tr, br))
+    if any(_is_transparent_argb(a) and _is_transparent_argb(b) for a, b in pairs):
+        return ((True, None),)
+
+    pair_counts: dict[int, int] = {}
+    for a, b in pairs:
+        if a == b and not _is_transparent_argb(a):
+            pair_counts[a] = pair_counts.get(a, 0) + 1
+
+    if not pair_counts:
+        return ()
+
+    corner_order = (tl, tr, bl)
+    ordered_colors = sorted(
+        pair_counts.keys(),
+        key=lambda color: (-pair_counts[color], corner_order.index(color)),
+    )
+    return tuple((False, color) for color in ordered_colors)
+
+
+def _scan_crop_bounds(
+    width: int,
+    height: int,
+    pixel_at: Callable[[int, int], int],
+    *,
+    match_transparent: bool,
+    target_argb: int | None,
+) -> QRect | None:
+    """Scans inward from all four edges to find the tight non-border rectangle.
+
+    Returns ``None`` if every pixel in the image matches the border condition.
+    """
+
+    def is_border(x: int, y: int) -> bool:
+        argb = pixel_at(x, y)
+        if match_transparent:
+            return (argb >> 24) == 0
+        return argb == target_argb
+
+    top = 0
+    while top < height and all(is_border(x, top) for x in range(width)):
+        top += 1
+    if top == height:
+        return None
+
+    bottom = height - 1
+    while bottom > top and all(is_border(x, bottom) for x in range(width)):
+        bottom -= 1
+
+    left = 0
+    while left < width and all(is_border(left, y) for y in range(top, bottom + 1)):
+        left += 1
+
+    right = width - 1
+    while right > left and all(is_border(right, y) for y in range(top, bottom + 1)):
+        right -= 1
+
+    return QRect(left, top, right - left + 1, bottom - top + 1)
+
+
+def find_content_crop_rect(image: QImage) -> QRect | None:
+    """Computes the GIMP-style crop-to-content bounding rectangle for ``image``.
+
+    Inspects the four corner pixels to detect transparent margins (any adjacent
+    corner pair with zero alpha) or matching solid outer borders (adjacent corner
+    pair sharing an exact opaque ARGB color), then trims inward from each edge.
+
+    Args:
+        image: Source ``QImage`` to analyze.
+
+    Returns:
+        Tight content ``QRect`` within ``image`` (equal to ``image.rect()`` when
+        no trimmable border exists), or ``None`` if ``image`` is null, empty, or
+        entirely uniform/transparent.
+    """
+    if image.isNull():
+        return None
+    width = image.width()
+    height = image.height()
+    if width <= 0 or height <= 0:
+        return None
+
+    # Keep the converted QImage alive for the lifetime of the constBits() memoryview.
+    argb_img = (
+        image
+        if image.format() == QImage.Format.Format_ARGB32
+        else image.convertToFormat(QImage.Format.Format_ARGB32)
+    )
+    bytes_per_line = argb_img.bytesPerLine()
+    stride_px = bytes_per_line // 4
+    if sys.byteorder == "little" and bytes_per_line % 4 == 0 and stride_px >= width:
+        buf = memoryview(argb_img.constBits()).cast("I")
+
+        def pixel_at(x: int, y: int) -> int:
+            return int(buf[y * stride_px + x])
+
+    else:
+
+        def pixel_at(x: int, y: int) -> int:
+            return int(argb_img.pixel(x, y))
+
+    tl = pixel_at(0, 0)
+    tr = pixel_at(width - 1, 0)
+    bl = pixel_at(0, height - 1)
+    br = pixel_at(width - 1, height - 1)
+
+    matchers = _collect_border_matchers(tl, tr, bl, br)
+    full_rect = QRect(0, 0, width, height)
+    if not matchers:
+        return full_rect
+
+    for match_transparent, target_argb in matchers:
+        candidate = _scan_crop_bounds(
+            width,
+            height,
+            pixel_at,
+            match_transparent=match_transparent,
+            target_argb=target_argb,
+        )
+        if candidate is None:
+            return None
+        if candidate != full_rect:
+            return candidate
+
+    return full_rect
+
+
+def crop_image_to_content(image: QImage) -> QImage:
+    """Returns a copy of ``image`` trimmed to its visible content if possible.
+
+    Args:
+        image: Source ``QImage`` to crop.
+
+    Returns:
+        Cropped ``QImage`` preserving the source format, a full copy when no
+        outer border can be trimmed (including completely uniform/transparent
+        images), or a null ``QImage`` if ``image`` is null.
+    """
+    if image.isNull():
+        return QImage()
+    crop_rect = find_content_crop_rect(image)
+    if crop_rect is None or crop_rect == image.rect():
+        return image.copy()
+    return image.copy(crop_rect)

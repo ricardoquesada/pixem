@@ -34,6 +34,7 @@ from state_properties import StateProperties, StatePropertyFlags
 from undo_commands import (
     AddLayerCommand,
     ChangePartitionColorCommand,
+    CropLayerCommand,
     DeleteLayerCommand,
     DeletePartitionCommand,
     NudgeLayerPositionCommand,
@@ -576,6 +577,33 @@ class State(QObject):
             return
         self._undo_stack.push(UpdateLayerImageCommand(self, layer, new_image, new_partitions, None))
 
+    def crop_layer_to_content(
+        self,
+        layer: Layer,
+        new_image: QImage,
+        new_partitions: Mapping[str, Partition],
+        new_position: tuple[float, float],
+        *,
+        preserve_custom_routing: bool = False,
+    ) -> None:
+        """Pushes an atomic undoable command cropping ``layer`` and adjusting its position."""
+        if layer.uuid not in self._layers:
+            logger.error(
+                "Cannot crop layer. Layer %s does not belong to this state",
+                layer.name,
+            )
+            return
+        self._undo_stack.push(
+            CropLayerCommand(
+                self,
+                layer,
+                new_image,
+                new_partitions,
+                new_position,
+                preserve_custom_routing=preserve_custom_routing,
+            )
+        )
+
     @property
     def undo_stack(self) -> QUndoStack:
         """``QUndoStack`` tracking all reversible edits for this project."""
@@ -958,6 +986,25 @@ class State(QObject):
         layer.image = image
         layer.partitions = dict(partitions)
         self.layer_pixels_changed.emit(layer)
+
+    def _apply_layer_crop(
+        self,
+        layer: Layer,
+        image: QImage,
+        partitions: Mapping[str, Partition],
+        position: tuple[float, float],
+    ) -> None:
+        if layer.uuid not in self._layers:
+            logger.error(
+                "Cannot apply layer crop. Layer %s does not belong to this state",
+                layer.name,
+            )
+            return
+        layer.image = image
+        layer.partitions = dict(partitions)
+        layer.properties.position = position
+        self.layer_pixels_changed.emit(layer)
+        self.layer_property_changed.emit(layer)
 
     def _apply_partition_color(
         self,

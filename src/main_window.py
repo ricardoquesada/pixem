@@ -74,7 +74,7 @@ from deselectable_list_widget import DeselectableListWidget
 from document import Document
 from embroidery import StitchPlan
 from font_dialog import FontDialog
-from image_utils import create_icon_from_svg, create_toolbar_glyph_icon
+from image_utils import create_icon_from_svg, create_toolbar_glyph_icon, find_content_crop_rect
 from layer import (
     PIXEL_ASPECT_RATIOS,
     EmbroideryParameters,
@@ -628,6 +628,10 @@ class MainWindow(QMainWindow):
         self._flip_vertical_action.triggered.connect(self._on_layer_flip_vertical)
         layer_menu.addAction(self._flip_vertical_action)
 
+        self._crop_to_content_action = QAction(self.tr("Crop to Content"), self)
+        self._crop_to_content_action.triggered.connect(self._on_layer_crop_to_content)
+        layer_menu.addAction(self._crop_to_content_action)
+
         layer_menu.addSeparator()
         aligns = (
             (
@@ -1146,10 +1150,10 @@ class MainWindow(QMainWindow):
         self._flip_horizontal_action.setEnabled(layer_selected)
         self._flip_vertical_action.setEnabled(layer_selected)
 
-        # Only enable Edit Pixels if an ImageLayer is selected
-        self._edit_layer_pixels_action.setEnabled(
-            layer_selected and isinstance(selected_layer, ImageLayer)
-        )
+        # Only enable Edit Pixels and Crop to Content if an ImageLayer is selected
+        is_image_layer = layer_selected and isinstance(selected_layer, ImageLayer)
+        self._edit_layer_pixels_action.setEnabled(is_image_layer)
+        self._crop_to_content_action.setEnabled(is_image_layer)
 
         self._sync_view_mode_actions(self.active_document)
         self._update_zoom_status_label()
@@ -1570,13 +1574,27 @@ class MainWindow(QMainWindow):
         state = State()
         self._create_document(state, None)
 
-    def open_file(self, filename: str) -> None:
+    def open_file(
+        self,
+        filename: str,
+        *,
+        interactive: bool = False,
+        crop_to_content: bool | None = None,
+    ) -> None:
         """Opens a project file or imports an image file as a new project.
 
         Args:
             filename: Filesystem path to a `.pixemproj` or raster image file.
+            interactive: When True and importing an image, prompts with
+                ``ImageImportOptionsDialog``.
+            crop_to_content: Optional override for non-interactive cropping, or
+                None to use the saved preference.
         """
-        self._io_controller.open_file(filename)
+        self._io_controller.open_file(
+            filename,
+            interactive=interactive,
+            crop_to_content=crop_to_content,
+        )
 
     def _resolve_file_dialog_dir(self, *, prefer_image_dir: bool = False) -> str:
         """Returns the best starting directory for open/save file dialogs."""
@@ -1937,7 +1955,8 @@ class MainWindow(QMainWindow):
     @Slot()
     def _on_layer_add_image(self) -> None:
         """Slot to add a new image layer from a file."""
-        if self.state is None:
+        doc = self.active_document
+        if doc is None:
             return
         start_dir = self._resolve_file_dialog_dir(prefer_image_dir=True)
         file_name, _ = QFileDialog.getOpenFileName(
@@ -1948,23 +1967,7 @@ class MainWindow(QMainWindow):
         )
         if file_name:
             get_global_preferences().set_last_image_dir(os.path.dirname(file_name))
-            try:
-                layer = ImageLayer(file_name)
-            except ValueError:
-                logger.warning("Could not open image file: %s", file_name)
-                QMessageBox.warning(
-                    self,
-                    self.tr("Error"),
-                    self.tr("Could not open image file: {}").format(file_name),
-                )
-                return
-            layer.name = _default_image_layer_name(file_name, len(self.state.layers) + 1)
-            self._parse_layer_asynchronously(
-                layer,
-                QColor(self.state.canvas_background_color),
-                self._add_layer,
-                target_state=self.state,
-            )
+            self._io_controller.import_image_layer_into_doc(doc, file_name, interactive=True)
 
     @Slot()
     def _on_layer_add_text(self) -> None:
@@ -2032,6 +2035,73 @@ class MainWindow(QMainWindow):
         if layer:
             new_image, new_partitions = layer.flipped_image_and_partitions(False, True)
             self.state.update_layer_image_and_partitions(layer, new_image, new_partitions)
+
+    @Slot()
+    def _on_layer_crop_to_content(self) -> None:
+        """Crops the selected image layer to its content and adjusts its position."""
+        if self.state is None:
+            return
+        layer = self.state.selected_layer
+        if not isinstance(layer, ImageLayer):
+            return
+
+        crop_rect = find_content_crop_rect(layer.image)
+        if crop_rect is None or crop_rect == layer.image.rect():
+            self.statusBar().showMessage(self.tr("Layer is already cropped to content."), 3000)
+            return
+
+        target_state = self.state
+        new_position = layer.calculate_cropped_position(crop_rect)
+        cropped_image, shifted_partitions = layer.cropped_image_and_partitions(crop_rect)
+        layer_label = layer.name or "Layer"
+
+        if shifted_partitions is not None:
+            target_state.crop_layer_to_content(
+                layer,
+                cropped_image,
+                shifted_partitions,
+                new_position,
+                preserve_custom_routing=True,
+            )
+            self.statusBar().showMessage(
+                self.tr("Cropped layer '{}' to {} \u00d7 {} px.").format(
+                    layer_label,
+                    cropped_image.width(),
+                    cropped_image.height(),
+                ),
+                3000,
+            )
+            return
+
+        temp_layer = ImageLayer(cropped_image)
+
+        def on_parsing_finished(parsed_layer: Layer) -> None:
+            if not self._is_state_open(target_state):
+                return
+            if target_state.get_layer_for_uuid(layer.uuid) is not layer:
+                return
+            target_state.crop_layer_to_content(
+                layer,
+                cropped_image,
+                parsed_layer.partitions,
+                new_position,
+                preserve_custom_routing=False,
+            )
+            self.statusBar().showMessage(
+                self.tr("Cropped layer '{}' to {} \u00d7 {} px.").format(
+                    layer_label,
+                    cropped_image.width(),
+                    cropped_image.height(),
+                ),
+                3000,
+            )
+
+        self._parse_layer_asynchronously(
+            temp_layer,
+            QColor(target_state.canvas_background_color),
+            on_parsing_finished,
+            target_state=target_state,
+        )
 
     @Slot()
     def _on_layer_fit_to_hoop(self) -> None:
@@ -2513,6 +2583,7 @@ class MainWindow(QMainWindow):
 
         if isinstance(layer, ImageLayer):
             menu.addAction(self._edit_layer_pixels_action)
+            menu.addAction(self._crop_to_content_action)
         elif isinstance(layer, TextLayer):
             edit_text_act = menu.addAction(self.tr("Edit Text..."))
             dynamic_tags[edit_text_act] = "edit_text"

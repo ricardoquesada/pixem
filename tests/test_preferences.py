@@ -111,6 +111,27 @@ class TestPreferences(unittest.TestCase):
             finally:
                 prefs_mod.set_global_preferences(prev)
 
+    def test_crop_to_content_on_import_persistence_and_string_coercion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ini_path = os.path.join(tmpdir, "prefs_crop.ini")
+            prefs = _make_ini_preferences(ini_path)
+            self.assertFalse(prefs.get_crop_to_content_on_import())
+
+            prefs.set_crop_to_content_on_import(True)
+            self.assertTrue(prefs.get_crop_to_content_on_import())
+
+            reloaded = _make_ini_preferences(ini_path)
+            self.assertTrue(reloaded.get_crop_to_content_on_import())
+
+            raw = QSettings(ini_path, QSettings.Format.IniFormat)
+            raw.setValue("files/crop_to_content_on_import", "false")
+            raw.sync()
+            self.assertFalse(reloaded.get_crop_to_content_on_import())
+
+            raw.setValue("files/crop_to_content_on_import", "true")
+            raw.sync()
+            self.assertTrue(reloaded.get_crop_to_content_on_import())
+
 
 if __name__ == "__main__":
     unittest.main()
