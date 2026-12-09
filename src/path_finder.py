@@ -18,7 +18,6 @@ import sys
 from collections import deque
 from collections.abc import Collection, Iterable, Sequence
 
-import networkx as nx
 from coloraide import Color
 from PySide6.QtGui import QImage
 
@@ -45,6 +44,7 @@ _UNREACHABLE_PAIR_PENALTY: float = 1_000_000.0
 _EXACT_TSP_MAX_COMPONENTS: int = 64
 _MULTI_START_TSP_MAX_COMPONENTS: int = 32
 _PORTAL_EXACT_PAIR_PRODUCT_LIMIT: int = 50_000
+_VERTEX_GRAPH_CACHE_LIMIT: int = 4
 
 
 def _pixel_corners(pixel: tuple[int, int]) -> tuple[tuple[int, int], ...]:
@@ -160,6 +160,18 @@ def _bfs_vertex_dist(
     return None
 
 
+def _target_owner_for_vertex(
+    vertex: tuple[int, int],
+    target_pixels: set[tuple[int, int]],
+) -> tuple[int, int] | None:
+    """Returns the deterministic ``(y, x)``-first pixel in ``target_pixels`` touching ``vertex``."""
+    vx, vy = vertex
+    for cand in ((vx - 1, vy - 1), (vx, vy - 1), (vx - 1, vy), (vx, vy)):
+        if cand in target_pixels:
+            return cand
+    return None
+
+
 def _bfs_vertex_path_to_targets(
     vadj: dict[tuple[int, int], set[tuple[int, int]]],
     start_px: tuple[int, int],
@@ -181,13 +193,11 @@ def _bfs_vertex_path_to_targets(
     if not target_pixels:
         return None
 
-    target_corner_map = _build_target_corner_map(target_pixels)
-
     parent: dict[tuple[int, int], tuple[int, int] | None] = {}
     queue: deque[tuple[tuple[int, int], int]] = deque()
 
     for corner in _pixel_corners(start_px):
-        target_px = target_corner_map.get(corner)
+        target_px = _target_owner_for_vertex(corner, target_pixels)
         if target_px is not None:
             return 0, target_px, [corner]
         if corner in vadj and corner not in parent:
@@ -207,7 +217,7 @@ def _bfs_vertex_path_to_targets(
         for v in sorted(vadj.get(u, ()), key=lambda p: (p[1], p[0])):
             if v not in parent:
                 parent[v] = u
-                tp = target_corner_map.get(v)
+                tp = _target_owner_for_vertex(v, target_pixels)
                 if tp is not None:
                     cand = (tp[1], tp[0], v, tp)
                     best_dist = nd
@@ -551,30 +561,27 @@ def _collect_or_opt_insertions(
     return sorted(candidate_ins)
 
 
+def _rem_at(work: Sequence[tuple[int, int]], s: int, e: int, idx: int) -> tuple[int, int]:
+    """Reads ``idx`` from the logical list ``work[:s] + work[e:]`` in O(1)."""
+    return work[idx] if idx < s else work[idx + (e - s)]
+
+
 def _eval_or_opt_insertion(
-    rem: list[tuple[int, int]],
+    work: Sequence[tuple[int, int]],
+    s: int,
+    e: int,
+    rem_len: int,
     ins: int,
     orientations: tuple[list[tuple[int, int]], ...],
     base_delta: float,
     vadj: dict[tuple[int, int], set[tuple[int, int]]],
     bfs_cache: dict[tuple[tuple[int, int], tuple[int, int]], int | None],
 ) -> tuple[float, list[tuple[int, int]]] | None:
-    """Evaluates forward and reversed chain insertions at ``rem[ins]``.
-
-    Args:
-        rem: Remaining pixel sequence with the candidate chain removed.
-        ins: Insertion slot index in ``rem`` (``0..len(rem)``).
-        orientations: Forward (and reversed, when length > 1) chain variants.
-        base_delta: Net cost change from removing the chain from its old links.
-        vadj: Unweighted same-component vertex adjacency map.
-        bfs_cache: Memoized BFS distance cache.
-
-    Returns:
-        ``(gain, chosen_chain)`` for the best improving orientation, or None.
-    """
-    rem_len = len(rem)
+    """Evaluates forward and reversed chain insertions at virtual index ``ins``."""
     broken_rem = (
-        _transition_cost(rem[ins - 1], rem[ins], vadj, bfs_cache) if 0 < ins < rem_len else 0.0
+        _transition_cost(_rem_at(work, s, e, ins - 1), _rem_at(work, s, e, ins), vadj, bfs_cache)
+        if 0 < ins < rem_len
+        else 0.0
     )
     budget = broken_rem - base_delta
     if budget <= _FLOAT_EPSILON:
@@ -585,7 +592,7 @@ def _eval_or_opt_insertion(
     for cand_chain in orientations:
         if ins > 0:
             left_new = _transition_cost(
-                rem[ins - 1], cand_chain[0], vadj, bfs_cache, max_budget=budget
+                _rem_at(work, s, e, ins - 1), cand_chain[0], vadj, bfs_cache, max_budget=budget
             )
         else:
             left_new = 0.0
@@ -593,7 +600,11 @@ def _eval_or_opt_insertion(
             continue
         if ins < rem_len:
             right_new = _transition_cost(
-                cand_chain[-1], rem[ins], vadj, bfs_cache, max_budget=budget - left_new
+                cand_chain[-1],
+                _rem_at(work, s, e, ins),
+                vadj,
+                bfs_cache,
+                max_budget=budget - left_new,
             )
         else:
             right_new = 0.0
@@ -617,27 +628,12 @@ def _find_best_or_opt_move(
     fixed_start: bool,
     fixed_end: bool,
 ) -> list[tuple[int, int]] | None:
-    """Finds the best reordered pixel list from relocating ``work[s:e]``, or None.
-
-    Args:
-        work: Current pixel sequence.
-        pos: Pixel-to-index map for ``work``.
-        s: Inclusive start index of the chain to relocate.
-        e: Exclusive end index of the chain to relocate.
-        vadj: Unweighted same-component vertex adjacency map.
-        bfs_cache: Memoized BFS distance cache.
-        fixed_start: When True, forbids inserting at index ``0``.
-        fixed_end: When True, forbids inserting at ``len(rem)``.
-
-    Returns:
-        Updated pixel sequence if an improving relocation exists, else None.
-    """
+    """Finds the best reordered pixel list from relocating ``work[s:e]``, or None."""
     n = len(work)
-    chain = work[s:e]
-    rem = work[:s] + work[e:]
-    rem_len = len(rem)
-    if rem_len == 0:
+    rem_len = n - (e - s)
+    if rem_len <= 0:
         return None
+    chain = work[s:e]
 
     old_links = (_transition_cost(work[s - 1], work[s], vadj, bfs_cache) if s > 0 else 0.0) + (
         _transition_cost(work[e - 1], work[e], vadj, bfs_cache) if e < n else 0.0
@@ -652,7 +648,9 @@ def _find_best_or_opt_move(
     for ins in _collect_or_opt_insertions(chain, s, e, pos):
         if (fixed_start and ins == 0) or (fixed_end and ins == rem_len):
             continue
-        cand = _eval_or_opt_insertion(rem, ins, orientations, base_delta, vadj, bfs_cache)
+        cand = _eval_or_opt_insertion(
+            work, s, e, rem_len, ins, orientations, base_delta, vadj, bfs_cache
+        )
         if cand is not None and cand[0] > best_gain:
             best_gain = cand[0]
             best_move = (ins, cand[1])
@@ -660,6 +658,7 @@ def _find_best_or_opt_move(
     if best_move is None:
         return None
     ins, cand_chain = best_move
+    rem = work[:s] + work[e:]
     return rem[:ins] + cand_chain + rem[ins:]
 
 
@@ -887,7 +886,9 @@ class PathFinder:
         """
         self._image_matrix: list[list[int]] = []
         self._opaque_pixels: list[tuple[int, int, int]] = []
-        self._vertex_graph: dict[tuple[int, bool], nx.Graph] = {}
+        self._vertex_graph: dict[
+            tuple[int, bool], dict[tuple[int, int], dict[tuple[int, int], int]]
+        ] = {}
         self._weighted_vertex_adj: dict[
             tuple[int, frozenset[int], bool],
             dict[tuple[int, int], list[tuple[tuple[int, int], float]]],
@@ -956,7 +957,7 @@ class PathFinder:
         weight_cache: dict[int, int],
     ) -> int:
         """Computes traversal edge weight adjacent to ``(pixel_x, pixel_y)``."""
-        if not use_weights:
+        if not use_weights or target_color < 0:
             return 1
         if not (0 <= pixel_x < self._width and 0 <= pixel_y < self._height):
             return sys.maxsize
@@ -991,8 +992,10 @@ class PathFinder:
             return self._image_matrix[x][y]
         return -1
 
-    def get_vertex_graph(self, color: int, use_weights: bool) -> nx.Graph:
-        """Builds and caches a ``networkx.Graph`` of valid pixel-grid vertices.
+    def get_vertex_graph(
+        self, color: int, use_weights: bool
+    ) -> dict[tuple[int, int], dict[tuple[int, int], int]]:
+        """Builds and caches an undirected vertex adjacency map of valid grid edges.
 
         An edge connects two adjacent vertices when at least one adjacent pixel
         is opaque.
@@ -1003,7 +1006,7 @@ class PathFinder:
                 ``color``; otherwise all edges have weight 1.
 
         Returns:
-            Cached ``networkx.Graph`` of traversable vertex edges.
+            Cached adjacency mapping ``vertex -> {neighbor: weight}``.
         """
         graph_key = (color, use_weights)
         cached_graph = self._vertex_graph.get(graph_key)
@@ -1011,27 +1014,34 @@ class PathFinder:
             return cached_graph
 
         weight_cache: dict[int, int] = {}
-        graph = nx.Graph()
+        adj: dict[tuple[int, int], dict[tuple[int, int], int]] = {}
         w_vertex, h_vertex = self._width + 1, self._height + 1
 
         for y in range(h_vertex):
             for x in range(w_vertex):
+                u = (x, y)
                 if x + 1 < w_vertex and (self._is_solid(x, y - 1) or self._is_solid(x, y)):
                     weight = min(
                         self._compute_pixel_weight(color, x, y - 1, use_weights, weight_cache),
                         self._compute_pixel_weight(color, x, y, use_weights, weight_cache),
                     )
-                    graph.add_edge((x, y), (x + 1, y), weight=weight)
+                    v = (x + 1, y)
+                    adj.setdefault(u, {})[v] = weight
+                    adj.setdefault(v, {})[u] = weight
 
                 if y + 1 < h_vertex and (self._is_solid(x - 1, y) or self._is_solid(x, y)):
                     weight = min(
                         self._compute_pixel_weight(color, x - 1, y, use_weights, weight_cache),
                         self._compute_pixel_weight(color, x, y, use_weights, weight_cache),
                     )
-                    graph.add_edge((x, y), (x, y + 1), weight=weight)
+                    v = (x, y + 1)
+                    adj.setdefault(u, {})[v] = weight
+                    adj.setdefault(v, {})[u] = weight
 
-        self._vertex_graph[graph_key] = graph
-        return graph
+        if len(self._vertex_graph) >= _VERTEX_GRAPH_CACHE_LIMIT:
+            self._vertex_graph.pop(next(iter(self._vertex_graph)))
+        self._vertex_graph[graph_key] = adj
+        return adj
 
     def find_shortest_pixel_path(
         self,
@@ -1053,21 +1063,64 @@ class PathFinder:
             Ordered list of ``(x, y)`` vertex coordinates, or None if either
             endpoint is missing from the graph or no path exists.
         """
-        graph = self.get_vertex_graph(color, use_weights)
-        if start_node not in graph or end_node not in graph:
+        adj = self.get_vertex_graph(color, use_weights)
+        if start_node not in adj or end_node not in adj:
             logger.warning(
                 "Start or end node not in vertex graph. Start: %s, End: %s",
                 start_node,
                 end_node,
             )
             return None
+        if start_node == end_node:
+            return [start_node]
 
-        weight_arg = "weight" if use_weights else None
-        try:
-            return nx.shortest_path(graph, source=start_node, target=end_node, weight=weight_arg)
-        except nx.NetworkXNoPath:
+        parent: dict[tuple[int, int], tuple[int, int] | None] = {start_node: None}
+        reached = False
+
+        if not use_weights:
+            queue: deque[tuple[int, int]] = deque([start_node])
+            while queue:
+                u = queue.popleft()
+                if u == end_node:
+                    reached = True
+                    break
+                for v in adj[u]:
+                    if v not in parent:
+                        parent[v] = u
+                        if v == end_node:
+                            reached = True
+                            break
+                        queue.append(v)
+                if reached:
+                    break
+        else:
+            dist: dict[tuple[int, int], int] = {start_node: 0}
+            heap: list[tuple[int, tuple[int, int]]] = [(0, start_node)]
+            while heap:
+                d, u = heapq.heappop(heap)
+                if u == end_node:
+                    reached = True
+                    break
+                if d > dist.get(u, sys.maxsize):
+                    continue
+                for v, w in adj[u].items():
+                    nd = d + w
+                    if nd < dist.get(v, sys.maxsize):
+                        dist[v] = nd
+                        parent[v] = u
+                        heapq.heappush(heap, (nd, v))
+
+        if not reached:
             logger.info("No path found between %s and %s", start_node, end_node)
             return None
+
+        path: list[tuple[int, int]] = []
+        cur: tuple[int, int] | None = end_node
+        while cur is not None:
+            path.append(cur)
+            cur = parent[cur]
+        path.reverse()
+        return path
 
     def remove_redundant_points_from_start_and_end_nodes(
         self, node_path: Sequence[tuple[int, int]]
@@ -1113,6 +1166,8 @@ class PathFinder:
             end_idx = len(node_path) - 1 - i
 
         if start_idx >= end_idx:
+            if start_idx == end_idx:
+                return [node_path[start_idx]]
             if node_path[0] == node_path[-1]:
                 return [node_path[0]]
             return list(node_path)
@@ -1215,8 +1270,48 @@ class PathFinder:
             vadj.setdefault(u, []).append((v, weight))
             vadj.setdefault(v, []).append((u, weight))
 
+        if len(self._weighted_vertex_adj) >= _VERTEX_GRAPH_CACHE_LIMIT:
+            self._weighted_vertex_adj.pop(next(iter(self._weighted_vertex_adj)))
         self._weighted_vertex_adj[cache_key] = vadj
         return vadj
+
+    @staticmethod
+    def _vertex_connected_components(
+        vadj_w: dict[tuple[int, int], list[tuple[tuple[int, int], float]]],
+    ) -> dict[tuple[int, int], int]:
+        """Labels connected vertex components of ``vadj_w`` in O(V + E)."""
+        vertex_cc: dict[tuple[int, int], int] = {}
+        cc_id = 0
+        for seed in vadj_w:
+            if seed in vertex_cc:
+                continue
+            vertex_cc[seed] = cc_id
+            queue: deque[tuple[int, int]] = deque([seed])
+            while queue:
+                u = queue.popleft()
+                for v, _ in vadj_w.get(u, ()):
+                    if v not in vertex_cc:
+                        vertex_cc[v] = cc_id
+                        queue.append(v)
+            cc_id += 1
+        return vertex_cc
+
+    @staticmethod
+    def _block_component_ids(
+        blocks: list[set[tuple[int, int]]],
+        vertex_cc: dict[tuple[int, int], int],
+    ) -> list[set[int]]:
+        """Maps each pixel island index to the set of ``vadj_w`` CC IDs it touches."""
+        block_ccs: list[set[int]] = []
+        for blk in blocks:
+            ccs: set[int] = set()
+            for px in blk:
+                for corner in _pixel_corners(px):
+                    cid = vertex_cc.get(corner)
+                    if cid is not None:
+                        ccs.add(cid)
+            block_ccs.append(ccs)
+        return block_ccs
 
     @classmethod
     def _build_component_cost_matrix(
@@ -1224,6 +1319,7 @@ class PathFinder:
         blocks: list[set[tuple[int, int]]],
         centroids: list[tuple[float, float]],
         vadj_w: dict[tuple[int, int], list[tuple[tuple[int, int], float]]],
+        block_ccs: list[set[int]] | None = None,
     ) -> list[list[float]]:
         """Builds a symmetric ``K x K`` inter-component transition cost matrix.
 
@@ -1260,6 +1356,10 @@ class PathFinder:
                 fallback.append(row)
             return fallback
 
+        if block_ccs is None:
+            vertex_cc = cls._vertex_connected_components(vadj_w)
+            block_ccs = cls._block_component_ids(blocks, vertex_cc)
+
         corner_to_comp: dict[tuple[int, int], int] = {}
         for comp_idx, blk in enumerate(blocks):
             for px in blk:
@@ -1268,6 +1368,9 @@ class PathFinder:
 
         walk_cost: list[list[float | None]] = [[None] * k for _ in range(k)]
         for i in range(k):
+            target_count = sum(1 for j in range(k) if j != i and (block_ccs[i] & block_ccs[j]))
+            if target_count <= 0:
+                continue
             dist: dict[tuple[int, int], float] = {}
             heap: list[tuple[float, int, int, tuple[int, int]]] = []
             for px in sorted(blocks[i], key=lambda p: (p[1], p[0])):
@@ -1278,7 +1381,6 @@ class PathFinder:
                     heapq.heappush(heap, (0.0, corner[1], corner[0], corner))
 
             found = 0
-            target_count = k - 1
             while heap and found < target_count:
                 d, _, _, u = heapq.heappop(heap)
                 if d > dist.get(u, float("inf")):
@@ -1330,6 +1432,7 @@ class PathFinder:
         cls,
         blocks: list[set[tuple[int, int]]],
         vadj_w: dict[tuple[int, int], list[tuple[tuple[int, int], float]]],
+        block_ccs: list[set[int]] | None = None,
     ) -> list[int]:
         """Globally orders disconnected islands via Open-TSP (multi-start NN + Open 2-Opt).
 
@@ -1350,7 +1453,9 @@ class PathFinder:
             return list(range(k))
 
         centroids = _component_centroids(blocks)
-        cost_matrix = cls._build_component_cost_matrix(blocks, centroids, vadj_w)
+        cost_matrix = cls._build_component_cost_matrix(
+            blocks, centroids, vadj_w, block_ccs=block_ccs
+        )
 
         if k <= _MULTI_START_TSP_MAX_COMPONENTS:
             starts = list(range(k))
@@ -1443,6 +1548,7 @@ class PathFinder:
         blocks: list[set[tuple[int, int]]],
         comp_order: list[int],
         vadj_w: dict[tuple[int, int], list[tuple[tuple[int, int], float]]],
+        block_ccs: list[set[int]] | None = None,
     ) -> list[tuple[int, int] | None]:
         """Plans initial exit portal hints between consecutive ordered components.
 
@@ -1465,11 +1571,18 @@ class PathFinder:
         portals_exit: list[tuple[int, int] | None] = [None] * n_comps
 
         for idx in range(n_comps - 1):
-            b_curr = blocks[comp_order[idx]]
-            b_next = blocks[comp_order[idx + 1]]
+            curr_idx = comp_order[idx]
+            next_idx = comp_order[idx + 1]
+            b_curr = blocks[curr_idx]
+            b_next = blocks[next_idx]
 
-            target_corner_map = _build_target_corner_map(b_next)
-            res = _dijkstra_to_targets(vadj_w, b_curr, target_corner_map)
+            reachable = (
+                True if block_ccs is None else bool(block_ccs[curr_idx] & block_ccs[next_idx])
+            )
+            res = None
+            if reachable:
+                target_corner_map = _build_target_corner_map(b_next)
+                res = _dijkstra_to_targets(vadj_w, b_curr, target_corner_map)
             if res is not None:
                 _, _, vpath = res
                 vx, vy = vpath[0]
@@ -1604,12 +1717,17 @@ class PathFinder:
             comp_order = [0]
             portals_exit: list[tuple[int, int] | None] = [None]
             vadj_w: dict[tuple[int, int], list[tuple[tuple[int, int], float]]] = {}
+            block_ccs: list[set[int]] | None = None
         else:
             vadj_w = self._build_weighted_vertex_adj(
                 color, covered_colors=covered_colors, allow_foreign_bridges=allow_foreign_bridges
             )
-            comp_order = self._order_components_open_tsp(blocks, vadj_w)
-            portals_exit = self._plan_component_portals(blocks, comp_order, vadj_w)
+            vertex_cc = self._vertex_connected_components(vadj_w)
+            block_ccs = self._block_component_ids(blocks, vertex_cc)
+            comp_order = self._order_components_open_tsp(blocks, vadj_w, block_ccs=block_ccs)
+            portals_exit = self._plan_component_portals(
+                blocks, comp_order, vadj_w, block_ccs=block_ccs
+            )
 
         shapes: list[Shape] = []
         entry_pixel: tuple[int, int] | None = None
@@ -1621,8 +1739,16 @@ class PathFinder:
             if idx > 0 and prev_last_px is not None:
                 # Resolve the incoming bridge from the *realized* previous exit pixel so
                 # the emitted Path endpoint and pinned entry_pixel (fixed_start=True) match.
-                target_corner_map = _build_target_corner_map(blk)
-                bridge_res = _dijkstra_to_targets(vadj_w, [prev_last_px], target_corner_map)
+                prev_comp_idx = comp_order[idx - 1]
+                reachable = (
+                    True
+                    if block_ccs is None
+                    else bool(block_ccs[prev_comp_idx] & block_ccs[comp_idx])
+                )
+                bridge_res = None
+                if reachable:
+                    target_corner_map = _build_target_corner_map(blk)
+                    bridge_res = _dijkstra_to_targets(vadj_w, [prev_last_px], target_corner_map)
                 if bridge_res is not None:
                     _, entry_pixel, vpath = bridge_res
                     if len(vpath) >= 2:

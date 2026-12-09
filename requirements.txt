@@ -1,7 +1,5 @@
 coloraide==5.1
 mcp==1.28.1
-networkx==3.5
-pillow==13.0.0
 PySide6==6.12.1
 pystitch==1.0.1
 toml==0.10.2

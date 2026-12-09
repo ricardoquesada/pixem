@@ -61,6 +61,7 @@ jobs:
       - name: Generate Windows Icon
         if: matrix.os == 'windows-latest'
         run: |
+          pip install pillow
           python -c "from PIL import Image; img = Image.open('src/res/logo512.png'); img.save('src/res/logo.ico', format='ICO', sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])"
 
       - name: Build with PyInstaller

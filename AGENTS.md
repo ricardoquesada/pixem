@@ -11,9 +11,7 @@ This file provides an overview of the Pixem codebase for AI agents and developer
 - **Language**: Python 3.12+
 - **GUI Framework**: PySide6 (Qt)
 - **Core Libraries**:
-  - `pillow`: Image processing
   - `pystitch`: Machine embroidery format encoding/export
-  - `networkx`: Graph algorithms (stitching pathfinding)
   - `coloraide`: Color manipulation and CIEDE2000 thread matching
   - `toml`: Project file serialization
   - `mcp`: Model Context Protocol server support
