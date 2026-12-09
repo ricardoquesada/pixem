@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import IntEnum
 
 from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 
 from embroidery import ColorBlock, StitchCommand
 
@@ -102,15 +103,167 @@ def block_endpoints(
     block: ColorBlock,
 ) -> tuple[tuple[float, float] | None, tuple[float, float] | None]:
     """Return ``(first_stitch_pt, last_needle_stitch_pt)``, with ``None`` if absent."""
+    if isinstance(block, ColorBlock):
+        return block.endpoints
+
     first_pt: tuple[float, float] | None = None
-    last_pt: tuple[float, float] | None = None
     for run in block.runs:
-        for stitch in run.stitches:
-            if first_pt is None:
-                first_pt = (stitch.x_mm, stitch.y_mm)
+        if run.stitches:
+            first_stitch = run.stitches[0]
+            first_pt = (first_stitch.x_mm, first_stitch.y_mm)
+            break
+
+    last_pt: tuple[float, float] | None = None
+    for run in reversed(block.runs):
+        for stitch in reversed(run.stitches):
             if stitch.command == StitchCommand.STITCH:
                 last_pt = (stitch.x_mm, stitch.y_mm)
+                break
+        if last_pt is not None:
+            break
+
     return first_pt, last_pt
+
+
+@dataclass(frozen=True, slots=True)
+class StitchPlaybackStep:
+    """Vector primitives introduced when sewing a single needle penetration.
+
+    Attributes:
+        pt: Needle penetration coordinate ``(x_mm, y_mm)``.
+        is_dimmed: Whether this stitch's run is dimmed by partition selection.
+        segment: Optional stitch stroke ``(prev_pt, pt)``, or None at run start.
+        start_pt: Optional run start marker coordinate, or None.
+        trim_pt: Optional thread trim marker coordinate, or None.
+        trim_is_dimmed: Whether ``trim_pt`` belongs to a dimmed bucket.
+        intra_jumps: Trimless jump segments preceding this stitch.
+        intra_trim_jumps: Trimmed jump segments preceding this stitch.
+    """
+
+    pt: tuple[float, float]
+    is_dimmed: bool
+    segment: tuple[tuple[float, float], tuple[float, float]] | None
+    start_pt: tuple[float, float] | None
+    trim_pt: tuple[float, float] | None
+    trim_is_dimmed: bool
+    intra_jumps: tuple[tuple[tuple[float, float], tuple[float, float]], ...]
+    intra_trim_jumps: tuple[tuple[tuple[float, float], tuple[float, float]], ...]
+
+
+def build_block_playback_steps(
+    block: ColorBlock,
+    selected_partition_uuid: str | None = None,
+) -> tuple[StitchPlaybackStep, ...]:
+    """Precomputes per-stitch rendering steps matching ``extract_block_buckets``.
+
+    Allows Canvas simulator playback to slice any ``[start_idx:end_idx]`` range
+    in ``O(end_idx - start_idx)`` without re-scanning earlier stitches.
+    """
+    steps: list[StitchPlaybackStep] = []
+    last_pt: tuple[float, float] | None = None
+    last_was_dimmed = False
+
+    for run_idx, run in enumerate(block.runs):
+        is_dimmed = (
+            selected_partition_uuid is not None and run.partition_uuid != selected_partition_uuid
+        )
+        prev_solid_pt: tuple[float, float] | None = None
+        pending_trim_jump = run_idx > 0 and run.trim_before and last_pt is not None
+        pending_trim_marker = pending_trim_jump
+        trim_anchor_pt = last_pt
+        trim_anchor_dimmed = last_was_dimmed
+
+        pending_trim_pt: tuple[float, float] | None = None
+        pending_trim_dimmed = False
+        pending_intra_jumps: list[tuple[tuple[float, float], tuple[float, float]]] = []
+        pending_intra_trim_jumps: list[tuple[tuple[float, float], tuple[float, float]]] = []
+
+        for stitch in run.stitches:
+            pt = (stitch.x_mm, stitch.y_mm)
+            if stitch.command == StitchCommand.JUMP:
+                if pending_trim_marker and trim_anchor_pt is not None and pending_trim_pt is None:
+                    pending_trim_pt = trim_anchor_pt
+                    pending_trim_dimmed = trim_anchor_dimmed
+                    pending_trim_marker = False
+                if last_pt is not None and pt != last_pt:
+                    if pending_trim_jump:
+                        pending_intra_trim_jumps.append((last_pt, pt))
+                    else:
+                        pending_intra_jumps.append((last_pt, pt))
+                last_pt = pt
+                last_was_dimmed = is_dimmed
+                prev_solid_pt = None
+                pending_trim_jump = False
+                continue
+
+            if stitch.command != StitchCommand.STITCH:
+                continue
+
+            if pending_trim_marker and trim_anchor_pt is not None and pending_trim_pt is None:
+                pending_trim_pt = trim_anchor_pt
+                pending_trim_dimmed = trim_anchor_dimmed
+                pending_trim_marker = False
+
+            if pending_trim_jump and last_pt is not None:
+                pending_intra_trim_jumps.append((last_pt, pt))
+                pending_trim_jump = False
+
+            start_pt: tuple[float, float] | None = None
+            if (run_idx == 0 and prev_solid_pt is None) or (
+                run.trim_before and prev_solid_pt is None
+            ):
+                start_pt = pt
+
+            segment = (prev_solid_pt, pt) if prev_solid_pt is not None else None
+            steps.append(
+                StitchPlaybackStep(
+                    pt=pt,
+                    is_dimmed=is_dimmed,
+                    segment=segment,
+                    start_pt=start_pt,
+                    trim_pt=pending_trim_pt,
+                    trim_is_dimmed=pending_trim_dimmed,
+                    intra_jumps=tuple(pending_intra_jumps),
+                    intra_trim_jumps=tuple(pending_intra_trim_jumps),
+                )
+            )
+            pending_trim_pt = None
+            pending_intra_jumps.clear()
+            pending_intra_trim_jumps.clear()
+            prev_solid_pt = pt
+            last_pt = pt
+            last_was_dimmed = is_dimmed
+
+    return tuple(steps)
+
+
+def extract_steps_slice_buckets(
+    steps: Sequence[StitchPlaybackStep],
+    start_idx: int,
+    end_idx: int,
+) -> tuple[PrimitiveBucket, PrimitiveBucket, tuple[float, float] | None]:
+    """Converts ``steps[start_idx:end_idx]`` into ``(primary, dimmed, last_pt)``."""
+    primary = PrimitiveBucket()
+    dimmed = PrimitiveBucket()
+    last_pt: tuple[float, float] | None = None
+    lo = max(0, start_idx)
+    hi = min(len(steps), end_idx)
+    for idx in range(lo, hi):
+        step = steps[idx]
+        target = dimmed if step.is_dimmed else primary
+        if step.trim_pt is not None:
+            (dimmed if step.trim_is_dimmed else primary).trim_points.append(step.trim_pt)
+        if step.intra_jumps:
+            target.intra_jumps.extend(step.intra_jumps)
+        if step.intra_trim_jumps:
+            target.intra_trim_jumps.extend(step.intra_trim_jumps)
+        if step.start_pt is not None:
+            target.start_points.append(step.start_pt)
+        target.dot_points.append(step.pt)
+        if step.segment is not None:
+            target.segments.append(step.segment)
+        last_pt = step.pt
+    return primary, dimmed, last_pt
 
 
 class PrimitiveBucket:
@@ -395,10 +548,16 @@ def draw_technical_segments(
     )
     if show_dots and dot_points:
         dot_radius_mm = max(min_stroke_mm, max(1.2, min(2.2, 0.12 * safe_scale)) / safe_scale)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(stroke_color)
-        for px, py in dot_points:
-            painter.drawEllipse(QPointF(px, py), dot_radius_mm, dot_radius_mm)
+        painter.setPen(
+            QPen(
+                stroke_color,
+                dot_radius_mm * 2.0,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+            )
+        )
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPoints(QPolygonF([QPointF(px, py) for px, py in dot_points]))
 
     if start_points:
         # Scale marker radius with min_stroke_mm so circles remain legible on 300-1200 DPI prints.

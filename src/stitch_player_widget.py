@@ -5,6 +5,7 @@ along its groove, and ``StitchPlayerWidget``, which drives 30 Hz needle-by-needl
 playback, color-stop stepping, and speed selection.
 """
 
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import override
@@ -195,6 +196,7 @@ class StitchPlayerWidget(QFrame):
         self._speed_multiplier: float = 1.0
         self._is_playing: bool = False
         self._stitch_accumulator: float = 0.0
+        self._last_tick_time: float | None = None
         self._last_swatch_color: str | None = None
 
         self._timer = QTimer(self)
@@ -439,6 +441,7 @@ class StitchPlayerWidget(QFrame):
         if self._current_stitch >= self._total_stitches:
             self.seek(0)
         self._stitch_accumulator = 0.0
+        self._last_tick_time = time.monotonic()
         if not self._is_playing:
             self._is_playing = True
             self._play_pause_btn.setText(self.tr("Pause"))
@@ -449,6 +452,7 @@ class StitchPlayerWidget(QFrame):
         """Pause simulation playback safely."""
         self._timer.stop()
         self._stitch_accumulator = 0.0
+        self._last_tick_time = None
         self._is_playing = False
         self._play_pause_btn.setText(self.tr("Play"))
 
@@ -463,6 +467,7 @@ class StitchPlayerWidget(QFrame):
         """Seek directly to clamped stitch index in [0, total_stitches]."""
         clamped = min(max(0, int(stitch_index)), self._total_stitches)
         self._stitch_accumulator = 0.0
+        self._last_tick_time = time.monotonic() if self._is_playing else None
         if clamped == self._current_stitch:
             self._update_readout()
             return
@@ -530,10 +535,19 @@ class StitchPlayerWidget(QFrame):
             self.pause()
             return
 
+        now = time.monotonic()
+        min_dt = self.TICK_INTERVAL_MS / 1000.0
+        if self._last_tick_time is None:
+            dt = min_dt
+        else:
+            dt = max(min_dt, min(0.25, now - self._last_tick_time))
+        self._last_tick_time = now
+
         base_spm = self._plan.default_spm if self._plan is not None else self.BASE_SPM
         stitches_per_sec = (base_spm * self._speed_multiplier) / 60.0
-        # Accumulate fractional stitches across 33 ms ticks so 0.25x speed advances smoothly.
-        self._stitch_accumulator += stitches_per_sec * (self.TICK_INTERVAL_MS / 1000.0)
+        # Accumulate fractional stitches across wall-clock elapsed dt (clamped to 250 ms) so
+        # slow frames never fall permanently behind real time.
+        self._stitch_accumulator += stitches_per_sec * dt
         whole_steps = int(self._stitch_accumulator)
         if whole_steps <= 0:
             return

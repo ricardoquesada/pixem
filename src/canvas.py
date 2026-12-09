@@ -58,6 +58,7 @@ relative_luminance = stitch_rendering.relative_luminance
 wcag_contrast_ratio = stitch_rendering.wcag_contrast_ratio
 _PrimitiveBucket = stitch_rendering.PrimitiveBucket
 _block_endpoints = stitch_rendering.block_endpoints
+_build_block_playback_steps = stitch_rendering.build_block_playback_steps
 _build_realistic_thread_lines = stitch_rendering.build_realistic_thread_lines
 _draw_dashed_jumps = stitch_rendering.draw_dashed_jumps
 _draw_primitive_bucket = stitch_rendering.draw_primitive_bucket
@@ -65,7 +66,9 @@ _draw_realistic_segments = stitch_rendering.draw_realistic_segments
 _draw_realistic_single_pass = stitch_rendering.draw_realistic_single_pass
 _draw_technical_segments = stitch_rendering.draw_technical_segments
 _extract_block_buckets = stitch_rendering.extract_block_buckets
+_extract_steps_slice_buckets = stitch_rendering.extract_steps_slice_buckets
 _mix_color = stitch_rendering.mix_color
+StitchPlaybackStep = stitch_rendering.StitchPlaybackStep
 
 logger = logging.getLogger(__name__)
 
@@ -185,12 +188,74 @@ def _make_tile_image_and_painter(
     return img, painter
 
 
+def _acquire_transparent_tile_image(
+    existing: QImage | None,
+    img_w: int,
+    img_h: int,
+    dpr: float,
+) -> QImage | None:
+    """Reuses ``existing`` by clearing it if geometry matches, or allocates a fresh tile."""
+    if img_w <= 0 or img_h <= 0 or max(img_w, img_h) > MAX_TIER2_TILE_DIM:
+        return None
+    if (
+        existing is not None
+        and not existing.isNull()
+        and existing.width() == img_w
+        and existing.height() == img_h
+        and abs(float(existing.devicePixelRatioF()) - dpr) < 1e-4
+    ):
+        existing.fill(Qt.GlobalColor.transparent)
+        return existing
+    img = QImage(img_w, img_h, QImage.Format.Format_ARGB32_Premultiplied)
+    if img.isNull():
+        return None
+    img.setDevicePixelRatio(dpr)
+    img.fill(Qt.GlobalColor.transparent)
+    return img
+
+
+def _open_tile_world_painter(img: QImage, scale: float, bounds_mm: QRectF) -> QPainter:
+    """Opens an anti-aliased world-mm QPainter over a snapped tile image."""
+    painter = QPainter(img)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.scale(scale, scale)
+    painter.translate(-bounds_mm.x(), -bounds_mm.y())
+    return painter
+
+
+@dataclass(slots=True)
+class _PartialLayerPlaybackBuffer:
+    """Reusable append-only raster cache for partial Stitch Simulator playback."""
+
+    key: tuple
+    img_w: int
+    img_h: int
+    dpr: float
+    bounds_mm: QRectF
+    primary_image: QImage
+    dimmed_image: QImage | None = None
+    primary_jump_image: QImage | None = None
+    dimmed_jump_image: QImage | None = None
+    composite_image: QImage | None = None
+    rendered_count: int = 0
+    drawn_indices: set[int] = None  # type: ignore[assignment]
+    reticle_pt: tuple[float, float] | None = None
+    reticle_color: QColor | None = None
+
+    def __post_init__(self) -> None:
+        if self.drawn_indices is None:
+            self.drawn_indices = set()
+
+
 def _needle_position_at_limit(
     plan: StitchPlan,
     state: State,
     stitch_limit: int,
 ) -> tuple[float, float] | None:
     """Return world ``(x_mm, y_mm)`` of the active needle at ``stitch_limit``.
+
+    Skips whole layers and ``ColorBlock``s in O(1) using cached
+    ``needle_stitch_count`` before scanning inside the single active block.
 
     Returns:
         World ``(x_mm, y_mm)`` of the active needle, or None when
@@ -207,6 +272,12 @@ def _needle_position_at_limit(
         if not layer.visible or layer.opacity <= 0.0:
             continue
         for block in blocks_by_layer.get(layer.uuid, ()):
+            blk_count = block.needle_stitch_count
+            if blk_count <= 0:
+                continue
+            if remaining > blk_count:
+                remaining -= blk_count
+                continue
             for run in block.runs:
                 for stitch in run.stitches:
                     if stitch.command != StitchCommand.STITCH:
@@ -340,13 +411,21 @@ def _compute_layer_world_bounds(
     include_underlay: bool,
 ) -> tuple[float, float, float, float] | None:
     """Computes world-mm bounding box `(min_x, min_y, max_x, max_y)`, or None when empty."""
-    xs: list[float] = []
-    ys: list[float] = []
+    min_x = math.inf
+    min_y = math.inf
+    max_x = -math.inf
+    max_y = -math.inf
+    has_bounds = False
     for block in blocks:
-        for run in block.runs:
-            for stitch in run.stitches:
-                xs.append(stitch.x_mm)
-                ys.append(stitch.y_mm)
+        blk_bounds = block.bounds_mm
+        if blk_bounds is None:
+            continue
+        has_bounds = True
+        bx0, by0, bx1, by1 = blk_bounds
+        min_x = min(min_x, bx0)
+        min_y = min(min_y, by0)
+        max_x = max(max_x, bx1)
+        max_y = max(max_y, by1)
 
     if include_underlay:
         orig_w = layer.image.width() * layer.pixel_size.width()
@@ -355,12 +434,16 @@ def _compute_layer_world_bounds(
         tr = _center_rotation_transform(rect.center(), layer.rotation)
         for corner in (rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()):
             mapped = tr.map(corner)
-            xs.append(mapped.x())
-            ys.append(mapped.y())
+            has_bounds = True
+            mx, my = mapped.x(), mapped.y()
+            min_x = min(min_x, mx)
+            min_y = min(min_y, my)
+            max_x = max(max_x, mx)
+            max_y = max(max_y, my)
 
-    if not xs or not ys:
+    if not has_bounds:
         return None
-    return (min(xs), min(ys), max(xs), max(ys))
+    return (min_x, min_y, max_x, max_y)
 
 
 def _draw_needle_reticle(
@@ -520,6 +603,11 @@ class Canvas(QWidget):
         self._quick_peek_pixel_active = False
         self._follow_needle = False
         self._last_hovered_stitch: StitchInspectionResult | None = None
+        self._playback_steps_plan_id: int | None = None
+        self._playback_steps_cache: dict[tuple[int, str | None], tuple[StitchPlaybackStep, ...]] = (
+            {}
+        )
+        self._partial_playback_buffers: dict[str, _PartialLayerPlaybackBuffer] = {}
 
         self._stitch_cache: StitchPlanCache = (
             stitch_cache if stitch_cache is not None else StitchPlanCache(state, parent=self)
@@ -1576,10 +1664,218 @@ class Canvas(QWidget):
                 _draw_dashed_jumps(target_painter, primary.intra_trim_jumps, scale, trimless=False)
                 _draw_dashed_jumps(target_painter, primary.intra_jumps, scale, trimless=True)
 
+    def _invalidate_playback_caches(self) -> None:
+        self._partial_playback_buffers.clear()
+        self._playback_steps_cache.clear()
+        self._playback_steps_plan_id = None
+
+    def _get_block_playback_steps(
+        self,
+        plan: StitchPlan | None,
+        block_idx: int,
+        block: ColorBlock,
+        selected_partition_uuid: str | None,
+    ) -> tuple[StitchPlaybackStep, ...]:
+        plan_id = id(plan) if plan is not None else 0
+        if plan_id != self._playback_steps_plan_id:
+            self._playback_steps_cache.clear()
+            self._playback_steps_plan_id = plan_id
+        cache_key = (block_idx, selected_partition_uuid)
+        steps = self._playback_steps_cache.get(cache_key)
+        if steps is None:
+            steps = _build_block_playback_steps(block, selected_partition_uuid)
+            self._playback_steps_cache[cache_key] = steps
+        return steps
+
+    def _collect_slice_buckets(
+        self,
+        plan: StitchPlan | None,
+        indexed_blocks: list[tuple[int, ColorBlock]],
+        start_stitch: int,
+        end_stitch: int,
+        selected_partition_uuid: str | None,
+    ) -> tuple[
+        list[tuple[ColorBlock, _PrimitiveBucket, _PrimitiveBucket]],
+        set[int],
+        tuple[float, float] | None,
+        QColor | None,
+    ]:
+        """Collects buckets across global stitch span ``[start_stitch, end_stitch)`` in O(delta)."""
+        if end_stitch <= start_stitch:
+            return [], set(), None, None
+
+        cursor = 0
+        drawn_indices: set[int] = set()
+        reticle_pt: tuple[float, float] | None = None
+        reticle_color: QColor | None = None
+        sliced_buckets: list[tuple[ColorBlock, _PrimitiveBucket, _PrimitiveBucket]] = []
+
+        for block_idx, block in indexed_blocks:
+            blk_count = block.needle_stitch_count
+            if blk_count <= 0:
+                continue
+            blk_end = cursor + blk_count
+            if blk_end <= start_stitch:
+                cursor = blk_end
+                continue
+            if cursor >= end_stitch:
+                break
+
+            local_start = max(0, start_stitch - cursor)
+            local_end = min(blk_count, end_stitch - cursor)
+            steps = self._get_block_playback_steps(plan, block_idx, block, selected_partition_uuid)
+            primary, dimmed, last_pt = _extract_steps_slice_buckets(steps, local_start, local_end)
+            if local_end > local_start:
+                drawn_indices.add(block_idx)
+                sliced_buckets.append((block, primary, dimmed))
+                if last_pt is not None:
+                    reticle_pt = last_pt
+                    reticle_color = QColor(block.color_hex)
+            cursor = blk_end
+
+        return sliced_buckets, drawn_indices, reticle_pt, reticle_color
+
+    def _paint_bucket_deltas_to_buffer(
+        self,
+        buf: _PartialLayerPlaybackBuffer,
+        sliced_buckets: list[tuple[ColorBlock, _PrimitiveBucket, _PrimitiveBucket]],
+        view_mode: ViewMode,
+        bg_color: QColor,
+        scale: float,
+    ) -> None:
+        """Appends sliced primary/dimmed stitch and jump primitives onto ``buf``."""
+        if not sliced_buckets:
+            return
+
+        has_primary_stitches = any(
+            pri.segments or pri.dot_points or pri.start_points or pri.trim_points
+            for _b, pri, _d in sliced_buckets
+        )
+        if has_primary_stitches:
+            p = _open_tile_world_painter(buf.primary_image, scale, buf.bounds_mm)
+            for block, pri, _dim in sliced_buckets:
+                if pri.segments or pri.dot_points or pri.start_points or pri.trim_points:
+                    _draw_primitive_bucket(
+                        p, pri, QColor(block.color_hex), bg_color, view_mode, scale
+                    )
+            p.end()
+
+        has_dimmed_stitches = any(
+            dim.segments or dim.dot_points or dim.start_points or dim.trim_points
+            for _b, _p, dim in sliced_buckets
+        )
+        if has_dimmed_stitches:
+            if buf.dimmed_image is None:
+                buf.dimmed_image = _acquire_transparent_tile_image(
+                    None, buf.img_w, buf.img_h, buf.dpr
+                )
+            if buf.dimmed_image is not None:
+                p = _open_tile_world_painter(buf.dimmed_image, scale, buf.bounds_mm)
+                for block, _pri, dim in sliced_buckets:
+                    if dim.segments or dim.dot_points or dim.start_points or dim.trim_points:
+                        _draw_primitive_bucket(
+                            p, dim, QColor(block.color_hex), bg_color, view_mode, scale
+                        )
+                p.end()
+
+        has_pri_jumps = any(
+            pri.intra_jumps or pri.intra_trim_jumps for _b, pri, _d in sliced_buckets
+        )
+        if has_pri_jumps:
+            if buf.primary_jump_image is None:
+                buf.primary_jump_image = _acquire_transparent_tile_image(
+                    None, buf.img_w, buf.img_h, buf.dpr
+                )
+            if buf.primary_jump_image is not None:
+                p = _open_tile_world_painter(buf.primary_jump_image, scale, buf.bounds_mm)
+                for _block, pri, _dim in sliced_buckets:
+                    _draw_dashed_jumps(p, pri.intra_trim_jumps, scale, trimless=False)
+                    _draw_dashed_jumps(p, pri.intra_jumps, scale, trimless=True)
+                p.end()
+
+        has_dim_jumps = any(
+            dim.intra_jumps or dim.intra_trim_jumps for _b, _p, dim in sliced_buckets
+        )
+        if has_dim_jumps:
+            if buf.dimmed_jump_image is None:
+                buf.dimmed_jump_image = _acquire_transparent_tile_image(
+                    None, buf.img_w, buf.img_h, buf.dpr
+                )
+            if buf.dimmed_jump_image is not None:
+                p = _open_tile_world_painter(buf.dimmed_jump_image, scale, buf.bounds_mm)
+                for _block, _pri, dim in sliced_buckets:
+                    _draw_dashed_jumps(p, dim.intra_trim_jumps, scale, trimless=False)
+                    _draw_dashed_jumps(p, dim.intra_jumps, scale, trimless=True)
+                p.end()
+
+    def _blit_playback_buffer(
+        self,
+        painter: QPainter,
+        layer: Layer,
+        buf: _PartialLayerPlaybackBuffer,
+        layer_delta: QTransform | None,
+        show_jumps: bool,
+        show_underlay: bool,
+        scale: float,
+    ) -> None:
+        """Composites cached partial playback buffers with exact opacity and underlay parity."""
+        if layer.opacity < 1.0 - 1e-6:
+            composite = _acquire_transparent_tile_image(
+                buf.composite_image, buf.img_w, buf.img_h, buf.dpr
+            )
+            if composite is not None:
+                buf.composite_image = composite
+                cp = _open_tile_world_painter(composite, scale, buf.bounds_mm)
+                if show_underlay:
+                    _paint_layer_pixel_underlay(cp, layer)
+                if buf.dimmed_image is not None:
+                    cp.setOpacity(DIMMED_PARTITION_OPACITY)
+                    cp.drawImage(buf.bounds_mm, buf.dimmed_image)
+                    cp.setOpacity(1.0)
+                cp.drawImage(buf.bounds_mm, buf.primary_image)
+                if show_jumps:
+                    if buf.dimmed_jump_image is not None:
+                        cp.setOpacity(DIMMED_PARTITION_OPACITY)
+                        cp.drawImage(buf.bounds_mm, buf.dimmed_jump_image)
+                        cp.setOpacity(1.0)
+                    if buf.primary_jump_image is not None:
+                        cp.drawImage(buf.bounds_mm, buf.primary_jump_image)
+                cp.end()
+                painter.save()
+                painter.setOpacity(layer.opacity)
+                if layer_delta is not None:
+                    painter.setTransform(layer_delta, True)
+                painter.drawImage(buf.bounds_mm, composite)
+                painter.restore()
+                return
+
+        painter.save()
+        painter.setOpacity(layer.opacity)
+        if layer_delta is not None:
+            painter.setTransform(layer_delta, True)
+        if show_underlay:
+            _paint_layer_pixel_underlay(painter, layer)
+        if buf.dimmed_image is not None:
+            painter.save()
+            painter.setOpacity(layer.opacity * DIMMED_PARTITION_OPACITY)
+            painter.drawImage(buf.bounds_mm, buf.dimmed_image)
+            painter.restore()
+        painter.drawImage(buf.bounds_mm, buf.primary_image)
+        if show_jumps:
+            if buf.dimmed_jump_image is not None:
+                painter.save()
+                painter.setOpacity(layer.opacity * DIMMED_PARTITION_OPACITY)
+                painter.drawImage(buf.bounds_mm, buf.dimmed_jump_image)
+                painter.restore()
+            if buf.primary_jump_image is not None:
+                painter.drawImage(buf.bounds_mm, buf.primary_jump_image)
+        painter.restore()
+
     def _paint_partial_layer_blocks(
         self,
         painter: QPainter,
         layer: Layer,
+        plan: StitchPlan | None,
         indexed_blocks: list[tuple[int, ColorBlock]],
         max_stitches: int,
         view_mode: ViewMode,
@@ -1589,73 +1885,124 @@ class Canvas(QWidget):
         layer_delta: QTransform | None,
         show_jumps: bool,
     ) -> tuple[tuple[float, float] | None, QColor | None, set[int]]:
-        """Renders a partially stitched layer up to `max_stitches` without Tier-2 pollution.
+        """Renders a partially stitched layer up to `max_stitches` using an incremental buffer.
 
         Returns:
             Tuple ``(reticle_pt, reticle_color, drawn_indices)`` where the
             first two items are None if no stitches are drawn.
         """
-        remaining = max_stitches
-        drawn_indices: set[int] = set()
-        reticle_pt: tuple[float, float] | None = None
-        reticle_color: QColor | None = None
-        sliced_buckets: list[tuple[ColorBlock, _PrimitiveBucket, _PrimitiveBucket]] = []
-
-        for block_idx, block in indexed_blocks:
-            if remaining <= 0:
-                break
-            primary, dimmed, count, last_pt = _extract_block_buckets(
-                block, selected_partition_uuid, max_stitches=remaining
-            )
-            if count > 0:
-                drawn_indices.add(block_idx)
-                remaining -= count
-                sliced_buckets.append((block, primary, dimmed))
-                if last_pt is not None:
-                    reticle_pt = last_pt
-                    reticle_color = QColor(block.color_hex)
-
+        show_underlay = bool(self._show_pixel_underlay_in_stitch_view)
+        raw_bounds = _compute_layer_world_bounds(
+            layer, [blk for _, blk in indexed_blocks], show_underlay
+        )
         dpr = _painter_device_pixel_ratio(painter)
-        if layer.opacity < 1.0 - 1e-6:
-            show_underlay = bool(self._show_pixel_underlay_in_stitch_view)
-            raw_bounds = _compute_layer_world_bounds(
-                layer, [blk for _, blk in indexed_blocks], show_underlay
-            )
-            if raw_bounds is not None:
-                pad_mm = max(2.0, 6.0 / scale)
-                bounds_mm, img_w, img_h = _snap_bounds_to_scale(
-                    raw_bounds[0],
-                    raw_bounds[1],
-                    raw_bounds[2],
-                    raw_bounds[3],
-                    scale * dpr,
-                    pad_mm,
-                )
-                offscreen_tile = _make_tile_image_and_painter(img_w, img_h, dpr, scale, bounds_mm)
-                if offscreen_tile is not None:
-                    offscreen_img, offscreen_painter = offscreen_tile
-                    self._draw_partial_buckets(
-                        target_painter=offscreen_painter,
-                        layer=layer,
-                        indexed_blocks=indexed_blocks,
-                        sliced_buckets=sliced_buckets,
-                        view_mode=view_mode,
-                        bg_color=bg_color,
-                        scale=scale,
-                        dpr=dpr,
-                        selected_partition_uuid=selected_partition_uuid,
-                        show_jumps=show_jumps,
-                        base_opacity=1.0,
-                    )
-                    offscreen_painter.end()
-                    painter.save()
-                    painter.setOpacity(layer.opacity)
-                    if layer_delta is not None:
-                        painter.setTransform(layer_delta, True)
-                    painter.drawImage(bounds_mm, offscreen_img)
-                    painter.restore()
-                    return reticle_pt, reticle_color, drawn_indices
 
+        if raw_bounds is not None:
+            pad_mm = max(2.0, 6.0 / scale)
+            bounds_mm, img_w, img_h = _snap_bounds_to_scale(
+                raw_bounds[0],
+                raw_bounds[1],
+                raw_bounds[2],
+                raw_bounds[3],
+                scale * dpr,
+                pad_mm,
+            )
+            if max(img_w, img_h) <= MAX_TIER2_TILE_DIM:
+                block_hash = self._stitch_cache.get_layer_block_hash(layer, plan, False)
+                buf_key = (
+                    id(plan) if plan is not None else 0,
+                    layer.uuid,
+                    int(view_mode),
+                    bg_color.name(),
+                    round(scale, 6),
+                    round(dpr, 4),
+                    selected_partition_uuid,
+                    block_hash,
+                    img_w,
+                    img_h,
+                    (bounds_mm.x(), bounds_mm.y(), bounds_mm.width(), bounds_mm.height()),
+                )
+                existing = self._partial_playback_buffers.get(layer.uuid)
+                if (
+                    existing is not None
+                    and existing.key == buf_key
+                    and max_stitches >= existing.rendered_count
+                ):
+                    buf = existing
+                    start_stitch = existing.rendered_count
+                else:
+                    old_pri = existing.primary_image if existing is not None else None
+                    pri_img = _acquire_transparent_tile_image(old_pri, img_w, img_h, dpr)
+                    if pri_img is not None:
+                        old_dim = existing.dimmed_image if existing is not None else None
+                        old_pj = existing.primary_jump_image if existing is not None else None
+                        old_dj = existing.dimmed_jump_image if existing is not None else None
+                        old_comp = existing.composite_image if existing is not None else None
+                        buf = _PartialLayerPlaybackBuffer(
+                            key=buf_key,
+                            img_w=img_w,
+                            img_h=img_h,
+                            dpr=dpr,
+                            bounds_mm=bounds_mm,
+                            primary_image=pri_img,
+                            dimmed_image=(
+                                _acquire_transparent_tile_image(old_dim, img_w, img_h, dpr)
+                                if old_dim is not None
+                                else None
+                            ),
+                            primary_jump_image=(
+                                _acquire_transparent_tile_image(old_pj, img_w, img_h, dpr)
+                                if old_pj is not None
+                                else None
+                            ),
+                            dimmed_jump_image=(
+                                _acquire_transparent_tile_image(old_dj, img_w, img_h, dpr)
+                                if old_dj is not None
+                                else None
+                            ),
+                            composite_image=old_comp,
+                        )
+                        self._partial_playback_buffers[layer.uuid] = buf
+                        start_stitch = 0
+                    else:
+                        buf = None  # type: ignore[assignment]
+                        start_stitch = 0
+
+                if buf is not None:
+                    if max_stitches > start_stitch:
+                        delta_buckets, delta_indices, delta_pt, delta_color = (
+                            self._collect_slice_buckets(
+                                plan,
+                                indexed_blocks,
+                                start_stitch,
+                                max_stitches,
+                                selected_partition_uuid,
+                            )
+                        )
+                        self._paint_bucket_deltas_to_buffer(
+                            buf, delta_buckets, view_mode, bg_color, scale
+                        )
+                        buf.rendered_count = max_stitches
+                        buf.drawn_indices.update(delta_indices)
+                        if delta_pt is not None and delta_color is not None:
+                            buf.reticle_pt = delta_pt
+                            buf.reticle_color = delta_color
+
+                    self._blit_playback_buffer(
+                        painter,
+                        layer,
+                        buf,
+                        layer_delta,
+                        show_jumps,
+                        show_underlay,
+                        scale,
+                    )
+                    return buf.reticle_pt, buf.reticle_color, set(buf.drawn_indices)
+
+        # Direct fallback when tile exceeds MAX_TIER2_TILE_DIM or layer bounds are empty.
+        sliced_buckets, drawn_indices, reticle_pt, reticle_color = self._collect_slice_buckets(
+            plan, indexed_blocks, 0, max_stitches, selected_partition_uuid
+        )
         painter.save()
         painter.setOpacity(layer.opacity)
         if layer_delta is not None:
@@ -1770,6 +2117,7 @@ class Canvas(QWidget):
                 self._paint_partial_layer_blocks(
                     painter=painter,
                     layer=layer,
+                    plan=plan,
                     indexed_blocks=indexed_blocks,
                     max_stitches=layer_total,
                     view_mode=view_mode,
@@ -1881,6 +2229,7 @@ class Canvas(QWidget):
             cut_pt, cut_color, partial_indices = self._paint_partial_layer_blocks(
                 painter=painter,
                 layer=layer,
+                plan=plan,
                 indexed_blocks=indexed_blocks,
                 max_stitches=remaining,
                 view_mode=view_mode,
@@ -2088,11 +2437,13 @@ class Canvas(QWidget):
 
     @Slot()
     def _on_state_layers_mutated(self, *_args: object) -> None:
+        self._invalidate_playback_caches()
         if self._view_mode != ViewMode.PIXEL:
             self.update()
 
     @Slot(object)
     def _on_stitch_plan_updated(self, _plan: StitchPlan) -> None:
+        self._invalidate_playback_caches()
         if self._view_mode != ViewMode.PIXEL:
             self.update()
 
@@ -3165,6 +3516,8 @@ class Canvas(QWidget):
         if coerced == self._stitch_limit:
             return
         self._stitch_limit = coerced
+        if coerced is None:
+            self._invalidate_playback_caches()
         self.follow_active_needle()
         self.update()
 
@@ -3180,6 +3533,7 @@ class Canvas(QWidget):
 
     @state.setter
     def state(self, value: State | None) -> None:
+        self._invalidate_playback_caches()
         self._disconnect_state_signals(self._state)
         self._state = value
         if value is not None:
