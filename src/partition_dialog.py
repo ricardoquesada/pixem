@@ -16,6 +16,7 @@ from PySide6.QtCore import (
     QEvent,
     QItemSelection,
     QItemSelectionModel,
+    QLineF,
     QObject,
     QPoint,
     QPointF,
@@ -638,7 +639,7 @@ class ImageWidget(QWidget):
         self._show_grid = show
         self.update()
 
-    def _draw_grid(self, painter: QPainter) -> None:
+    def _draw_grid(self, painter: QPainter, clip_rect: QRect) -> None:
         painter.save()
         pen = QPen(QColor(100, 100, 100, 80), 1)
         pen.setCosmetic(True)
@@ -646,10 +647,16 @@ class ImageWidget(QWidget):
 
         w = self._image.width()
         h = self._image.height()
-        for x in range(w + 1):
-            painter.drawLine(x, 0, x, h)
-        for y in range(h + 1):
-            painter.drawLine(0, y, w, y)
+        zoom = self._zoom_factor
+        x0 = max(0, math.floor(clip_rect.left() / zoom))
+        x1 = min(w, math.ceil((clip_rect.right() + 1) / zoom))
+        y0 = max(0, math.floor(clip_rect.top() / zoom))
+        y1 = min(h, math.ceil((clip_rect.bottom() + 1) / zoom))
+
+        lines = [QLineF(x, 0.0, x, float(h)) for x in range(x0, x1 + 1)]
+        lines.extend(QLineF(0.0, y, float(w), y) for y in range(y0, y1 + 1))
+        if lines:
+            painter.drawLines(lines)
         painter.restore()
 
     def _draw_shapes(self, painter: QPainter) -> None:
@@ -718,7 +725,7 @@ class ImageWidget(QWidget):
         painter.drawPixmap(0, 0, self._pixmap)
 
         if self._show_grid:
-            self._draw_grid(painter)
+            self._draw_grid(painter, event.rect())
         self._draw_shapes(painter)
         self._draw_building_and_auto_paths(painter)
         painter.end()

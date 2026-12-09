@@ -4,6 +4,7 @@
 
 import logging
 import math
+import sys
 from collections import deque
 from collections.abc import Iterator
 from enum import IntEnum, auto
@@ -11,6 +12,7 @@ from typing import override
 
 from PySide6.QtCore import (
     QEvent,
+    QLineF,
     QPoint,
     QPointF,
     QRect,
@@ -194,6 +196,7 @@ class PixelImageWidget(QWidget):
         self._pan_last_pos: QPointF | None = None
         self._space_held = False
         self._hover_pos: QPoint | None = None
+        self._cached_pixmap: QPixmap | None = None
         self._checkerboard_brush = _create_checkerboard_brush()
 
         self.setMouseTracking(True)
@@ -222,7 +225,11 @@ class PixelImageWidget(QWidget):
     def set_image(self, image: QImage) -> None:
         """Replaces the displayed image with an ARGB32 copy of `image`."""
         self._image = image.convertToFormat(QImage.Format.Format_ARGB32)
+        self._invalidate_pixmap_cache()
         self.update()
+
+    def _invalidate_pixmap_cache(self) -> None:
+        self._cached_pixmap = None
 
     def set_tool(self, tool: Tool) -> None:
         """Sets the active pixel editing tool."""
@@ -331,13 +338,14 @@ class PixelImageWidget(QWidget):
         # 2. Draw Image
         painter.save()
         painter.scale(self._zoom_factor, self._zoom_factor)
-        pixmap = QPixmap.fromImage(self._image)
-        painter.drawPixmap(0, 0, pixmap)
+        if self._cached_pixmap is None:
+            self._cached_pixmap = QPixmap.fromImage(self._image)
+        painter.drawPixmap(0, 0, self._cached_pixmap)
         painter.restore()
 
         # 3. Draw Grid
         if self._show_grid:
-            self._draw_grid(painter)
+            self._draw_grid(painter, event.rect())
 
         # 4. Draw Hover Cursor
         if self._hover_pos is not None:
@@ -352,23 +360,25 @@ class PixelImageWidget(QWidget):
         painter.drawRect(rect)
         painter.restore()
 
-    def _draw_grid(self, painter: QPainter) -> None:
+    def _draw_grid(self, painter: QPainter, clip_rect: QRect) -> None:
         painter.save()
         pen = QPen(QColor(100, 100, 100, 80), 1)
         pen.setCosmetic(True)
         painter.setPen(pen)
         w = self._image.width()
         h = self._image.height()
-        for x in range(w + 1):
-            painter.drawLine(
-                QPointF(x * self._zoom_factor, 0),
-                QPointF(x * self._zoom_factor, h * self._zoom_factor),
-            )
-        for y in range(h + 1):
-            painter.drawLine(
-                QPointF(0, y * self._zoom_factor),
-                QPointF(w * self._zoom_factor, y * self._zoom_factor),
-            )
+        zoom = self._zoom_factor
+        max_x_px = w * zoom
+        max_y_px = h * zoom
+        x0 = max(0, math.floor(clip_rect.left() / zoom))
+        x1 = min(w, math.ceil((clip_rect.right() + 1) / zoom))
+        y0 = max(0, math.floor(clip_rect.top() / zoom))
+        y1 = min(h, math.ceil((clip_rect.bottom() + 1) / zoom))
+
+        lines = [QLineF(x * zoom, 0.0, x * zoom, max_y_px) for x in range(x0, x1 + 1)]
+        lines.extend(QLineF(0.0, y * zoom, max_x_px, y * zoom) for y in range(y0, y1 + 1))
+        if lines:
+            painter.drawLines(lines)
         painter.restore()
 
     def _draw_hover_cursor(self, painter: QPainter) -> None:
@@ -397,8 +407,10 @@ class PixelImageWidget(QWidget):
 
         if self._tool == self.Tool.PENCIL:
             self._image.setPixelColor(x, y, self._active_color)
+            self._invalidate_pixmap_cache()
         elif self._tool == self.Tool.ERASER:
             self._image.setPixelColor(x, y, QColor(Qt.GlobalColor.transparent))
+            self._invalidate_pixmap_cache()
         elif self._tool == self.Tool.COLOR_PICKER:
             color = self._image.pixelColor(x, y)
             self.color_picked.emit(color)
@@ -437,6 +449,7 @@ class PixelImageWidget(QWidget):
                     self._image.setPixelColor(nx, ny, self._active_color)
                     queue.append((nx, ny))
 
+        self._invalidate_pixmap_cache()
         self.update()
         self._push_image_command(before, "Flood Fill")
 
@@ -446,15 +459,30 @@ class PixelImageWidget(QWidget):
         if x < 0 or x >= width or y < 0 or y >= height:
             return
         target_rgba = self._image.pixel(x, y)
-        if target_rgba == self._active_color.rgba():
+        new_rgba = self._active_color.rgba()
+        if target_rgba == new_rgba:
             return
 
         before = self._image.copy()
-        for py in range(height):
-            for px in range(width):
-                if self._image.pixel(px, py) == target_rgba:
-                    self._image.setPixelColor(px, py, self._active_color)
+        stride_px = self._image.bytesPerLine() // 4
+        if (
+            sys.byteorder == "little"
+            and self._image.format() == QImage.Format.Format_ARGB32
+            and stride_px >= width
+        ):
+            buf = memoryview(self._image.bits()).cast("I")
+            for py in range(height):
+                row_start = py * stride_px
+                for offset in range(row_start, row_start + width):
+                    if buf[offset] == target_rgba:
+                        buf[offset] = new_rgba
+        else:
+            for py in range(height):
+                for px in range(width):
+                    if self._image.pixel(px, py) == target_rgba:
+                        self._image.setPixelColor(px, py, self._active_color)
 
+        self._invalidate_pixmap_cache()
         self.update()
         self._push_image_command(before, "Replace Color")
 
