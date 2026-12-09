@@ -18,13 +18,11 @@ from PySide6.QtCore import (
     QItemSelectionModel,
     QLineF,
     QObject,
-    QPoint,
     QPointF,
     QRect,
     QRectF,
     QSize,
     Qt,
-    Signal,
     Slot,
 )
 from PySide6.QtGui import (
@@ -44,7 +42,6 @@ from PySide6.QtGui import (
     QPixmap,
     QUndoCommand,
     QUndoStack,
-    QWheelEvent,
 )
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -54,8 +51,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
-    QMessageBox,
-    QSizePolicy,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -68,10 +63,10 @@ from preferences import get_global_preferences
 from qt_gc_guard import dispose_dialog
 from shape import Path, Point, Rect, Shape
 from viewport_zoom import (
-    ViewportCamera2D,
+    CameraEditorWidget,
     ViewportZoomController,
+    confirm_discard_unsaved_changes,
     draw_editor_desk_backdrop,
-    wheel_event_pan_delta,
 )
 
 PAINT_SCALE_FACTOR = 16
@@ -196,17 +191,8 @@ class UpdateShapesCommand(QUndoCommand):
         self._dialog._image_widget.update()
 
 
-class ImageWidget(QWidget):
+class ImageWidget(CameraEditorWidget):
     """Canvas widget for painting and path-editing partition shapes."""
-
-    hover_position_changed = Signal(object, object)
-    zoom_changed = Signal(float)
-
-    class PrimitiveMode(IntEnum):
-        """Supported geometric primitive types for partition editing."""
-
-        RECT = auto()
-        LINE = auto()
 
     class CoordMode(IntEnum):
         """Brush operation indicating whether coordinates are added or removed."""
@@ -254,7 +240,13 @@ class ImageWidget(QWidget):
             shapes: Initial ordered list of `Rect` and `Path` shapes in the partition.
             partition_color_str: Hex color string (`#RRGGBB`) for this partition, or empty.
         """
-        super().__init__()
+        super().__init__(
+            default_zoom=PAINT_SCALE_FACTOR,
+            min_zoom=MIN_PARTITION_ZOOM_FACTOR,
+            max_zoom=MAX_PARTITION_ZOOM_FACTOR,
+            content_w=image.width(),
+            content_h=image.height(),
+        )
         # Store a weakref to avoid a strong cycle between PartitionDialog and ImageWidget.
         self._partition_dialog_ref: weakref.ref[PartitionDialog] = weakref.ref(partition_dialog)
         self._image = image
@@ -294,60 +286,11 @@ class ImageWidget(QWidget):
         self._background_color = QColor(prefs.get_partition_background_color_name())
         self._foreground_color = QColor(prefs.get_partition_foreground_color_name())
 
-        self._camera = ViewportCamera2D(
-            zoom=PAINT_SCALE_FACTOR,
-            min_zoom=MIN_PARTITION_ZOOM_FACTOR,
-            max_zoom=MAX_PARTITION_ZOOM_FACTOR,
-            content_w=image.width(),
-            content_h=image.height(),
-        )
-        self._zoom_factor: float = self._camera.zoom
-        self._pan_last_pos: QPointF | None = None
-        self._space_held = False
-        self._hover_pos: QPoint | None = None
         self._is_painting = False
 
-        self.setMouseTracking(True)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.updateGeometry()
-
-    @property
-    def zoom_factor(self) -> float:
-        """Current magnification factor of the partition editor canvas."""
-        return self._camera.zoom
-
-    @property
-    def view_center(self) -> QPointF:
-        """Image-pixel coordinate currently centered in the viewport."""
-        return QPointF(self._camera.view_center)
-
-    def set_view_center(self, center: QPointF) -> None:
-        """Centers the camera on ``center`` in image pixels within generous overscroll bounds."""
-        if self._camera.set_view_center(center, self._image.width(), self._image.height()):
-            self.update()
-
-    def center_view(self) -> None:
-        """Centers the image inside the partition editor viewport."""
-        self._camera.center_on(self._image.width(), self._image.height())
-        self.update()
-
-    def pan_by_pixels(self, dx_px: float, dy_px: float) -> None:
-        """Pans the partition editor view by ``(dx_px, dy_px)`` screen pixels."""
-        if self._camera.pan_by_pixels(dx_px, dy_px, self._image.width(), self._image.height()):
-            self.update()
-
-    @Slot(float, float)
-    def _on_pan_by(self, dx_px: float, dy_px: float) -> None:
-        self.pan_by_pixels(dx_px, dy_px)
-
-    def screen_to_image(self, pos_px: QPointF) -> QPointF:
-        """Maps widget pixel coordinates into image pixel coordinates."""
-        return self._camera.screen_to_image(pos_px, float(self.width()), float(self.height()))
-
-    def image_to_screen(self, point_img: QPointF) -> QPointF:
-        """Maps image pixel coordinates into widget pixel coordinates."""
-        return self._camera.image_to_screen(point_img, float(self.width()), float(self.height()))
+    @override
+    def _content_size(self) -> tuple[float, float]:
+        return (float(self._image.width()), float(self._image.height()))
 
     @property
     def _partition_dialog(self) -> "PartitionDialog":
@@ -388,90 +331,22 @@ class ImageWidget(QWidget):
         self._cached_all_rects = list(self._cached_rects_dict.values())
         self._cached_all_paths = list(self._cached_paths_dict.values())
 
-    def set_zoom_factor(
-        self,
-        target_zoom: float,
-        anchor_viewport_pos: QPointF | None = None,
-    ) -> None:
-        """Sets the partition editor zoom factor, anchored at ``anchor_viewport_pos``."""
-        changed = self._camera.set_zoom(
-            target_zoom,
-            float(self.width()),
-            float(self.height()),
-            float(self._image.width()),
-            float(self._image.height()),
-            anchor_viewport_pos,
-        )
-        if not changed:
-            return
-        self._zoom_factor = self._camera.zoom
-        self.updateGeometry()
-        self.update()
-        self.zoom_changed.emit(self._zoom_factor)
-
-    def zoom_in(self) -> None:
-        """Increases the zoom factor by 25%, clamped at 4.0x default scale."""
-        self.set_zoom_factor(self._camera.zoom * ZOOM_STEP_FACTOR)
-
-    def zoom_out(self) -> None:
-        """Decreases the zoom factor by 20%, clamped at 0.25x default scale."""
-        self.set_zoom_factor(self._camera.zoom / ZOOM_STEP_FACTOR)
-
-    def zoom_reset(self) -> None:
-        """Resets zoom to `PAINT_SCALE_FACTOR` and recenters the image."""
-        self.set_zoom_factor(PAINT_SCALE_FACTOR)
-        self.center_view()
-
-    def zoom_fit(self, viewport_size: QSize | None = None) -> None:
-        """Fits the full image inside ``viewport_size`` (or current size) and recenters."""
-        target = viewport_size if viewport_size is not None else self.size()
-        fit_zoom = self._camera.compute_fit_zoom(
-            float(target.width()),
-            float(target.height()),
-            float(self._image.width()),
-            float(self._image.height()),
-        )
-        if fit_zoom is None:
-            return
-        self.set_zoom_factor(fit_zoom)
-        self.center_view()
-
-    @Slot(float, object, bool)
-    def zoom_by(
-        self,
-        multiplier: float,
-        anchor_viewport_pos: QPointF | None = None,
-        _interactive: bool = False,
-    ) -> None:
-        """Scales the partition editor zoom factor multiplicatively around an anchor."""
-        self.set_zoom_factor(self._camera.zoom * multiplier, anchor_viewport_pos)
-
-    @Slot(object)
-    def smart_zoom(self, anchor_viewport_pos: QPointF | None = None) -> None:
-        """Toggles between default scale and 2x magnification around the cursor."""
-        if abs(self._camera.zoom - PAINT_SCALE_FACTOR) <= 0.5:
-            self.set_zoom_factor(2.0 * PAINT_SCALE_FACTOR, anchor_viewport_pos)
-        else:
-            self.set_zoom_factor(PAINT_SCALE_FACTOR, anchor_viewport_pos)
-
-    @override
-    def wheelEvent(self, event: QWheelEvent) -> None:
-        pan_delta = wheel_event_pan_delta(event)
-        if pan_delta is not None:
-            dx, dy = pan_delta
-            self.pan_by_pixels(dx, dy)
-            self._update_hover_from_screen_pos(event.position())
-            event.accept()
-            return
-        super().wheelEvent(event)
-
     @override
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
-        is_shift_pressed = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        mods = event.modifiers()
+        is_shift_pressed = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+        has_action_modifier = bool(
+            mods
+            & (
+                Qt.KeyboardModifier.ControlModifier
+                | Qt.KeyboardModifier.AltModifier
+                | Qt.KeyboardModifier.MetaModifier
+            )
+        )
         dialog_actions = self._partition_dialog._mode_actions
 
-        target_mode = self._MODE_SHORTCUTS.get(key)
+        target_mode = None if has_action_modifier else self._MODE_SHORTCUTS.get(key)
         if target_mode is not None:
             dialog_actions[target_mode].trigger()
             event.accept()
@@ -516,22 +391,8 @@ class ImageWidget(QWidget):
             super().keyPressEvent(event)
 
     @override
-    def keyReleaseEvent(self, event: QKeyEvent) -> None:
-        if event.key() == Qt.Key.Key_Space:
-            if not event.isAutoRepeat():
-                self._space_held = False
-                if self._pan_last_pos is None:
-                    self.unsetCursor()
-            event.accept()
-            return
-        super().keyReleaseEvent(event)
-
-    @override
     def focusOutEvent(self, event: QFocusEvent) -> None:
-        self._space_held = False
-        self._pan_last_pos = None
         self._is_painting = False
-        self.unsetCursor()
         super().focusOutEvent(event)
 
     def handle_shift_selection(self, key: Qt.Key) -> None:
@@ -565,7 +426,6 @@ class ImageWidget(QWidget):
                 new_original,
             )
             self._partition_dialog.undo_stack.push(command)
-            self._partition_dialog.mark_dirty()
 
     def _update_shape(self, shape: Shape) -> None:
         key = _shape_key(shape)
@@ -662,7 +522,6 @@ class ImageWidget(QWidget):
                 new_original,
             )
             self._partition_dialog.undo_stack.push(command)
-            self._partition_dialog.mark_dirty()
 
     def set_edit_mode(self, mode: EditMode) -> None:
         """Switches the active editing mode and clears any in-progress path overlays."""
@@ -816,7 +675,6 @@ class ImageWidget(QWidget):
                 new_original,
             )
             self._partition_dialog.undo_stack.push(command)
-            self._partition_dialog.mark_dirty()
         self._current_building_path = []
         self.update()
 
@@ -886,37 +744,14 @@ class ImageWidget(QWidget):
                 new_original,
             )
             self._partition_dialog.undo_stack.push(command)
-            self._partition_dialog.mark_dirty()
             self._partition_dialog._mode_actions[self.EditMode.PAINT].trigger()
 
         self._auto_path_points = []
         self.update()
 
-    def _update_hover_from_screen_pos(self, pos_px: QPointF) -> tuple[int, int]:
-        img_pt = self.screen_to_image(pos_px)
-        px = math.floor(img_pt.x())
-        py = math.floor(img_pt.y())
-        if 0 <= px < self._image.width() and 0 <= py < self._image.height():
-            new_hover: QPoint | None = QPoint(px, py)
-        else:
-            new_hover = None
-
-        if new_hover != self._hover_pos:
-            self._hover_pos = new_hover
-            if new_hover is None:
-                self.hover_position_changed.emit(None, None)
-            else:
-                self.hover_position_changed.emit(new_hover.x(), new_hover.y())
-        return (px, py)
-
     @override
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.MiddleButton or (
-            event.button() == Qt.MouseButton.LeftButton and self._space_held
-        ):
-            self._pan_last_pos = event.position()
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
-            event.accept()
+        if self._try_begin_pan_press(event):
             return
 
         if self._edit_mode not in (
@@ -958,15 +793,7 @@ class ImageWidget(QWidget):
 
     @override
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        is_panning = (event.buttons() & Qt.MouseButton.MiddleButton) or (
-            (event.buttons() & Qt.MouseButton.LeftButton) and self._space_held
-        )
-        if is_panning and self._pan_last_pos is not None:
-            pos = event.position()
-            delta = pos - self._pan_last_pos
-            self.pan_by_pixels(delta.x(), delta.y())
-            self._pan_last_pos = pos
-            event.accept()
+        if self._handle_pan_move(event):
             return
 
         px, py = self._update_hover_from_screen_pos(event.position())
@@ -987,17 +814,7 @@ class ImageWidget(QWidget):
 
     @override
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        if event.button() == Qt.MouseButton.MiddleButton or (
-            event.button() == Qt.MouseButton.LeftButton
-            and self._pan_last_pos is not None
-            and self._space_held
-        ):
-            self._pan_last_pos = None
-            if self._space_held:
-                self.setCursor(Qt.CursorShape.OpenHandCursor)
-            else:
-                self.unsetCursor()
-            event.accept()
+        if self._try_end_pan_release(event):
             return
 
         if self._edit_mode != ImageWidget.EditMode.PAINT:
@@ -1028,7 +845,6 @@ class ImageWidget(QWidget):
                 full_shapes,
             )
             self._partition_dialog.undo_stack.push(command)
-            self._partition_dialog.mark_dirty()
 
     @override
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
@@ -1039,13 +855,6 @@ class ImageWidget(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             self._finalize_current_manual_path()
             event.accept()
-
-    @override
-    def leaveEvent(self, event: QEvent) -> None:
-        if self._hover_pos is not None:
-            self._hover_pos = None
-            self.hover_position_changed.emit(None, None)
-        super().leaveEvent(event)
 
     @override
     def sizeHint(self) -> QSize:
@@ -1203,7 +1012,6 @@ class PartitionDialog(QDialog):
 
         self._edit_mode: ImageWidget.EditMode | None = None
         self._set_edit_mode(ImageWidget.EditMode.PAINT)
-        self._is_dirty = False
 
         toolbar = self._build_toolbar()
         self._setup_layout(toolbar)
@@ -1597,7 +1405,6 @@ class PartitionDialog(QDialog):
                 new_original,
             )
             self._undo_stack.push(command)
-            self.mark_dirty()
             before_shapes, before_bridges, before_jumps = _count_route_metrics(old_original)
             after_shapes, after_bridges, after_jumps = _count_route_metrics(new_original)
             self._hint_label.setText(
@@ -1637,7 +1444,6 @@ class PartitionDialog(QDialog):
                 new_shapes,
             )
             self.undo_stack.push(command)
-            self.mark_dirty()
 
     @Slot()
     def _on_item_selection_changed(self) -> None:
@@ -1649,22 +1455,19 @@ class PartitionDialog(QDialog):
                     selected_shapes.append(item.data(Qt.UserRole))
         self._image_widget.set_selected_shapes(selected_shapes)
 
-    def mark_dirty(self) -> None:
-        """Marks the partition editor as having unsaved route modifications."""
-        self._is_dirty = True
+    @property
+    def _is_dirty(self) -> bool:
+        """Whether the partition editor undo stack contains unapplied edits."""
+        return not self._undo_stack.isClean()
 
     @override
     def reject(self) -> None:
-        if not self._undo_stack.isClean():
-            ret = QMessageBox.question(
-                self,
-                self.tr("Unsaved Changes"),
-                self.tr("You have unsaved changes. Are you sure you want to discard them?"),
-                QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Cancel,
-            )
-            if ret == QMessageBox.StandardButton.Cancel:
-                return
+        if not self._undo_stack.isClean() and not confirm_discard_unsaved_changes(
+            self,
+            self.tr("Unsaved Changes"),
+            self.tr("You have unsaved changes. Are you sure you want to discard them?"),
+        ):
+            return
 
         super().reject()
 

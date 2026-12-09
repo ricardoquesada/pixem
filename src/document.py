@@ -301,4 +301,5 @@ class Document(QWidget):
                 if hasattr(prefs, "ruler_unit_changed"):
                     prefs.ruler_unit_changed.disconnect(self.set_ruler_unit)
         self._stitch_player.cleanup()
+        self._canvas.cleanup()
         self._stitch_cache.cleanup()

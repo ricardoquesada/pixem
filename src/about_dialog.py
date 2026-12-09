@@ -55,7 +55,8 @@ def get_git_version() -> str | None:
         return None
 
 
-VERSION = get_git_version() or DEFAULT_VERSION
+# Resolved lazily when opening AboutDialog to avoid running git on every launch.
+VERSION = DEFAULT_VERSION
 
 
 class AboutDialog(QDialog):
@@ -75,6 +76,7 @@ class AboutDialog(QDialog):
         icon_label.setPixmap(QPixmap(":/logo512.png"))
         icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
+        version = get_git_version() or DEFAULT_VERSION
         description_label = QLabel(
             self.tr(
                 """
@@ -86,7 +88,7 @@ class AboutDialog(QDialog):
                     https://github.com/ricardoquesada/pixem
                 </a>
                 """,
-            ).format(VERSION)
+            ).format(version)
         )
         description_label.setWordWrap(True)
         description_label.setTextFormat(Qt.TextFormat.RichText)

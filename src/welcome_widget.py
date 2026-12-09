@@ -137,7 +137,6 @@ class WelcomeWidget(QWidget):
         self._recent_list.setObjectName("welcome_recent_list")
         self._recent_list.setMaximumHeight(200)
         self._recent_list.itemClicked.connect(self._on_recent_item_triggered)
-        self._recent_list.itemDoubleClicked.connect(self._on_recent_item_triggered)
         card_layout.addWidget(self._recent_list)
 
         card_row.addWidget(card)

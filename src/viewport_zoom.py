@@ -15,16 +15,35 @@ from __future__ import annotations
 import math
 import sys
 import weakref
-from collections.abc import Callable
 from typing import override
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QNativeGestureEvent, QPainter, QPalette, QPen, QWheelEvent
-from PySide6.QtWidgets import QGestureEvent, QPinchGesture, QScrollArea, QWidget
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, QSize, Qt, Signal, Slot
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFocusEvent,
+    QKeyEvent,
+    QMouseEvent,
+    QNativeGestureEvent,
+    QPainter,
+    QPalette,
+    QPen,
+    QPixmap,
+    QWheelEvent,
+)
+from PySide6.QtWidgets import (
+    QGestureEvent,
+    QMessageBox,
+    QPinchGesture,
+    QScrollArea,
+    QSizePolicy,
+    QWidget,
+)
 
 WHEEL_BASE_FACTOR = 1.25
 WHEEL_STEP_UNITS = 120.0
 WHEEL_PAN_PX_PER_STEP = 48.0
+ZOOM_STEP_FACTOR = 1.25
 MAX_NATIVE_ZOOM_DELTA = 1.0
 MIN_ZOOM_MULTIPLIER = 0.25
 MAX_ZOOM_MULTIPLIER = 4.0
@@ -69,59 +88,33 @@ def compute_wheel_zoom_multiplier(angle_delta_y: int) -> float:
     return max(MIN_ZOOM_MULTIPLIER, min(MAX_ZOOM_MULTIPLIER, raw))
 
 
-def apply_anchored_scroll_zoom(
-    scroll_area: QScrollArea | None,
-    content_widget: QWidget,
-    old_zoom: float,
-    new_zoom: float,
-    apply_zoom: Callable[[float], None],
-    anchor_viewport_pos: QPointF | None = None,
-) -> None:
-    """Apply a zoom change while keeping ``anchor_viewport_pos`` pinned on screen.
+def create_checkerboard_brush(
+    size: int = 8,
+    light_rgb: tuple[int, int, int] = (240, 240, 240),
+    dark_rgb: tuple[int, int, int] = (200, 200, 200),
+) -> QBrush:
+    """Builds a repeating light/dark checkerboard ``QBrush`` for transparent previews."""
+    tile = QPixmap(size * 2, size * 2)
+    light = QColor(*light_rgb)
+    dark = QColor(*dark_rgb)
+    tile.fill(light)
+    painter = QPainter(tile)
+    painter.fillRect(size, 0, size, size, dark)
+    painter.fillRect(0, size, size, size, dark)
+    painter.end()
+    return QBrush(tile)
 
-    Computes the pre-zoom widget-local point under ``anchor_viewport_pos``,
-    invokes ``apply_zoom(new_zoom)`` (which updates the content widget size), and
-    adjusts the ``QScrollArea`` scrollbars so the same logical coordinate remains
-    under the cursor or viewport center.
 
-    Args:
-        scroll_area: Enclosing ``QScrollArea``, or ``None`` if unattached.
-        content_widget: Zoomed child widget inside ``scroll_area``.
-        old_zoom: Previous zoom factor (must be finite and > 0).
-        new_zoom: Target zoom factor (must be finite and > 0).
-        apply_zoom: Callback applying ``new_zoom`` and resizing ``content_widget``.
-        anchor_viewport_pos: Anchor point in ``scroll_area.viewport()`` coordinates,
-            or ``None`` to anchor around the viewport center.
-    """
-    if (
-        not math.isfinite(old_zoom)
-        or not math.isfinite(new_zoom)
-        or old_zoom <= 0.0
-        or new_zoom <= 0.0
-    ):
-        return
-
-    if scroll_area is None:
-        apply_zoom(new_zoom)
-        return
-
-    viewport = scroll_area.viewport()
-    if anchor_viewport_pos is not None:
-        vp_pos = QPointF(anchor_viewport_pos)
-    else:
-        vp_pos = QPointF(viewport.width() * 0.5, viewport.height() * 0.5)
-
-    # content_widget.pos() is relative to viewport and encodes both scroll offset
-    # (-h_bar, -v_bar) and any alignment offset when content is smaller than viewport.
-    widget_pos = vp_pos - QPointF(content_widget.pos())
-
-    apply_zoom(new_zoom)
-
-    ratio = new_zoom / old_zoom
-    h_bar = scroll_area.horizontalScrollBar()
-    v_bar = scroll_area.verticalScrollBar()
-    h_bar.setValue(round(widget_pos.x() * ratio - vp_pos.x()))
-    v_bar.setValue(round(widget_pos.y() * ratio - vp_pos.y()))
+def confirm_discard_unsaved_changes(parent: QWidget, title: str, message: str) -> bool:
+    """Prompts the user before discarding unsaved edits; returns True if discard is chosen."""
+    ret = QMessageBox.question(
+        parent,
+        title,
+        message,
+        QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+        QMessageBox.StandardButton.Cancel,
+    )
+    return ret != QMessageBox.StandardButton.Cancel
 
 
 def wheel_event_pan_delta(event: QWheelEvent) -> tuple[float, float] | None:
@@ -287,6 +280,248 @@ class ViewportCamera2D:
             return None
         raw = min(avail_w / content_w, avail_h / content_h)
         return max(self.min_zoom, min(self.max_zoom, raw))
+
+
+class CameraEditorWidget(QWidget):
+    """Reusable expanding free-camera viewport widget for image-grid editors."""
+
+    hover_position_changed = Signal(object, object)
+    zoom_changed = Signal(float)
+
+    def __init__(
+        self,
+        default_zoom: float,
+        min_zoom: float,
+        max_zoom: float,
+        content_w: float,
+        content_h: float,
+        parent: QWidget | None = None,
+    ):
+        """Initializes the free-camera viewport around a ``content_w x content_h`` grid."""
+        super().__init__(parent)
+        self._default_zoom = float(default_zoom)
+        self._camera = ViewportCamera2D(
+            zoom=default_zoom,
+            min_zoom=min_zoom,
+            max_zoom=max_zoom,
+            content_w=content_w,
+            content_h=content_h,
+        )
+        self._zoom_factor: float = self._camera.zoom
+        self._pan_last_pos: QPointF | None = None
+        self._space_held = False
+        self._hover_pos: QPoint | None = None
+
+        self.setMouseTracking(True)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.updateGeometry()
+
+    def _content_size(self) -> tuple[float, float]:
+        """Returns current content ``(width, height)`` in image pixels."""
+        return (0.0, 0.0)
+
+    @property
+    def zoom_factor(self) -> float:
+        """Current magnification factor of the editor canvas."""
+        return self._camera.zoom
+
+    @property
+    def view_center(self) -> QPointF:
+        """Image-pixel coordinate currently centered in the viewport."""
+        return QPointF(self._camera.view_center)
+
+    def set_view_center(self, center: QPointF) -> None:
+        """Centers the camera on ``center`` in image pixels within generous overscroll bounds."""
+        cw, ch = self._content_size()
+        if self._camera.set_view_center(center, cw, ch):
+            self.update()
+
+    def center_view(self) -> None:
+        """Centers the content inside the editor viewport."""
+        cw, ch = self._content_size()
+        self._camera.center_on(cw, ch)
+        self.update()
+
+    def pan_by_pixels(self, dx_px: float, dy_px: float) -> None:
+        """Pans the editor view by ``(dx_px, dy_px)`` screen pixels."""
+        cw, ch = self._content_size()
+        if self._camera.pan_by_pixels(dx_px, dy_px, cw, ch):
+            self.update()
+
+    @Slot(float, float)
+    def _on_pan_by(self, dx_px: float, dy_px: float) -> None:
+        self.pan_by_pixels(dx_px, dy_px)
+
+    def screen_to_image(self, pos_px: QPointF) -> QPointF:
+        """Maps widget pixel coordinates into image pixel coordinates."""
+        return self._camera.screen_to_image(pos_px, float(self.width()), float(self.height()))
+
+    def image_to_screen(self, point_img: QPointF) -> QPointF:
+        """Maps image pixel coordinates into widget pixel coordinates."""
+        return self._camera.image_to_screen(point_img, float(self.width()), float(self.height()))
+
+    def set_zoom_factor(
+        self,
+        target_zoom: float,
+        anchor_viewport_pos: QPointF | None = None,
+    ) -> None:
+        """Sets the editor zoom factor, anchored at ``anchor_viewport_pos``."""
+        cw, ch = self._content_size()
+        changed = self._camera.set_zoom(
+            target_zoom,
+            float(self.width()),
+            float(self.height()),
+            float(cw),
+            float(ch),
+            anchor_viewport_pos,
+        )
+        if not changed:
+            return
+        self._zoom_factor = self._camera.zoom
+        self.updateGeometry()
+        self.update()
+        self.zoom_changed.emit(self._zoom_factor)
+
+    def zoom_in(self) -> None:
+        """Increases zoom factor by 25%, clamped at ``max_zoom``."""
+        self.set_zoom_factor(self._camera.zoom * ZOOM_STEP_FACTOR)
+
+    def zoom_out(self) -> None:
+        """Decreases zoom factor by 20%, clamped at ``min_zoom``."""
+        self.set_zoom_factor(self._camera.zoom / ZOOM_STEP_FACTOR)
+
+    def zoom_reset(self) -> None:
+        """Resets zoom to the editor default and recenters the content."""
+        self.set_zoom_factor(self._default_zoom)
+        self.center_view()
+
+    def zoom_fit(self, viewport_size: QSize | None = None) -> None:
+        """Fits the full content inside ``viewport_size`` (or current size) and recenters."""
+        target = viewport_size if viewport_size is not None else self.size()
+        cw, ch = self._content_size()
+        fit_zoom = self._camera.compute_fit_zoom(
+            float(target.width()),
+            float(target.height()),
+            float(cw),
+            float(ch),
+        )
+        if fit_zoom is None:
+            return
+        self.set_zoom_factor(fit_zoom)
+        self.center_view()
+
+    @Slot(float, object, bool)
+    def zoom_by(
+        self,
+        multiplier: float,
+        anchor_viewport_pos: QPointF | None = None,
+        _interactive: bool = False,
+    ) -> None:
+        """Scales the editor zoom factor multiplicatively around an anchor."""
+        self.set_zoom_factor(self._camera.zoom * multiplier, anchor_viewport_pos)
+
+    @Slot(object)
+    def smart_zoom(self, anchor_viewport_pos: QPointF | None = None) -> None:
+        """Toggles between default zoom and 2x magnification around the cursor."""
+        if abs(self._camera.zoom - self._default_zoom) <= 0.5:
+            self.set_zoom_factor(self._default_zoom * 2.0, anchor_viewport_pos)
+        else:
+            self.set_zoom_factor(self._default_zoom, anchor_viewport_pos)
+
+    def _try_begin_pan_press(self, event: QMouseEvent) -> bool:
+        if event.button() == Qt.MouseButton.MiddleButton or (
+            event.button() == Qt.MouseButton.LeftButton and self._space_held
+        ):
+            self._pan_last_pos = event.position()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return True
+        return False
+
+    def _handle_pan_move(self, event: QMouseEvent) -> bool:
+        if self._pan_last_pos is None:
+            return False
+        if not (event.buttons() & (Qt.MouseButton.MiddleButton | Qt.MouseButton.LeftButton)):
+            return False
+        pos = event.position()
+        delta = pos - self._pan_last_pos
+        self.pan_by_pixels(delta.x(), delta.y())
+        self._pan_last_pos = pos
+        event.accept()
+        return True
+
+    def _try_end_pan_release(self, event: QMouseEvent) -> bool:
+        if event.button() == Qt.MouseButton.MiddleButton or (
+            event.button() == Qt.MouseButton.LeftButton and self._pan_last_pos is not None
+        ):
+            self._pan_last_pos = None
+            if self._space_held:
+                self.setCursor(Qt.CursorShape.OpenHandCursor)
+            else:
+                self.unsetCursor()
+            event.accept()
+            return True
+        return False
+
+    def _update_hover_from_screen_pos(self, pos_px: QPointF) -> tuple[int, int]:
+        img_pt = self.screen_to_image(pos_px)
+        px = math.floor(img_pt.x())
+        py = math.floor(img_pt.y())
+        cw, ch = self._content_size()
+        if 0 <= px < cw and 0 <= py < ch:
+            new_hover: QPoint | None = QPoint(px, py)
+        else:
+            new_hover = None
+
+        if new_hover != self._hover_pos:
+            self._hover_pos = new_hover
+            if new_hover is None:
+                self.hover_position_changed.emit(None, None)
+            else:
+                self.hover_position_changed.emit(new_hover.x(), new_hover.y())
+            self._on_hover_changed()
+        return (px, py)
+
+    def _on_hover_changed(self) -> None:
+        """Hook invoked when hovered pixel changes."""
+
+    @override
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        pan_delta = wheel_event_pan_delta(event)
+        if pan_delta is not None:
+            dx, dy = pan_delta
+            self.pan_by_pixels(dx, dy)
+            self._update_hover_from_screen_pos(event.position())
+            event.accept()
+            return
+        super().wheelEvent(event)
+
+    @override
+    def keyReleaseEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Space:
+            if not event.isAutoRepeat():
+                self._space_held = False
+                if self._pan_last_pos is None:
+                    self.unsetCursor()
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
+
+    @override
+    def leaveEvent(self, event: QEvent) -> None:
+        if self._hover_pos is not None:
+            self._hover_pos = None
+            self.hover_position_changed.emit(None, None)
+            self._on_hover_changed()
+        super().leaveEvent(event)
+
+    @override
+    def focusOutEvent(self, event: QFocusEvent) -> None:
+        self._space_held = False
+        self._pan_last_pos = None
+        self.unsetCursor()
+        super().focusOutEvent(event)
 
 
 class ViewportZoomController(QObject):

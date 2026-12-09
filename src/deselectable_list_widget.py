@@ -30,10 +30,14 @@ class DeselectableListWidget(QListWidget):
 
     @override
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        # Second press of a double-click arrives while the timer is active; delegate directly.
+        item = self.itemAt(event.position().toPoint())
+        # Second press of a double-click on the same selected item should not be deselected;
+        # clicking a different item cancels the pending deselection timer immediately.
         if self._deselection_timer.isActive():
-            super().mousePressEvent(event)
-            return
+            if item and item.isSelected():
+                super().mousePressEvent(event)
+                return
+            self._deselection_timer.stop()
 
         if (
             self.selectionMode() == QListWidget.SelectionMode.SingleSelection
