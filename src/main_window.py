@@ -79,6 +79,7 @@ from PySide6.QtWidgets import (
     QToolBar,
     QToolButton,
     QUndoView,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -228,6 +229,45 @@ def _parse_partition_color_rgb(color_str: str | None) -> int:
     if not qc.isValid():
         return -1
     return qc.rgb() & 0xFFFFFF
+
+
+def _format_partition_label(partition: Partition) -> str:
+    """Formats a partition list label with pixel and connecting path counts."""
+    px_count = partition.pixel_count
+    path_count = sum(1 for shape in partition.route if isinstance(shape, Path))
+    base = partition.name or (partition.color.upper() if partition.color else "Partition")
+    if path_count > 0:
+        path_word = "path" if path_count == 1 else "paths"
+        return f"{base} · {px_count} px, {path_count} {path_word}"
+    return f"{base} · {px_count} px"
+
+
+def _format_partition_tooltip(partition: Partition) -> str:
+    """Formats a multi-line tooltip summarizing partition color, pixels, and paths."""
+    px_count = partition.pixel_count
+    path_count = sum(1 for shape in partition.route if isinstance(shape, Path))
+    color_hex = partition.color.upper() if partition.color else "None"
+    title = partition.name or color_hex
+    return (
+        f"{title}\n"
+        f"Color: {color_hex}\n"
+        f"Pixels: {px_count}\n"
+        f"Connecting paths: {path_count}"
+    )
+
+
+def _create_partition_list_item(partition_key: str, partition: Partition) -> QListWidgetItem:
+    """Builds a partition ``QListWidgetItem`` with swatch icon, label, and tooltip."""
+    item = QListWidgetItem(_format_partition_label(partition))
+    item.setData(Qt.ItemDataRole.UserRole, partition_key)
+    pixmap = QPixmap(16, 16)
+    if partition.color:
+        pixmap.fill(QColor(partition.color))
+    else:
+        pixmap.fill(Qt.GlobalColor.transparent)
+    item.setIcon(QIcon(pixmap))
+    item.setToolTip(_format_partition_tooltip(partition))
+    return item
 
 
 def _compute_covered_colors(
@@ -826,6 +866,20 @@ class MainWindow(QMainWindow):
         self._edit_partition_action.triggered.connect(self._on_partition_edit)
         partition_menu.addAction(self._edit_partition_action)
 
+        self._optimize_all_partitions_action = QAction(
+            create_icon_from_svg(":/icons/svg/actions/simplify-symbolic.svg"),
+            self.tr("Optimize All Partitions"),
+            self,
+        )
+        self._optimize_all_partitions_action.setShortcut(QKeySequence("Ctrl+Shift+O"))
+        self._optimize_all_partitions_action.setToolTip(
+            self.tr(
+                "Optimize stitch routes for all partitions in the selected layer (Ctrl+Shift+O)"
+            )
+        )
+        self._optimize_all_partitions_action.triggered.connect(self._on_partition_optimize_all)
+        partition_menu.addAction(self._optimize_all_partitions_action)
+
         self._reorder_partitions_action = QAction(
             create_toolbar_glyph_icon("reorder"), self.tr("Reorder Partitions"), self
         )
@@ -932,9 +986,25 @@ class MainWindow(QMainWindow):
         self._layer_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._layer_list.customContextMenuRequested.connect(self._on_layer_list_context_menu)
         self._layer_list.installEventFilter(self)
+
+        self._layers_dock_toolbar = QToolBar(self.tr("Layer Actions"))
+        self._layers_dock_toolbar.setObjectName("layers_dock_toolbar")
+        self._layers_dock_toolbar.setIconSize(QSize(16, 16))
+        self._layers_dock_toolbar.addAction(self._add_image_layer_action)
+        self._layers_dock_toolbar.addAction(self._add_text_layer_action)
+        self._layers_dock_toolbar.addAction(self._duplicate_layer_action)
+        self._layers_dock_toolbar.addAction(self._delete_layer_action)
+
+        layers_container = QWidget()
+        layers_layout = QVBoxLayout(layers_container)
+        layers_layout.setContentsMargins(0, 0, 0, 0)
+        layers_layout.setSpacing(2)
+        layers_layout.addWidget(self._layer_list)
+        layers_layout.addWidget(self._layers_dock_toolbar)
+
         self._layers_dock = QDockWidget(self.tr("Layers"), self)
         self._layers_dock.setObjectName("layers_dock")
-        self._layers_dock.setWidget(self._layer_list)
+        self._layers_dock.setWidget(layers_container)
         self.addDockWidget(Qt.RightDockWidgetArea, self._layers_dock)
 
     def _setup_partitions_dock(self) -> None:
@@ -948,9 +1018,25 @@ class MainWindow(QMainWindow):
             self._on_partition_list_context_menu
         )
         self._partition_list.installEventFilter(self)
+
+        self._partitions_dock_toolbar = QToolBar(self.tr("Partition Actions"))
+        self._partitions_dock_toolbar.setObjectName("partitions_dock_toolbar")
+        self._partitions_dock_toolbar.setIconSize(QSize(16, 16))
+        self._partitions_dock_toolbar.addAction(self._edit_partition_action)
+        self._partitions_dock_toolbar.addAction(self._optimize_all_partitions_action)
+        self._partitions_dock_toolbar.addAction(self._reorder_partitions_action)
+        self._partitions_dock_toolbar.addAction(self._delete_partition_action)
+
+        partitions_container = QWidget()
+        partitions_layout = QVBoxLayout(partitions_container)
+        partitions_layout.setContentsMargins(0, 0, 0, 0)
+        partitions_layout.setSpacing(2)
+        partitions_layout.addWidget(self._partition_list)
+        partitions_layout.addWidget(self._partitions_dock_toolbar)
+
         self._partitions_dock = QDockWidget(self.tr("Partitions"), self)
         self._partitions_dock.setObjectName("partitions_dock")
-        self._partitions_dock.setWidget(self._partition_list)
+        self._partitions_dock.setWidget(partitions_container)
         self.addDockWidget(Qt.RightDockWidgetArea, self._partitions_dock)
 
     def _setup_property_dock(self) -> None:
@@ -1368,6 +1454,7 @@ class MainWindow(QMainWindow):
         # Not really actions, but should be disabled anyway
         self._layer_list.setEnabled(enabled)
         self._partition_list.setEnabled(enabled)
+        self._optimize_all_partitions_action.setEnabled(has_partitions)
         self._reorder_partitions_action.setEnabled(has_partitions)
         self._delete_partition_action.setEnabled(partition_selected)
 
@@ -1682,14 +1769,7 @@ class MainWindow(QMainWindow):
         selected_partition_idx = -1
         # First: add all items
         for i, (partition_key, partition) in enumerate(layer.partitions.items()):
-            item = QListWidgetItem(partition.name)
-            item.setData(Qt.UserRole, partition_key)
-
-            # Create a solid color icon swatch
-            pixmap = QPixmap(16, 16)
-            pixmap.fill(QColor(partition.color))
-            item.setIcon(QIcon(pixmap))
-
+            item = _create_partition_list_item(partition_key, partition)
             self._partition_list.addItem(item)
             if layer.selected_partition_uuid == partition_key:
                 selected_partition_idx = i
@@ -2822,6 +2902,45 @@ class MainWindow(QMainWindow):
         self.state.delete_partition(layer, partition)
 
     @Slot()
+    def _on_partition_optimize_all(self) -> None:
+        """Optimizes stitch routes for all partitions in the selected layer."""
+        if self.state is None:
+            return
+        layer = self.state.selected_layer
+        if layer is None or not layer.partitions:
+            return
+
+        path_finder = PathFinder(layer.image)
+        new_partitions: dict[str, Partition] = {}
+        changed_count = 0
+
+        for part_uuid, partition in layer.partitions.items():
+            rects = [shape for shape in partition.route if isinstance(shape, Rect)]
+            color_int = _parse_partition_color_rgb(partition.color)
+            if rects and color_int != -1:
+                covered = _compute_covered_colors(layer, part_uuid, partition)
+                new_route = path_finder.optimize_route(color_int, rects, covered_colors=covered)
+            else:
+                new_route = list(partition.route)
+            if new_route != partition.route:
+                changed_count += 1
+            new_partitions[part_uuid] = Partition(
+                new_route, name=partition.name, color=partition.color
+            )
+
+        if changed_count > 0:
+            self.state.update_layer_partitions(layer, new_partitions)
+            self.statusBar().showMessage(
+                self.tr("Optimized {} partition(s) in '{}'").format(changed_count, layer.name),
+                5000,
+            )
+        else:
+            self.statusBar().showMessage(
+                self.tr("All partitions in '{}' are already optimized").format(layer.name),
+                5000,
+            )
+
+    @Slot()
     def _on_partition_reorder(self):
         """Slot to reorder partitions based on distance from background color."""
         if self.state is None or self.state.selected_layer is None:
@@ -3210,6 +3329,7 @@ class MainWindow(QMainWindow):
         self._partition_list.setCurrentItem(item)
         menu = QMenu(self)
         menu.addAction(self._edit_partition_action)
+        menu.addAction(self._optimize_all_partitions_action)
         menu.addAction(self._reorder_partitions_action)
         menu.addSeparator()
         menu.addAction(self._delete_partition_action)
@@ -3363,14 +3483,7 @@ class MainWindow(QMainWindow):
 
         with block_signals(self._partition_list):
             for partition_key, partition in layer.partitions.items():
-                item = QListWidgetItem(partition.name)
-                item.setData(Qt.UserRole, partition_key)
-
-                # Create a solid color icon swatch
-                pixmap = QPixmap(16, 16)
-                pixmap.fill(QColor(partition.color))
-                item.setIcon(QIcon(pixmap))
-
+                item = _create_partition_list_item(partition_key, partition)
                 self._partition_list.addItem(item)
 
         # Order matters: first layer, then partition
@@ -3471,7 +3584,15 @@ class MainWindow(QMainWindow):
             if self.canvas:
                 self.canvas.update()
             return
-        # No need to update the list, just the canvas
+
+        for idx in range(self._partition_list.count()):
+            item = self._partition_list.item(idx)
+            part_key = item.data(Qt.ItemDataRole.UserRole)
+            if layer.partitions.get(part_key) is partition:
+                item.setText(_format_partition_label(partition))
+                item.setToolTip(_format_partition_tooltip(partition))
+                break
+
         if self.canvas:
             self.canvas.update()
 
