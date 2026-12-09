@@ -21,6 +21,7 @@ from PySide6.QtCore import (
     QPoint,
     QPointF,
     QRect,
+    QRectF,
     QSize,
     Qt,
     Signal,
@@ -39,7 +40,6 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPaintEvent,
-    QPalette,
     QPen,
     QPixmap,
     QUndoCommand,
@@ -55,7 +55,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
-    QScrollArea,
+    QSizePolicy,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -67,7 +67,12 @@ from path_finder import PathFinder
 from preferences import get_global_preferences
 from qt_gc_guard import dispose_dialog
 from shape import Path, Point, Rect, Shape
-from viewport_zoom import ViewportZoomController, apply_anchored_scroll_zoom
+from viewport_zoom import (
+    ViewportCamera2D,
+    ViewportZoomController,
+    draw_editor_desk_backdrop,
+    wheel_event_pan_delta,
+)
 
 PAINT_SCALE_FACTOR = 16
 MIN_PARTITION_ZOOM_FACTOR = 0.25 * PAINT_SCALE_FACTOR
@@ -289,20 +294,60 @@ class ImageWidget(QWidget):
         self._background_color = QColor(prefs.get_partition_background_color_name())
         self._foreground_color = QColor(prefs.get_partition_foreground_color_name())
 
-        self._zoom_factor: float = PAINT_SCALE_FACTOR
-        self._pan_last_pos = None
+        self._camera = ViewportCamera2D(
+            zoom=PAINT_SCALE_FACTOR,
+            min_zoom=MIN_PARTITION_ZOOM_FACTOR,
+            max_zoom=MAX_PARTITION_ZOOM_FACTOR,
+            content_w=image.width(),
+            content_h=image.height(),
+        )
+        self._zoom_factor: float = self._camera.zoom
+        self._pan_last_pos: QPointF | None = None
         self._space_held = False
         self._hover_pos: QPoint | None = None
         self._is_painting = False
 
         self.setMouseTracking(True)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self._update_widget_size()
+        self.updateGeometry()
 
     @property
     def zoom_factor(self) -> float:
         """Current magnification factor of the partition editor canvas."""
-        return self._zoom_factor
+        return self._camera.zoom
+
+    @property
+    def view_center(self) -> QPointF:
+        """Image-pixel coordinate currently centered in the viewport."""
+        return QPointF(self._camera.view_center)
+
+    def set_view_center(self, center: QPointF) -> None:
+        """Centers the camera on ``center`` in image pixels within generous overscroll bounds."""
+        if self._camera.set_view_center(center, self._image.width(), self._image.height()):
+            self.update()
+
+    def center_view(self) -> None:
+        """Centers the image inside the partition editor viewport."""
+        self._camera.center_on(self._image.width(), self._image.height())
+        self.update()
+
+    def pan_by_pixels(self, dx_px: float, dy_px: float) -> None:
+        """Pans the partition editor view by ``(dx_px, dy_px)`` screen pixels."""
+        if self._camera.pan_by_pixels(dx_px, dy_px, self._image.width(), self._image.height()):
+            self.update()
+
+    @Slot(float, float)
+    def _on_pan_by(self, dx_px: float, dy_px: float) -> None:
+        self.pan_by_pixels(dx_px, dy_px)
+
+    def screen_to_image(self, pos_px: QPointF) -> QPointF:
+        """Maps widget pixel coordinates into image pixel coordinates."""
+        return self._camera.screen_to_image(pos_px, float(self.width()), float(self.height()))
+
+    def image_to_screen(self, point_img: QPointF) -> QPointF:
+        """Maps image pixel coordinates into widget pixel coordinates."""
+        return self._camera.image_to_screen(point_img, float(self.width()), float(self.height()))
 
     @property
     def _partition_dialog(self) -> "PartitionDialog":
@@ -343,61 +388,53 @@ class ImageWidget(QWidget):
         self._cached_all_rects = list(self._cached_rects_dict.values())
         self._cached_all_paths = list(self._cached_paths_dict.values())
 
-    def _update_widget_size(self) -> None:
-        # resize() sets widget geometry directly so the parent QScrollArea recomputes scrollbars.
-        self.resize(self.sizeHint())
-        self.update()
-
-    def _apply_zoom(self, zoom: float) -> None:
-        self._zoom_factor = zoom
-        self._update_widget_size()
-        self.zoom_changed.emit(zoom)
-
     def set_zoom_factor(
         self,
         target_zoom: float,
         anchor_viewport_pos: QPointF | None = None,
     ) -> None:
         """Sets the partition editor zoom factor, anchored at ``anchor_viewport_pos``."""
-        if not math.isfinite(target_zoom):
-            return
-        new_zoom = max(
-            MIN_PARTITION_ZOOM_FACTOR, min(MAX_PARTITION_ZOOM_FACTOR, float(target_zoom))
-        )
-        old_zoom = float(self._zoom_factor)
-        if abs(new_zoom - old_zoom) < 1e-6:
-            return
-        dialog = self._partition_dialog_ref()
-        scroll_area = getattr(dialog, "_scroll_area", None) if dialog is not None else None
-        apply_anchored_scroll_zoom(
-            scroll_area,
-            self,
-            old_zoom,
-            new_zoom,
-            self._apply_zoom,
+        changed = self._camera.set_zoom(
+            target_zoom,
+            float(self.width()),
+            float(self.height()),
+            float(self._image.width()),
+            float(self._image.height()),
             anchor_viewport_pos,
         )
+        if not changed:
+            return
+        self._zoom_factor = self._camera.zoom
+        self.updateGeometry()
+        self.update()
+        self.zoom_changed.emit(self._zoom_factor)
 
     def zoom_in(self) -> None:
         """Increases the zoom factor by 25%, clamped at 4.0x default scale."""
-        self.set_zoom_factor(self._zoom_factor * ZOOM_STEP_FACTOR)
+        self.set_zoom_factor(self._camera.zoom * ZOOM_STEP_FACTOR)
 
     def zoom_out(self) -> None:
         """Decreases the zoom factor by 20%, clamped at 0.25x default scale."""
-        self.set_zoom_factor(self._zoom_factor / ZOOM_STEP_FACTOR)
+        self.set_zoom_factor(self._camera.zoom / ZOOM_STEP_FACTOR)
 
     def zoom_reset(self) -> None:
-        """Resets the zoom factor back to the default `PAINT_SCALE_FACTOR`."""
+        """Resets zoom to `PAINT_SCALE_FACTOR` and recenters the image."""
         self.set_zoom_factor(PAINT_SCALE_FACTOR)
+        self.center_view()
 
-    def zoom_fit(self, viewport_size: QSize) -> None:
-        """Adjusts zoom factor so the full image fits inside ``viewport_size``."""
-        img_w = self._image.width()
-        img_h = self._image.height()
-        if img_w <= 0 or img_h <= 0 or viewport_size.width() <= 0 or viewport_size.height() <= 0:
+    def zoom_fit(self, viewport_size: QSize | None = None) -> None:
+        """Fits the full image inside ``viewport_size`` (or current size) and recenters."""
+        target = viewport_size if viewport_size is not None else self.size()
+        fit_zoom = self._camera.compute_fit_zoom(
+            float(target.width()),
+            float(target.height()),
+            float(self._image.width()),
+            float(self._image.height()),
+        )
+        if fit_zoom is None:
             return
-        fit_zoom = min(viewport_size.width() / img_w, viewport_size.height() / img_h)
         self.set_zoom_factor(fit_zoom)
+        self.center_view()
 
     @Slot(float, object, bool)
     def zoom_by(
@@ -407,18 +444,25 @@ class ImageWidget(QWidget):
         _interactive: bool = False,
     ) -> None:
         """Scales the partition editor zoom factor multiplicatively around an anchor."""
-        self.set_zoom_factor(self._zoom_factor * multiplier, anchor_viewport_pos)
+        self.set_zoom_factor(self._camera.zoom * multiplier, anchor_viewport_pos)
 
     @Slot(object)
     def smart_zoom(self, anchor_viewport_pos: QPointF | None = None) -> None:
         """Toggles between default scale and 2x magnification around the cursor."""
-        if abs(self._zoom_factor - PAINT_SCALE_FACTOR) <= 0.5:
+        if abs(self._camera.zoom - PAINT_SCALE_FACTOR) <= 0.5:
             self.set_zoom_factor(2.0 * PAINT_SCALE_FACTOR, anchor_viewport_pos)
         else:
             self.set_zoom_factor(PAINT_SCALE_FACTOR, anchor_viewport_pos)
 
     @override
     def wheelEvent(self, event: QWheelEvent) -> None:
+        pan_delta = wheel_event_pan_delta(event)
+        if pan_delta is not None:
+            dx, dy = pan_delta
+            self.pan_by_pixels(dx, dy)
+            self._update_hover_from_screen_pos(event.position())
+            event.accept()
+            return
         super().wheelEvent(event)
 
     @override
@@ -639,7 +683,7 @@ class ImageWidget(QWidget):
         self._show_grid = show
         self.update()
 
-    def _draw_grid(self, painter: QPainter, clip_rect: QRect) -> None:
+    def _draw_grid(self, painter: QPainter, clip_rect: QRect, origin: QPointF) -> None:
         painter.save()
         pen = QPen(QColor(100, 100, 100, 80), 1)
         pen.setCosmetic(True)
@@ -647,11 +691,11 @@ class ImageWidget(QWidget):
 
         w = self._image.width()
         h = self._image.height()
-        zoom = self._zoom_factor
-        x0 = max(0, math.floor(clip_rect.left() / zoom))
-        x1 = min(w, math.ceil((clip_rect.right() + 1) / zoom))
-        y0 = max(0, math.floor(clip_rect.top() / zoom))
-        y1 = min(h, math.ceil((clip_rect.bottom() + 1) / zoom))
+        zoom = self._camera.zoom
+        x0 = max(0, math.floor((clip_rect.left() - origin.x()) / zoom))
+        x1 = min(w, math.ceil((clip_rect.right() + 1 - origin.x()) / zoom))
+        y0 = max(0, math.floor((clip_rect.top() - origin.y()) / zoom))
+        y1 = min(h, math.ceil((clip_rect.bottom() + 1 - origin.y()) / zoom))
 
         lines = [QLineF(x, 0.0, x, float(h)) for x in range(x0, x1 + 1)]
         lines.extend(QLineF(0.0, y, float(w), y) for y in range(y0, y1 + 1))
@@ -721,11 +765,22 @@ class ImageWidget(QWidget):
     @override
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
-        painter.scale(self._zoom_factor, self._zoom_factor)
+        zoom = self._camera.zoom
+        origin = self._camera.viewport_origin_px(float(self.width()), float(self.height()))
+        artboard_rect = QRectF(
+            origin.x(),
+            origin.y(),
+            self._image.width() * zoom,
+            self._image.height() * zoom,
+        )
+        draw_editor_desk_backdrop(painter, self, artboard_rect)
+
+        painter.translate(origin.x(), origin.y())
+        painter.scale(zoom, zoom)
         painter.drawPixmap(0, 0, self._pixmap)
 
         if self._show_grid:
-            self._draw_grid(painter, event.rect())
+            self._draw_grid(painter, event.rect(), origin)
         self._draw_shapes(painter)
         self._draw_building_and_auto_paths(painter)
         painter.end()
@@ -774,20 +829,22 @@ class ImageWidget(QWidget):
         if event.button() != Qt.MouseButton.LeftButton:
             return
 
+        px_x = math.floor(x)
+        px_y = math.floor(y)
         if self._corner_position == ImageWidget.CornerPosition.TOP_RIGHT:
-            x += 1
+            px_x += 1
         elif self._corner_position == ImageWidget.CornerPosition.BOTTOM_LEFT:
-            y += 1
+            px_y += 1
         elif self._corner_position == ImageWidget.CornerPosition.BOTTOM_RIGHT:
-            x += 1
-            y += 1
-        self._current_building_path.append(Point(int(x), int(y)))
+            px_x += 1
+            px_y += 1
+        self._current_building_path.append(Point(px_x, px_y))
         self.update()
 
     def _handle_auto_path_click(self, event: QMouseEvent, x: float, y: float) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
             return
-        px, py = int(x), int(y)
+        px, py = math.floor(x), math.floor(y)
         pixel_color = self._path_finder.get_pixel_color(px, py)
         if pixel_color != self._partition_color:
             logger.debug(
@@ -835,12 +892,29 @@ class ImageWidget(QWidget):
         self._auto_path_points = []
         self.update()
 
+    def _update_hover_from_screen_pos(self, pos_px: QPointF) -> tuple[int, int]:
+        img_pt = self.screen_to_image(pos_px)
+        px = math.floor(img_pt.x())
+        py = math.floor(img_pt.y())
+        if 0 <= px < self._image.width() and 0 <= py < self._image.height():
+            new_hover: QPoint | None = QPoint(px, py)
+        else:
+            new_hover = None
+
+        if new_hover != self._hover_pos:
+            self._hover_pos = new_hover
+            if new_hover is None:
+                self.hover_position_changed.emit(None, None)
+            else:
+                self.hover_position_changed.emit(new_hover.x(), new_hover.y())
+        return (px, py)
+
     @override
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.MiddleButton or (
             event.button() == Qt.MouseButton.LeftButton and self._space_held
         ):
-            self._pan_last_pos = event.position().toPoint()
+            self._pan_last_pos = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             event.accept()
             return
@@ -858,10 +932,10 @@ class ImageWidget(QWidget):
             self._undo_old_selected = list(self._selected_shapes)
 
         event.accept()
-        pos = event.position().toPoint()
-        x = pos.x() / self._zoom_factor
-        y = pos.y() / self._zoom_factor
-        shape = Rect(int(x), int(y))
+        img_pt = self.screen_to_image(event.position())
+        x = img_pt.x()
+        y = img_pt.y()
+        shape = Rect(math.floor(x), math.floor(y))
 
         if (shape.x, shape.y) not in self._cached_rects_dict and self._edit_mode not in (
             ImageWidget.EditMode.ADD_MANUAL_PATH,
@@ -888,33 +962,14 @@ class ImageWidget(QWidget):
             (event.buttons() & Qt.MouseButton.LeftButton) and self._space_held
         )
         if is_panning and self._pan_last_pos is not None:
-            scroll_area = self._partition_dialog._scroll_area
-            h_bar = scroll_area.horizontalScrollBar()
-            v_bar = scroll_area.verticalScrollBar()
-
-            pos = event.position().toPoint()
+            pos = event.position()
             delta = pos - self._pan_last_pos
-            h_bar.setValue(h_bar.value() - delta.x())
-            v_bar.setValue(v_bar.value() - delta.y())
-
+            self.pan_by_pixels(delta.x(), delta.y())
             self._pan_last_pos = pos
             event.accept()
             return
 
-        pos_f = event.position()
-        px = math.floor(pos_f.x() / self._zoom_factor)
-        py = math.floor(pos_f.y() / self._zoom_factor)
-        if 0 <= px < self._image.width() and 0 <= py < self._image.height():
-            new_hover: QPoint | None = QPoint(px, py)
-        else:
-            new_hover = None
-
-        if new_hover != self._hover_pos:
-            self._hover_pos = new_hover
-            if new_hover is None:
-                self.hover_position_changed.emit(None, None)
-            else:
-                self.hover_position_changed.emit(new_hover.x(), new_hover.y())
+        px, py = self._update_hover_from_screen_pos(event.position())
 
         if self._edit_mode != ImageWidget.EditMode.PAINT:
             event.ignore()
@@ -1125,17 +1180,12 @@ class PartitionDialog(QDialog):
         self._undo_stack = QUndoStack(self)
         self._image_widget = ImageWidget(self, image, shapes, partition.color or "")
 
-        self._scroll_area = QScrollArea()
-        self._scroll_area.setWidget(self._image_widget)
-        self._scroll_area.setWidgetResizable(False)
-        self._scroll_area.setBackgroundRole(QPalette.ColorRole.Dark)
-
         self._zoom_controller = ViewportZoomController(parent=self)
-        self._zoom_controller.set_viewport(self._scroll_area.viewport())
+        self._zoom_controller.set_viewport(self._image_widget)
         self._zoom_controller.zoom_by.connect(self._image_widget.zoom_by)
+        self._zoom_controller.pan_by.connect(self._image_widget._on_pan_by)
         self._zoom_controller.smart_zoom_requested.connect(self._image_widget.smart_zoom)
         self._zoom_controller.attach(self._image_widget)
-        self._zoom_controller.attach(self._scroll_area.viewport())
 
         self._list_widget = QListWidget()
         self._list_widget.setUniformItemSizes(True)
@@ -1301,7 +1351,7 @@ class PartitionDialog(QDialog):
 
     def _setup_layout(self, toolbar: QToolBar) -> None:
         image_list_layout = QHBoxLayout()
-        image_list_layout.addWidget(self._scroll_area, 1)
+        image_list_layout.addWidget(self._image_widget, 1)
         image_list_layout.addWidget(self._list_widget, 0)
 
         button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -1408,7 +1458,7 @@ class PartitionDialog(QDialog):
 
     @Slot()
     def _on_zoom_fit(self) -> None:
-        self._image_widget.zoom_fit(self._scroll_area.viewport().size())
+        self._image_widget.zoom_fit(self._image_widget.size())
 
     def _update_status_label(self) -> None:
         x, y = self._hover_coords
@@ -1753,14 +1803,9 @@ class PartitionDialog(QDialog):
 
         main_margins = self._main_layout.contentsMargins()
         row_margins = self._image_list_layout.contentsMargins()
-        scroll_frame = 2 * self._scroll_area.frameWidth()
-        v_bar_w = self._scroll_area.verticalScrollBar().sizeHint().width()
-        h_bar_h = self._scroll_area.horizontalScrollBar().sizeHint().height()
 
         non_image_w = (
             self._list_widget.sizeHint().width()
-            + scroll_frame
-            + v_bar_w
             + max(0, self._image_list_layout.spacing())
             + row_margins.left()
             + row_margins.right()
@@ -1773,9 +1818,7 @@ class PartitionDialog(QDialog):
             self._button_box.sizeHint().height(),
         )
         non_image_h = (
-            scroll_frame
-            + h_bar_h
-            + self._toolbar.sizeHint().height()
+            self._toolbar.sizeHint().height()
             + footer_h
             + 2 * max(0, self._main_layout.spacing())
             + row_margins.top()
