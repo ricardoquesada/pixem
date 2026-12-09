@@ -14,9 +14,12 @@ from typing import override
 
 from PySide6.QtCore import QEvent, QLineF, QPointF, QRectF, QSize, QSizeF, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QContextMenuEvent,
     QFocusEvent,
+    QFont,
+    QFontMetricsF,
     QImage,
     QKeyEvent,
     QMouseEvent,
@@ -107,6 +110,48 @@ def _format_dimension(value: float) -> str:
     if abs(value - rounded) < 1e-6:
         return str(rounded)
     return f"{value:.1f}".rstrip("0").rstrip(".")
+
+
+def _format_transform_hud_text(
+    mode_status: "Canvas.ModeStatus",
+    layer: Layer | None,
+    sel_offset: QPointF | None,
+    sel_pixel_size: QSizeF | None,
+    sel_rotation: float | None,
+) -> str | None:
+    """Formats the live numeric HUD readout for an active canvas transform.
+
+    Args:
+        mode_status: Current ``Canvas.ModeStatus`` interaction mode.
+        layer: Selected ``Layer`` being transformed, or None.
+        sel_offset: Preview top-left world position in mm, or None.
+        sel_pixel_size: Preview pixel size in mm/px, or None.
+        sel_rotation: Preview rotation in degrees, or None.
+
+    Returns:
+        Formatted HUD text for ``MOVING``, ``SCALING``, or ``ROTATING``,
+        or None when idle or inputs are missing.
+    """
+    if layer is None:
+        return None
+    if mode_status == Canvas.ModeStatus.MOVING:
+        if sel_offset is None:
+            return None
+        return f"X: {sel_offset.x():.1f}, Y: {sel_offset.y():.1f} mm"
+    if mode_status == Canvas.ModeStatus.SCALING:
+        if sel_pixel_size is None:
+            return None
+        w = layer.image.width() * sel_pixel_size.width()
+        h = layer.image.height() * sel_pixel_size.height()
+        return (
+            f"{w:.1f} × {h:.1f} mm  "
+            f"({sel_pixel_size.width():.2f}×{sel_pixel_size.height():.2f} mm/px)"
+        )
+    if mode_status == Canvas.ModeStatus.ROTATING:
+        if sel_rotation is None:
+            return None
+        return f"{round(sel_rotation) % 360}°"
+    return None
 
 
 def _center_rotation_transform(center: QPointF, angle_deg: float) -> QTransform:
@@ -504,6 +549,7 @@ class Canvas(QWidget):
         self._scale_anchor_type = Canvas.HandleType.NONE
         self._global_anchor = QPointF(0.0, 0.0)
         self._scale_unlocked_aspect = False
+        self._hud_cursor_px: QPointF | None = None
 
         self._cached_grid_visible = preferences.get_grid_visible()
         self._cached_grid_size = preferences.get_grid_size_mm()
@@ -1072,7 +1118,44 @@ class Canvas(QWidget):
         if self._snap_guide_x is not None or self._snap_guide_y is not None:
             self._draw_snap_guides(painter, scale)
 
+        if not isinstance(image, QImage) and show_handles:
+            hud_text = _format_transform_hud_text(
+                self._mode_status, selected_layer, sel_offset, sel_pixel_size, sel_rotation
+            )
+            if hud_text is not None and self._hud_cursor_px is not None:
+                self._draw_transform_hud(painter, hud_text, self._hud_cursor_px)
+
         painter.end()
+
+    def _draw_transform_hud(self, painter: QPainter, text: str, cursor_px: QPointF) -> None:
+        """Draws a floating translucent HUD pill near ``cursor_px`` in screen coords."""
+        painter.save()
+        painter.resetTransform()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        font = QFont(painter.font())
+        font.setPointSize(9)
+        font.setBold(False)
+        painter.setFont(font)
+        metrics = QFontMetricsF(font)
+        pad_x = 8.0
+        pad_y = 4.0
+        pill_w = metrics.horizontalAdvance(text) + 2.0 * pad_x
+        pill_h = metrics.height() + 2.0 * pad_y
+
+        margin = 6.0
+        max_x = max(margin, float(self.width()) - pill_w - margin)
+        max_y = max(margin, float(self.height()) - pill_h - margin)
+        pill_x = max(margin, min(cursor_px.x() + 16.0, max_x))
+        pill_y = max(margin, min(cursor_px.y() + 16.0, max_y))
+        pill_rect = QRectF(pill_x, pill_y, pill_w, pill_h)
+
+        painter.setPen(QPen(QColor(255, 255, 255, 70), 1.0))
+        painter.setBrush(QBrush(QColor(24, 24, 28, 220)))
+        painter.drawRoundedRect(pill_rect, 5.0, 5.0)
+        painter.setPen(QColor(255, 255, 255))
+        painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, text)
+        painter.restore()
 
     def _draw_selected_partition_overlay(self, painter: QPainter, layer: Layer) -> None:
         offset = layer.position
@@ -2122,10 +2205,24 @@ class Canvas(QWidget):
         else:
             super().keyReleaseEvent(event)
 
+    @property
+    def active_transform_hud_text(self) -> str | None:
+        """Live numeric HUD text during move, scale, or rotate, or None when idle."""
+        if self._state is None:
+            return None
+        selected_layer = self._state.selected_layer
+        sel_offset, sel_pixel_size, sel_rotation = self._compute_selected_layer_preview(
+            selected_layer
+        )
+        return _format_transform_hud_text(
+            self._mode_status, selected_layer, sel_offset, sel_pixel_size, sel_rotation
+        )
+
     @override
     def focusOutEvent(self, event: QFocusEvent) -> None:
         self._space_held = False
         self._pan_last_pos = None
+        self._hud_cursor_px = None
         if not self.cancel_active_interaction():
             self.unsetCursor()
         if self._quick_peek_pixel_active:
@@ -2151,6 +2248,7 @@ class Canvas(QWidget):
         self._position_preview_delta = QPointF(0.0, 0.0)
         self._rotation_preview = 0.0
         self._scale_unlocked_aspect = False
+        self._hud_cursor_px = None
         self._snap_guide_x = None
         self._snap_guide_y = None
         if not self._space_held:
@@ -2521,6 +2619,7 @@ class Canvas(QWidget):
                 self._active_handle = handle_type
                 self._mouse_start_coords = event.position()
                 self._mouse_start_world = pos_canvas
+                self._hud_cursor_px = event.position()
                 if handle_type == Canvas.HandleType.ROTATION:
                     self._mode_status = Canvas.ModeStatus.ROTATING
                     self._start_rotation = selected_layer.rotation
@@ -2530,6 +2629,7 @@ class Canvas(QWidget):
                     self._start_position = selected_layer.position
                     self._scale_anchor_type = self._SCALE_ANCHOR_MAP[handle_type]
                     self._global_anchor = handles[self._scale_anchor_type]
+                self.update()
                 return
 
         layer = self._get_layer_at_position(event.position())
@@ -2537,6 +2637,7 @@ class Canvas(QWidget):
             event.accept()
             self._mouse_start_coords = event.position()
             self._mouse_start_world = pos_canvas
+            self._hud_cursor_px = event.position()
             self._mode_status = Canvas.ModeStatus.MOVING
             if layer.uuid != self._state.selected_layer_uuid:
                 self.layer_selection_changed.emit(layer.uuid)
@@ -2679,6 +2780,7 @@ class Canvas(QWidget):
             event.accept()
             if not layer:
                 return
+            self._hud_cursor_px = event.position()
             delta_mm = self.screen_to_world(event.position()) - self._mouse_start_world
             candidate_pos = layer.position + delta_mm
             self._snap_guide_x = None
@@ -2689,10 +2791,12 @@ class Canvas(QWidget):
         elif self._mode_status == Canvas.ModeStatus.ROTATING:
             event.accept()
             if layer:
+                self._hud_cursor_px = event.position()
                 self._handle_drag_rotate(layer, event, scale)
         elif self._mode_status == Canvas.ModeStatus.SCALING:
             event.accept()
             if layer:
+                self._hud_cursor_px = event.position()
                 self._handle_drag_scale(layer, event, scale)
         else:
             self._update_hover_cursor(event.position())
@@ -2727,6 +2831,7 @@ class Canvas(QWidget):
         if not layer:
             self._mode_status = Canvas.ModeStatus.IDLE
             self._scale_unlocked_aspect = False
+            self._hud_cursor_px = None
             return
 
         status = self._mode_status
@@ -2761,6 +2866,7 @@ class Canvas(QWidget):
             self._state.set_layer_properties(layer, props)
 
         self._scale_unlocked_aspect = False
+        self._hud_cursor_px = None
         self._active_handle = Canvas.HandleType.NONE
         self._mouse_start_coords = QPointF(0.0, 0.0)
         self._mouse_start_world = QPointF(0.0, 0.0)
