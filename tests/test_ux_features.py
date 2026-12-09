@@ -75,6 +75,8 @@ class _HermeticPrefs(QObject):
         self._hoop_visible = True
         self._rulers_visible = True
         self._ruler_unit = "mm"
+        self._last_project_dir = ""
+        self._last_image_dir = ""
 
     def get_hoop_size(self) -> tuple[float, float]:
         return (5.0, 7.0)
@@ -180,6 +182,28 @@ class _HermeticPrefs(QObject):
 
     def get_delete_point_enabled(self) -> bool:
         return False
+
+    def get_last_project_dir(self) -> str:
+        return (
+            self._last_project_dir
+            if self._last_project_dir and os.path.isdir(self._last_project_dir)
+            else ""
+        )
+
+    def set_last_project_dir(self, directory: str) -> None:
+        if directory and os.path.isdir(directory):
+            self._last_project_dir = directory
+
+    def get_last_image_dir(self) -> str:
+        return (
+            self._last_image_dir
+            if self._last_image_dir and os.path.isdir(self._last_image_dir)
+            else ""
+        )
+
+    def set_last_image_dir(self, directory: str) -> None:
+        if directory and os.path.isdir(directory):
+            self._last_image_dir = directory
 
 
 def _make_sample_state() -> State:
@@ -1053,6 +1077,95 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
             )
             win._process_double_click_on_layer(text_layer.uuid)
         self.assertEqual(text_layer.text, "Hi")
+
+    def test_file_dialogs_remember_last_project_and_image_dirs(self) -> None:
+        win = MainWindow()
+        self.addCleanup(_cleanup_window, win)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            proj_dir = os.path.join(tmpdir, "proj_dir")
+            img_dir = os.path.join(tmpdir, "img_dir")
+            os.makedirs(proj_dir)
+            os.makedirs(img_dir)
+
+            proj_path = os.path.join(proj_dir, "design.pixemproj")
+            sample_state = _make_sample_state()
+            self.assertTrue(sample_state.save_to_filename(proj_path))
+
+            img_path = os.path.join(img_dir, "badge.png")
+            badge = QImage(4, 4, QImage.Format.Format_ARGB32)
+            badge.fill(QColor("#00aa88"))
+            badge.save(img_path, "PNG")
+
+            # 1. Opening a project via _on_file_open records last_project_dir.
+            with patch.object(
+                QFileDialog,
+                "getOpenFileName",
+                autospec=True,
+                return_value=(proj_path, "Pixem project (*.pixemproj)"),
+            ) as mock_open:
+                win._on_file_open()
+
+            self.assertEqual(mock_open.call_args.args[2], "")
+            self.assertEqual(self.prefs.get_last_project_dir(), proj_dir)
+
+            # 2. _on_layer_add_image prefers last_image_dir, falling back to proj_dir when unset.
+            with patch.object(
+                QFileDialog,
+                "getOpenFileName",
+                autospec=True,
+                return_value=(img_path, "Images (*.png)"),
+            ) as mock_add_img:
+                win._on_layer_add_image()
+
+            self.assertEqual(mock_add_img.call_args.args[2], proj_dir)
+            self.assertEqual(self.prefs.get_last_image_dir(), img_dir)
+
+            deadline = time.monotonic() + 3.0
+            while len(win._active_workers) > 0 and time.monotonic() < deadline:
+                QApplication.processEvents()
+                time.sleep(0.01)
+
+            # Subsequent _on_layer_add_image starts in last_image_dir.
+            with patch.object(
+                QFileDialog,
+                "getOpenFileName",
+                autospec=True,
+                return_value=("", ""),
+            ) as mock_add_img_again:
+                win._on_layer_add_image()
+            self.assertEqual(mock_add_img_again.call_args.args[2], img_dir)
+
+            # 3. _save_document_as on untitled doc starts in last_project_dir and updates it.
+            new_proj_dir = os.path.join(tmpdir, "saved_dir")
+            os.makedirs(new_proj_dir)
+            saved_proj = os.path.join(new_proj_dir, "saved.pixemproj")
+            untitled_doc = win._create_document(_make_sample_state(), None)
+            with patch.object(
+                QFileDialog,
+                "getSaveFileName",
+                autospec=True,
+                return_value=(saved_proj, "Pixem files (*.pixemproj)"),
+            ) as mock_save:
+                self.assertTrue(win._save_document_as(untitled_doc))
+
+            self.assertEqual(mock_save.call_args.args[2], proj_dir)
+            self.assertEqual(self.prefs.get_last_project_dir(), new_proj_dir)
+
+            # 4. _on_file_open with image updates last_image_dir, and starts in proj_dir.
+            with patch.object(
+                QFileDialog,
+                "getOpenFileName",
+                autospec=True,
+                return_value=(img_path, "All Supported Files (*)"),
+            ) as mock_open_img:
+                win._on_file_open()
+            self.assertEqual(mock_open_img.call_args.args[2], new_proj_dir)
+            self.assertEqual(self.prefs.get_last_image_dir(), img_dir)
+            deadline = time.monotonic() + 3.0
+            while len(win._active_workers) > 0 and time.monotonic() < deadline:
+                QApplication.processEvents()
+                time.sleep(0.01)
 
 
 if __name__ == "__main__":

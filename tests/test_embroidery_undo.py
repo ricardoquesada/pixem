@@ -129,6 +129,18 @@ class _FakePreferences(QObject):
     def set_active_file(self, filename: str | None) -> None:
         pass
 
+    def get_last_project_dir(self) -> str:
+        return ""
+
+    def set_last_project_dir(self, directory: str) -> None:
+        pass
+
+    def get_last_image_dir(self) -> str:
+        return ""
+
+    def set_last_image_dir(self, directory: str) -> None:
+        pass
+
 
 def _make_solid_layer(color: str = "#ff0000", w: int = 4, h: int = 4) -> Layer:
     image = QImage(w, h, QImage.Format.Format_ARGB32)

@@ -148,6 +148,18 @@ class _HermeticPrefs(QObject):
     def set_report_settings(self, settings: dict[str, object]) -> None:
         pass
 
+    def get_last_project_dir(self) -> str:
+        return ""
+
+    def set_last_project_dir(self, directory: str) -> None:
+        pass
+
+    def get_last_image_dir(self) -> str:
+        return ""
+
+    def set_last_image_dir(self, directory: str) -> None:
+        pass
+
 
 def _make_sample_state() -> State:
     state = State()

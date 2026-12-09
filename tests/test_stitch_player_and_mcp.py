@@ -145,6 +145,18 @@ class _HermeticPrefs(QObject):
     def set_active_file(self, filename: str | None) -> None:
         pass
 
+    def get_last_project_dir(self) -> str:
+        return ""
+
+    def set_last_project_dir(self, directory: str) -> None:
+        pass
+
+    def get_last_image_dir(self) -> str:
+        return ""
+
+    def set_last_image_dir(self, directory: str) -> None:
+        pass
+
 
 def _make_two_color_state() -> tuple[State, Layer]:
     """Create a 4x2 State with two 4-pixel partitions (Red & Blue) inside a 4x4 in hoop."""

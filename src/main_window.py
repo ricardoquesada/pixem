@@ -1781,14 +1781,33 @@ class MainWindow(QMainWindow):
                 lambda layer_obj: doc.state.add_layer(layer_obj),
             )
 
+    def _resolve_file_dialog_dir(self, *, prefer_image_dir: bool = False) -> str:
+        """Returns the best starting directory for open/save file dialogs."""
+        prefs = get_global_preferences()
+        proj_dir = (
+            os.path.dirname(self.state.project_filename)
+            if self.state and self.state.project_filename
+            else ""
+        )
+        candidates = (
+            (prefs.get_last_image_dir(), proj_dir, prefs.get_last_project_dir())
+            if prefer_image_dir
+            else (proj_dir, prefs.get_last_project_dir())
+        )
+        for candidate in candidates:
+            if candidate and os.path.isdir(candidate):
+                return candidate
+        return ""
+
     @Slot()
     def _on_file_open(self) -> None:
         """Slot for opening a project file or importing an image."""
         options = QFileDialog.Options()
+        start_dir = self._resolve_file_dialog_dir()
         filename, _ = QFileDialog.getOpenFileName(
             self,
             self.tr("Open File"),
-            "",
+            start_dir,
             self.tr(
                 "All Supported Files (*.pixemproj *.png *.jpg *.jpeg *.bmp *.webp *.gif);;"
                 "Pixem project (*.pixemproj);;All files (*)"
@@ -1796,6 +1815,12 @@ class MainWindow(QMainWindow):
             options=options,
         )
         if filename:
+            prefs = get_global_preferences()
+            parent_dir = os.path.dirname(filename)
+            if os.path.splitext(filename)[1].lower() == ".pixemproj":
+                prefs.set_last_project_dir(parent_dir)
+            else:
+                prefs.set_last_image_dir(parent_dir)
             self.open_file(filename)
         else:
             logger.warning("Could not open file. Invalid filename")
@@ -1828,8 +1853,15 @@ class MainWindow(QMainWindow):
 
     def _save_document_as(self, doc: Document) -> bool:
         """Prompts for a destination path and saves ``doc``."""
+        doc_dir = os.path.dirname(doc.state.project_filename) if doc.state.project_filename else ""
+        start_dir = (
+            doc_dir if doc_dir and os.path.isdir(doc_dir) else self._resolve_file_dialog_dir()
+        )
         filename, _ = QFileDialog.getSaveFileName(
-            self, self.tr("Save Project"), "", self.tr("Pixem files (*.pixemproj);;All files (*)")
+            self,
+            self.tr("Save Project"),
+            start_dir,
+            self.tr("Pixem files (*.pixemproj);;All files (*)"),
         )
         if not filename:
             return False
@@ -1844,6 +1876,8 @@ class MainWindow(QMainWindow):
                 self.tr("Could not save project to {}").format(filename),
             )
             return False
+
+        get_global_preferences().set_last_project_dir(os.path.dirname(filename))
 
         if doc is self.active_document:
             self._update_window_title()
@@ -2342,13 +2376,15 @@ class MainWindow(QMainWindow):
         """Slot to add a new image layer from a file."""
         if self.state is None:
             return
+        start_dir = self._resolve_file_dialog_dir(prefer_image_dir=True)
         file_name, _ = QFileDialog.getOpenFileName(
             self,
             self.tr("Open Image"),
-            "",
+            start_dir,
             self.tr("Images (*.png *.jpg *.jpeg *.bmp *.webp *.gif);;All files (*)"),
         )
         if file_name:
+            get_global_preferences().set_last_image_dir(os.path.dirname(file_name))
             try:
                 layer = ImageLayer(file_name)
             except ValueError:

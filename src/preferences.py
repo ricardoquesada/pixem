@@ -291,6 +291,34 @@ class Preferences(QObject):
         """Writes the current recent-files list to ``QSettings``."""
         self._settings.setValue("files/recent_files", self._recent_files)
 
+    def _get_existing_dir(self, key: str) -> str:
+        """Returns a persisted directory path for ``key`` if it still exists."""
+        raw = self._settings.value(key, defaultValue="")
+        if isinstance(raw, str) and raw and os.path.isdir(raw):
+            return raw
+        return ""
+
+    def _set_existing_dir(self, key: str, directory: str) -> None:
+        """Persists ``directory`` under ``key`` only when it points to an existing dir."""
+        if directory and os.path.isdir(directory):
+            self._settings.setValue(key, directory)
+
+    def get_last_project_dir(self) -> str:
+        """Returns the last-used project directory if it still exists, otherwise ``""``."""
+        return self._get_existing_dir("files/last_project_dir")
+
+    def set_last_project_dir(self, directory: str) -> None:
+        """Persists ``directory`` as the last-used project directory if it exists."""
+        self._set_existing_dir("files/last_project_dir", directory)
+
+    def get_last_image_dir(self) -> str:
+        """Returns the last-used image import directory if it still exists, otherwise ``""``."""
+        return self._get_existing_dir("files/last_image_dir")
+
+    def set_last_image_dir(self, directory: str) -> None:
+        """Persists ``directory`` as the last-used image import directory if it exists."""
+        self._set_existing_dir("files/last_image_dir", directory)
+
     def get_partition_foreground_color_name(self) -> str:
         """Returns the selected partition highlight hex color string."""
         return str(self._settings.value("partition/foreground_color", defaultValue="#800000ff"))

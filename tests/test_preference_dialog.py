@@ -315,6 +315,41 @@ class TestPreferenceDialog(unittest.TestCase):
                 self.assertIn(QColor(224, 224, 224).rgb(), pixels)
                 self.assertIn(QColor(196, 196, 196).rgb(), pixels)
 
+    def test_preferences_last_dirs_persistence_and_missing_sanitization(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ini_path = os.path.join(tmpdir, "prefs.ini")
+            proj_dir = os.path.join(tmpdir, "projects")
+            img_dir = os.path.join(tmpdir, "images")
+            os.makedirs(proj_dir)
+            os.makedirs(img_dir)
+            with patch.object(
+                preferences,
+                "QSettings",
+                autospec=True,
+                side_effect=lambda *args, **kwargs: QSettings(ini_path, QSettings.Format.IniFormat),
+            ):
+                prefs = preferences.Preferences()
+                self.assertEqual(prefs.get_last_project_dir(), "")
+                self.assertEqual(prefs.get_last_image_dir(), "")
+
+                prefs.set_last_project_dir(proj_dir)
+                prefs.set_last_image_dir(img_dir)
+                self.assertEqual(prefs.get_last_project_dir(), proj_dir)
+                self.assertEqual(prefs.get_last_image_dir(), img_dir)
+
+                # Nonexistent directories are ignored on write.
+                missing_dir = os.path.join(tmpdir, "does_not_exist")
+                prefs.set_last_project_dir(missing_dir)
+                prefs.set_last_image_dir(missing_dir)
+                self.assertEqual(prefs.get_last_project_dir(), proj_dir)
+                self.assertEqual(prefs.get_last_image_dir(), img_dir)
+
+                # Deleting a previously saved directory sanitizes get_* back to "".
+                os.rmdir(proj_dir)
+                os.rmdir(img_dir)
+                self.assertEqual(prefs.get_last_project_dir(), "")
+                self.assertEqual(prefs.get_last_image_dir(), "")
+
 
 if __name__ == "__main__":
     unittest.main()
