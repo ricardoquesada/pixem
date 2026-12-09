@@ -52,20 +52,52 @@ class McpBridge(QObject):
     def __init__(self):
         """Initializes the instance."""
         super().__init__()
+        self._pending_lock = threading.Lock()
+        self._pending_futures: set[Future[object]] = set()
+        self._shutting_down = False
 
-    async def call_main_thread(self, signal: Signal, *args: object) -> object:
+    def cancel_pending(self) -> None:
+        """Cancels all in-flight futures and rejects new dispatches during shutdown."""
+        with self._pending_lock:
+            self._shutting_down = True
+            pending = list(self._pending_futures)
+            self._pending_futures.clear()
+        for future in pending:
+            if not future.done():
+                future.set_exception(RuntimeError("MCP server is shutting down"))
+
+    def reset(self) -> None:
+        """Clears the shutting-down flag before starting the server thread."""
+        with self._pending_lock:
+            self._shutting_down = False
+
+    async def call_main_thread(
+        self,
+        signal: Signal,
+        *args: object,
+        timeout_s: float = 30.0,
+    ) -> object:
         """Dispatches a request signal to the Qt main thread and awaits its Future.
 
         Args:
             signal: Bridge Qt ``Signal`` whose final argument is a ``Future``.
             *args: Positional arguments forwarded before the ``Future``.
+            timeout_s: Maximum seconds to wait before aborting a stalled call.
 
         Returns:
             Result value resolved on ``future`` by the main-thread slot.
         """
         future: Future[object] = Future()
-        signal.emit(*args, future)
-        return await asyncio.wrap_future(future)
+        with self._pending_lock:
+            if self._shutting_down:
+                raise RuntimeError("MCP server is shutting down")
+            self._pending_futures.add(future)
+        try:
+            signal.emit(*args, future)
+            return await asyncio.wait_for(asyncio.wrap_future(future), timeout=timeout_s)
+        finally:
+            with self._pending_lock:
+                self._pending_futures.discard(future)
 
 
 class McpServerThread(QThread):
@@ -553,6 +585,7 @@ class McpServerThread(QThread):
             True if the thread is no longer running after waiting, False otherwise.
         """
         self._stop_requested.set()
+        self.bridge.cancel_pending()
         with self._server_lock:
             if self._uvicorn_server is not None:
                 self._uvicorn_server.should_exit = True
@@ -564,6 +597,7 @@ class McpServerThread(QThread):
     def run(self) -> None:
         if self._stop_requested.is_set():
             return
+        self.bridge.reset()
         logger.info("Starting MCP Server on port %s using Streamable HTTP...", self.port)
         import uvicorn
 
@@ -573,6 +607,7 @@ class McpServerThread(QThread):
             host=self.mcp.settings.host,
             port=self.mcp.settings.port,
             log_level=self.mcp.settings.log_level.lower(),
+            timeout_graceful_shutdown=1,
         )
         server = uvicorn.Server(config)
         with self._server_lock:

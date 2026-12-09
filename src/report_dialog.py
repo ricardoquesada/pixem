@@ -123,6 +123,7 @@ class EmbroideryReportDialog(QDialog):
 
         self._report_data: EmbroideryReportData | None = None
         self._report_data_key: tuple[Any, ...] | None = None
+        self._renderer: EmbroideryReportRenderer | None = None
 
         saved_settings = self._preferences.get_report_settings()
         self._setup_ui(saved_settings, default_origin_mode, default_snap_to_pec)
@@ -557,13 +558,14 @@ class EmbroideryReportDialog(QDialog):
             estimation=estimation,
         )
 
-    def current_options(self) -> ReportOptions:
-        """Return a snapshot of the currently selected ``ReportOptions``."""
-        return self._collect_options()
-
-    def report_data(self) -> EmbroideryReportData:
-        """Return the cached or refreshed ``EmbroideryReportData`` payload."""
-        return self._ensure_report_data()
+    def _get_renderer(
+        self, data: EmbroideryReportData, options: ReportOptions
+    ) -> EmbroideryReportRenderer:
+        if self._renderer is None:
+            self._renderer = EmbroideryReportRenderer(data, options)
+        else:
+            self._renderer.update_context(data, options)
+        return self._renderer
 
     def _ensure_report_data(self) -> EmbroideryReportData:
         options = self._collect_options()
@@ -596,7 +598,7 @@ class EmbroideryReportDialog(QDialog):
     @Slot(QPrinter)
     def _on_paint_requested(self, printer: QPrinter) -> None:
         data = self._ensure_report_data()
-        EmbroideryReportRenderer(data, self._current_options).render(printer)
+        self._get_renderer(data, self._current_options).render(printer)
 
     @Slot()
     def _sync_navigation_controls(self) -> None:
@@ -712,13 +714,17 @@ class EmbroideryReportDialog(QDialog):
         self._printer.setPageLayout(build_page_layout(options.paper_size, options.orientation))
         self._printer.setDocName(options.project_title)
 
+        prev_output_filename = self._printer.outputFileName()
+        prev_output_format = self._printer.outputFormat()
         print_dialog = QPrintDialog(self._printer, self)
         print_dialog.setMinMax(1, max(1, self._preview.pageCount()))
         if print_dialog.exec() != QDialog.DialogCode.Accepted:
+            self._printer.setOutputFileName(prev_output_filename)
+            self._printer.setOutputFormat(prev_output_format)
             return
 
         try:
-            EmbroideryReportRenderer(data, options).render(self._printer)
+            self._get_renderer(data, options).render(self._printer)
         except EmbroideryExportError as exc:
             QMessageBox.warning(self, self.tr("Print Failed"), str(exc))
         except (OSError, RuntimeError, ValueError) as exc:
@@ -729,6 +735,8 @@ class EmbroideryReportDialog(QDialog):
             )
         finally:
             self._printer.setPrintRange(QPrinter.PrintRange.AllPages)
+            self._printer.setOutputFileName(prev_output_filename)
+            self._printer.setOutputFormat(prev_output_format)
             self._preview.updatePreview()
             self._sync_navigation_controls()
 

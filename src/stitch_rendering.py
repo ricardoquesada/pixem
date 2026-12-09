@@ -103,26 +103,42 @@ def block_endpoints(
     block: ColorBlock,
 ) -> tuple[tuple[float, float] | None, tuple[float, float] | None]:
     """Return ``(first_stitch_pt, last_needle_stitch_pt)``, with ``None`` if absent."""
-    if isinstance(block, ColorBlock):
-        return block.endpoints
+    return block.endpoints
 
-    first_pt: tuple[float, float] | None = None
-    for run in block.runs:
-        if run.stitches:
-            first_stitch = run.stitches[0]
-            first_pt = (first_stitch.x_mm, first_stitch.y_mm)
-            break
 
+def _bounds_intersect(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+) -> bool:
+    """Return True when two axis-aligned ``(min_x, min_y, max_x, max_y)`` rects overlap."""
+    return not (a[2] < b[0] or a[0] > b[2] or a[3] < b[1] or a[1] > b[3])
+
+
+def _run_intersects_clip(
+    run: object,
+    clip_rect_mm: tuple[float, float, float, float],
+) -> tuple[bool, tuple[float, float] | None]:
+    """Return ``(intersects, last_pt)`` for one ``StitchRun`` against ``clip_rect_mm``."""
+    stitches = getattr(run, "stitches", ())
+    if not stitches:
+        return False, None
+    c_min_x, c_min_y, c_max_x, c_max_y = clip_rect_mm
+    min_x = math.inf
+    min_y = math.inf
+    max_x = -math.inf
+    max_y = -math.inf
     last_pt: tuple[float, float] | None = None
-    for run in reversed(block.runs):
-        for stitch in reversed(run.stitches):
-            if stitch.command == StitchCommand.STITCH:
-                last_pt = (stitch.x_mm, stitch.y_mm)
-                break
-        if last_pt is not None:
-            break
-
-    return first_pt, last_pt
+    for stitch in stitches:
+        if stitch.command in (StitchCommand.STITCH, StitchCommand.JUMP):
+            last_pt = (stitch.x_mm, stitch.y_mm)
+        min_x = min(min_x, stitch.x_mm)
+        max_x = max(max_x, stitch.x_mm)
+        min_y = min(min_y, stitch.y_mm)
+        max_y = max(max_y, stitch.y_mm)
+    intersects = math.isfinite(min_x) and not (
+        max_x < c_min_x or min_x > c_max_x or max_y < c_min_y or min_y > c_max_y
+    )
+    return intersects, last_pt
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,6 +308,7 @@ def extract_block_buckets(
     block: ColorBlock,
     selected_partition_uuid: str | None = None,
     max_stitches: int | None = None,
+    clip_rect_mm: tuple[float, float, float, float] | None = None,
 ) -> tuple[PrimitiveBucket, PrimitiveBucket, int, tuple[float, float] | None]:
     """Extract primary (un-dimmed) and dimmed primitives from one ColorBlock.
 
@@ -313,6 +330,13 @@ def extract_block_buckets(
             selected_partition_uuid is not None and run.partition_uuid != selected_partition_uuid
         )
         target = dimmed if is_dimmed else primary
+        if clip_rect_mm is not None and max_stitches is None:
+            intersects, run_last_pt = _run_intersects_clip(run, clip_rect_mm)
+            if not intersects:
+                if run_last_pt is not None:
+                    last_pt = run_last_pt
+                    last_bucket = target
+                continue
         prev_solid_pt: tuple[float, float] | None = None
         pending_trim_jump = run_idx > 0 and run.trim_before and last_pt is not None
         pending_trim_marker = pending_trim_jump
@@ -646,6 +670,7 @@ def draw_color_blocks(
     show_jumps: bool = False,
     min_stroke_mm: float = 0.0,
     draw_penetration_dots: bool | None = None,
+    clip_rect_mm: tuple[float, float, float, float] | None = None,
 ) -> None:
     """Render ordered ``ColorBlock`` items in Realistic or Technical stitch mode.
 
@@ -658,6 +683,8 @@ def draw_color_blocks(
         show_jumps: When True, draw dashed intra-block and cross-block jump lines.
         min_stroke_mm: Physical stroke floor in millimeters for high-DPI printing.
         draw_penetration_dots: Optional override passed to Technical rendering.
+        clip_rect_mm: Optional world-millimeter clip rectangle used to cull off-tile
+            blocks and runs during multi-page PDF printing, or None to draw all.
     """
     if not blocks:
         return
@@ -665,29 +692,47 @@ def draw_color_blocks(
     if mode == ViewMode.PIXEL:
         return
 
-    buckets: list[tuple[ColorBlock, PrimitiveBucket]] = []
+    padded_clip: tuple[float, float, float, float] | None = None
+    if clip_rect_mm is not None:
+        padded_clip = (
+            clip_rect_mm[0] - 1.0,
+            clip_rect_mm[1] - 1.0,
+            clip_rect_mm[2] + 1.0,
+            clip_rect_mm[3] + 1.0,
+        )
+
+    buckets: list[PrimitiveBucket] = []
     for block in blocks:
+        if padded_clip is not None:
+            b_bounds = block.bounds_mm
+            if b_bounds is not None and not _bounds_intersect(b_bounds, padded_clip):
+                continue
         primary, _dimmed, _emitted, _last_pt = extract_block_buckets(
-            block, selected_partition_uuid=None, max_stitches=None
+            block,
+            selected_partition_uuid=None,
+            max_stitches=None,
+            clip_rect_mm=padded_clip,
         )
-        buckets.append((block, primary))
-        draw_primitive_bucket(
-            painter=painter,
-            bucket=primary,
-            color=QColor(block.color_hex),
-            bg_color=bg_color,
-            view_mode=mode,
-            scale=scale_px_per_mm,
-            min_stroke_mm=min_stroke_mm,
-            draw_penetration_dots=draw_penetration_dots,
-        )
+        if show_jumps:
+            buckets.append(primary)
+        if primary.segments or primary.dot_points or primary.start_points or primary.trim_points:
+            draw_primitive_bucket(
+                painter=painter,
+                bucket=primary,
+                color=QColor(block.color_hex),
+                bg_color=bg_color,
+                view_mode=mode,
+                scale=scale_px_per_mm,
+                min_stroke_mm=min_stroke_mm,
+                draw_penetration_dots=draw_penetration_dots,
+            )
 
     if not show_jumps:
         return
 
     trim_jumps: list[tuple[tuple[float, float], tuple[float, float]]] = []
     trimless_jumps: list[tuple[tuple[float, float], tuple[float, float]]] = []
-    for _block, primary in buckets:
+    for primary in buckets:
         trimless_jumps.extend(primary.intra_jumps)
         trim_jumps.extend(primary.intra_trim_jumps)
 

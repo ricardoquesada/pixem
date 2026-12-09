@@ -486,6 +486,20 @@ class EmbroideryReportRenderer:
             )
         return self._ghost_qimage
 
+    def update_context(self, data: EmbroideryReportData, options: ReportOptions) -> None:
+        """Updates rendered data and options while preserving cached ghost silhouettes."""
+        if data is not self.data:
+            self.data = data
+            self._all_blocks = [entry.block for entry in data.blocks]
+            self._thumb_world_bounds_mm = self._compute_thumb_world_bounds()
+            self._ghost_qimage = None
+        self.options = options
+        self._view_mode = (
+            ViewMode.TECHNICAL_STITCH
+            if options.render_style == "technical"
+            else ViewMode.REALISTIC_STITCH
+        )
+
     def build_pages(self, paint_size_mm: tuple[float, float]) -> Sequence[PagePaintFn]:
         """Build ordered per-page paint callables for ``paint_size_mm``.
 
@@ -632,7 +646,8 @@ class EmbroideryReportRenderer:
             painter = QPainter()
             if not painter.begin(device):
                 raise EmbroideryExportError("Failed to initialize painter for report device.")
-            painter.end()
+            if not painter.end():
+                raise EmbroideryExportError("Failed to finalize report output device.")
             return
 
         page_indices = _resolve_page_indices(device, total_pages)
@@ -642,6 +657,7 @@ class EmbroideryReportRenderer:
         painter = QPainter()
         if not painter.begin(device):
             raise EmbroideryExportError("Failed to initialize painter for report device.")
+        ended = False
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             for emitted_idx, page_idx in enumerate(page_indices):
@@ -657,8 +673,12 @@ class EmbroideryReportRenderer:
                     dpi_y,
                     _pages=pages,
                 )
+            ended = painter.end()
         finally:
-            painter.end()
+            if not ended and painter.isActive():
+                painter.end()
+        if not ended:
+            raise EmbroideryExportError("Failed to finalize report output device.")
 
     def _paint_chrome(
         self,
@@ -1524,6 +1544,7 @@ class EmbroideryReportRenderer:
                 show_jumps=self.options.show_jump_stitches,
                 min_stroke_mm=_TEMPLATE_MIN_STROKE_MM,
                 draw_penetration_dots=False,
+                clip_rect_mm=tile.world_rect_mm,
             )
 
         _paint_mm_viewport(
@@ -1650,9 +1671,13 @@ class EmbroideryReportRenderer:
                 rotation_deg=angle_deg,
             )
 
-        # TOP compass label placed cleanly beside the arrowhead tip (stays inside
-        # bounds even if rotated).
+        # TOP compass label placed cleanly beside the arrowhead tip (flip to left side
+        # when origin sits near the tile's right edge).
         top_world = (top_arrow_mm[0] + 16.0, top_arrow_mm[1] + 1.4)
+        if not _tile_owns_world_point(tile, top_world[0], top_world[1], overlap_mm):
+            alt_world = (top_arrow_mm[0] - 16.0, top_arrow_mm[1] + 1.4)
+            if _tile_owns_world_point(tile, alt_world[0], alt_world[1], overlap_mm):
+                top_world = alt_world
         top_label = "TOP →" if tile.rotated_90 else "↑ TOP"
         _draw_pill_label(top_world, top_label, min_width_mm=12.0, color="#1f2937")
 

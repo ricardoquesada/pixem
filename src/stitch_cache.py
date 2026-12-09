@@ -465,6 +465,7 @@ class StitchPlanCache(QObject):
         self._layer_stitch_digests: dict[str, bytes] = {}
         self._last_world_fingerprint: tuple | None = None
         self._last_quick_header: tuple | None = None
+        self._layer_world_sigs: dict[str, tuple] = {}
         self._plan_dirty: bool = True
 
         self._generation_id: int = 0
@@ -529,10 +530,12 @@ class StitchPlanCache(QObject):
         self._layer_stitch_digests.clear()
         self._last_world_fingerprint = None
         self._last_quick_header = None
+        self._layer_world_sigs.clear()
         self._plan_dirty = True
 
         self._state = state
         if state is not None:
+            self._sync_layer_world_sigs(state)
             state.layer_added.connect(self._on_layer_changed)
             state.layer_removed.connect(self._on_layer_removed)
             state.layer_property_changed.connect(self._on_layer_property_changed)
@@ -585,7 +588,7 @@ class StitchPlanCache(QObject):
         for worker in pending_workers:
             worker.done_event.wait(timeout=2.0)
         for worker in pending_workers:
-            if worker in self._active_workers:
+            if worker in self._active_workers and worker.done_event.is_set():
                 self._active_workers.discard(worker)
                 release_main_thread_gc_guard()
         self.unbind_state()
@@ -595,6 +598,7 @@ class StitchPlanCache(QObject):
         self._layer_stitch_digests.clear()
         self._last_world_fingerprint = None
         self._last_quick_header = None
+        self._layer_world_sigs.clear()
         self._plan_dirty = True
         self._is_digitizing = False
 
@@ -777,24 +781,49 @@ class StitchPlanCache(QObject):
         for key in stale_keys:
             self._remove_tier2_key(key)
 
+    @staticmethod
+    def _layer_world_signature(layer: Layer) -> tuple:
+        props = layer.properties
+        return (
+            bool(props.visible),
+            props.opacity > 0.0,
+            round(float(props.position[0]), 6),
+            round(float(props.position[1]), 6),
+            int(props.rotation),
+            round(float(props.pixel_size[0]), 6),
+            round(float(props.pixel_size[1]), 6),
+        )
+
     def _compute_quick_header(self, state: State) -> tuple:
         """Returns an O(layers) header avoiding partition BLAKE2b hashing on clean reads."""
         hoop = (round(float(state.hoop_size[0]), 6), round(float(state.hoop_size[1]), 6))
         entries = []
         for layer in state.layers:
             props = layer.properties
+            ep = layer.embroidery_params
+            ep_tuple = (
+                ep.pull_compensation_mm,
+                ep.max_stitch_length_mm,
+                ep.fill_method,
+                ep.odd_pixel_angle_degrees,
+                ep.even_pixel_angle_degrees,
+                ep.min_jump_stitch_length_mm,
+                ep.fill_underlay,
+                ep.row_spacing_mm,
+                ep.cross_stitch_passes,
+            )
             route_len_sum = sum(len(part.route) for part in layer.partitions.values())
             entries.append(
                 (
                     layer.uuid,
                     bool(props.visible),
-                    round(float(props.opacity), 6),
+                    props.opacity > 0.0,
                     round(float(props.position[0]), 6),
                     round(float(props.position[1]), 6),
                     int(props.rotation),
                     round(float(props.pixel_size[0]), 6),
                     round(float(props.pixel_size[1]), 6),
-                    layer.embroidery_params,
+                    ep_tuple,
                     id(layer.partitions),
                     len(layer.partitions),
                     route_len_sum,
@@ -817,14 +846,9 @@ class StitchPlanCache(QObject):
         """
         if state is None or self._disposed or not shiboken6.isValid(state):
             return None
-        if self._state is None:
+        if self._state is not state:
             self.bind_state(state)
-        elif (
-            not self._plan_dirty
-            and not self._is_digitizing
-            and self._current_plan is not None
-            and state is self._state
-        ):
+        elif not self._plan_dirty and not self._is_digitizing and self._current_plan is not None:
             quick_header = self._compute_quick_header(state)
             if quick_header == self._last_quick_header:
                 return self._current_plan
@@ -993,6 +1017,7 @@ class StitchPlanCache(QObject):
         if self._current_plan is not None and world_fp == self._last_world_fingerprint:
             self._plan_dirty = False
             self._last_quick_header = self._compute_quick_header(state)
+            self._sync_layer_world_sigs(state)
             if (
                 was_digitizing
                 and not self._is_digitizing
@@ -1023,6 +1048,7 @@ class StitchPlanCache(QObject):
         self._layer_stitch_digests = compute_plan_layer_stitch_digests(plan)
         self._last_world_fingerprint = world_fp
         self._last_quick_header = self._compute_quick_header(state)
+        self._sync_layer_world_sigs(state)
         self._plan_dirty = False
         self._prune_stale_block_tier2(state, plan)
         if emit_signal and not self._disposed and shiboken6.isValid(self):
@@ -1124,9 +1150,15 @@ class StitchPlanCache(QObject):
         if not self._disposed and shiboken6.isValid(self):
             self.digitization_finished.emit()
 
+    def _sync_layer_world_sigs(self, state: State) -> None:
+        self._layer_world_sigs = {
+            layer.uuid: self._layer_world_signature(layer) for layer in state.layers
+        }
+
     def _invalidate_layer_world_and_tier2(self, layer: Layer) -> None:
         self._last_world_fingerprint = None
         self._plan_dirty = True
+        self._layer_world_sigs[layer.uuid] = self._layer_world_signature(layer)
         self.invalidate_tier2(layer.uuid)
 
     @Slot(Layer)
@@ -1136,12 +1168,16 @@ class StitchPlanCache(QObject):
     @Slot(Layer)
     def _on_layer_removed(self, layer: Layer) -> None:
         self._tier1_cache.pop(layer.uuid, None)
+        self._layer_world_sigs.pop(layer.uuid, None)
         self._invalidate_layer_world_and_tier2(layer)
 
     @Slot(Layer)
     def _on_layer_property_changed(self, layer: Layer) -> None:
-        # World transform or pixel size changed; Tier-1 fingerprint determines whether
-        # re-digitization is actually required (position/rotation stay Tier-1 hits).
+        # Name and non-zero opacity edits do not affect stitch geometry or Tier-2 tiles.
+        sig = self._layer_world_signature(layer)
+        prev_sig = self._layer_world_sigs.get(layer.uuid)
+        if prev_sig is not None and sig == prev_sig:
+            return
         self._invalidate_layer_world_and_tier2(layer)
 
     @Slot(Layer, object)
