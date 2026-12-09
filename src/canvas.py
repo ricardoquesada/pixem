@@ -2077,6 +2077,21 @@ class Canvas(QWidget):
                 self._state.selected_layer, sign_x * step, sign_y * step
             )
             event.accept()
+        elif (
+            key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace)
+            and self._mode_status == Canvas.ModeStatus.IDLE
+            and not (
+                event.modifiers()
+                & (
+                    Qt.KeyboardModifier.ControlModifier
+                    | Qt.KeyboardModifier.AltModifier
+                    | Qt.KeyboardModifier.ShiftModifier
+                )
+            )
+            and self._state.selected_layer is not None
+        ):
+            self._state.delete_layer(self._state.selected_layer)
+            event.accept()
         else:
             super().keyPressEvent(event)
 

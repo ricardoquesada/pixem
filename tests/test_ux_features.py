@@ -1280,6 +1280,111 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
 
         self.assertEqual(state.layers[1].name, "Pixel Embroidery Rocks…")
 
+    def test_delete_backspace_shortcuts_and_selection_aware_qactions(self) -> None:
+        win = MainWindow()
+        self.addCleanup(_cleanup_window, win)
+        state = State()
+        state.hoop_size = (5.0, 7.0)
+        img = QImage(4, 2, QImage.Format.Format_ARGB32)
+        img.fill(QColor("#00000000"))
+        for x in range(4):
+            img.setPixelColor(x, 0, QColor("#ff0000"))
+            img.setPixelColor(x, 1, QColor("#0044ff"))
+        img_layer = ImageLayer(img)
+        img_layer.properties = LayerProperties(
+            name="Hero", position=(20.0, 20.0), pixel_size=(3.0, 3.0)
+        )
+        img_layer.create_partitions(QColor(0, 0, 0, 0))
+        state.add_layer(img_layer)
+        state.undo_stack.clear()
+        doc = win._create_document(state)
+        QApplication.processEvents()
+
+        # Verify no window-wide Delete/Backspace shortcut is attached to delete actions.
+        self.assertTrue(win._delete_layer_action.shortcut().isEmpty())
+        self.assertTrue(win._delete_partition_action.shortcut().isEmpty())
+
+        # With an ImageLayer selected but no partition selected yet:
+        self.assertTrue(win._delete_layer_action.isEnabled())
+        self.assertTrue(win._duplicate_layer_action.isEnabled())
+        self.assertTrue(win._fit_to_hoop_action.isEnabled())
+        self.assertTrue(win._flip_horizontal_action.isEnabled())
+        self.assertTrue(win._flip_vertical_action.isEnabled())
+        self.assertTrue(win._edit_layer_pixels_action.isEnabled())
+        self.assertTrue(win._reorder_partitions_action.isEnabled())
+        self.assertFalse(win._edit_partition_action.isEnabled())
+        self.assertFalse(win._delete_partition_action.isEnabled())
+        self.assertTrue(all(a.isEnabled() for a in win._align_actions.values()))
+
+        # Selecting a partition enables edit/delete partition actions.
+        win._partition_list.setCurrentRow(0)
+        QApplication.processEvents()
+        self.assertTrue(win._edit_partition_action.isEnabled())
+        self.assertTrue(win._delete_partition_action.isEnabled())
+
+        # Deselecting partition disables edit/delete partition while reorder stays enabled.
+        win._partition_list.setCurrentItem(None)
+        QApplication.processEvents()
+        self.assertTrue(win._reorder_partitions_action.isEnabled())
+        self.assertFalse(win._edit_partition_action.isEnabled())
+        self.assertFalse(win._delete_partition_action.isEnabled())
+
+        # Re-select partition and delete it with Backspace on _partition_list (undoable).
+        win._partition_list.setCurrentRow(0)
+        QApplication.processEvents()
+        self.assertTrue(win._delete_partition_action.isEnabled())
+        before_parts = len(state.layers[0].partitions)
+        _send_key(win._partition_list, QKeyEvent.Type.KeyPress, Qt.Key.Key_Backspace)
+        self.assertEqual(len(state.layers[0].partitions), before_parts - 1)
+        state.undo_stack.undo()
+        self.assertEqual(len(state.layers[0].partitions), before_parts)
+
+        # Delete selected layer via Canvas Delete key & undo; modifier skips deletion.
+        _send_key(
+            doc.canvas,
+            QKeyEvent.Type.KeyPress,
+            Qt.Key.Key_Delete,
+            Qt.KeyboardModifier.ControlModifier,
+        )
+        self.assertEqual(len(state.layers), 1)
+        _send_key(doc.canvas, QKeyEvent.Type.KeyPress, Qt.Key.Key_Delete)
+        self.assertEqual(len(state.layers), 0)
+        self.assertFalse(win._delete_layer_action.isEnabled())
+        self.assertFalse(win._duplicate_layer_action.isEnabled())
+        self.assertFalse(win._fit_to_hoop_action.isEnabled())
+        self.assertFalse(win._flip_horizontal_action.isEnabled())
+        self.assertFalse(win._flip_vertical_action.isEnabled())
+        self.assertFalse(win._edit_layer_pixels_action.isEnabled())
+        self.assertFalse(win._reorder_partitions_action.isEnabled())
+        self.assertFalse(win._edit_partition_action.isEnabled())
+        self.assertFalse(win._delete_partition_action.isEnabled())
+        self.assertFalse(win._property_editor.isEnabled())
+        self.assertFalse(win._embroidery_params_editor.isEnabled())
+        self.assertFalse(any(a.isEnabled() for a in win._align_actions.values()))
+
+        state.undo_stack.undo()
+        self.assertEqual(len(state.layers), 1)
+
+        # Delete selected layer via _layer_list Backspace & undo; TextLayer disables pixel edit.
+        win._layer_list.setCurrentRow(0)
+        _send_key(win._layer_list, QKeyEvent.Type.KeyPress, Qt.Key.Key_Backspace)
+        self.assertEqual(len(state.layers), 0)
+        state.undo_stack.undo()
+        self.assertEqual(len(state.layers), 1)
+
+        text_layer = TextLayer("HI", ":/fonts/petscii-charset.bin", "#ffffff")
+        state.add_layer(text_layer)
+        QApplication.processEvents()
+        self.assertTrue(win._delete_layer_action.isEnabled())
+        self.assertFalse(win._edit_layer_pixels_action.isEnabled())
+
+        # Backspace inside _name_edit edits text instead of deleting the selected layer.
+        win._name_edit.setText("Banner")
+        win._name_edit.setCursorPosition(len("Banner"))
+        _send_key(win._name_edit, QKeyEvent.Type.KeyPress, Qt.Key.Key_Backspace)
+        self.assertEqual(win._name_edit.text(), "Banne")
+        self.assertEqual(len(state.layers), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

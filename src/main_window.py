@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, override
 
 from coloraide import Color
 from PySide6.QtCore import (
+    QEvent,
     QMimeData,
     QObject,
     QPoint,
@@ -44,6 +45,7 @@ from PySide6.QtGui import (
     QGuiApplication,
     QIcon,
     QImage,
+    QKeyEvent,
     QKeySequence,
     QPalette,
     QPixmap,
@@ -867,6 +869,7 @@ class MainWindow(QMainWindow):
         self._layer_list.itemDoubleClicked.connect(self._on_layer_item_double_clicked)
         self._layer_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self._layer_list.customContextMenuRequested.connect(self._on_layer_list_context_menu)
+        self._layer_list.installEventFilter(self)
         self._layers_dock = QDockWidget(self.tr("Layers"), self)
         self._layers_dock.setObjectName("layers_dock")
         self._layers_dock.setWidget(self._layer_list)
@@ -882,6 +885,7 @@ class MainWindow(QMainWindow):
         self._partition_list.customContextMenuRequested.connect(
             self._on_partition_list_context_menu
         )
+        self._partition_list.installEventFilter(self)
         self._partitions_dock = QDockWidget(self.tr("Partitions"), self)
         self._partitions_dock.setObjectName("partitions_dock")
         self._partitions_dock.setWidget(self._partition_list)
@@ -1252,8 +1256,14 @@ class MainWindow(QMainWindow):
         self._recent_menu.setEnabled(len(recent_files) > 0)
 
     def _update_qactions(self):
-        """Enables or disables QActions based on whether a project is open."""
+        """Enables or disables QActions based on open project and selection state."""
         enabled = self.state is not None
+        selected_layer = self.state.selected_layer if (enabled and self.state is not None) else None
+        layer_selected = (
+            enabled and self._layer_list.currentItem() is not None and selected_layer is not None
+        )
+        has_partitions = layer_selected and len(selected_layer.partitions) > 0
+        partition_selected = layer_selected and selected_layer.selected_partition is not None
 
         self._save_action.setEnabled(enabled)
         self._save_as_action.setEnabled(enabled)
@@ -1266,11 +1276,11 @@ class MainWindow(QMainWindow):
 
         self._add_text_layer_action.setEnabled(enabled)
         self._add_image_layer_action.setEnabled(enabled)
-        self._delete_layer_action.setEnabled(enabled)
-        self._duplicate_layer_action.setEnabled(enabled)
-        self._fit_to_hoop_action.setEnabled(enabled)
+        self._delete_layer_action.setEnabled(layer_selected)
+        self._duplicate_layer_action.setEnabled(layer_selected)
+        self._fit_to_hoop_action.setEnabled(layer_selected)
 
-        self._edit_partition_action.setEnabled(enabled)
+        self._edit_partition_action.setEnabled(partition_selected)
 
         self._zoom_in_action.setEnabled(enabled)
         self._zoom_out_action.setEnabled(enabled)
@@ -1286,27 +1296,24 @@ class MainWindow(QMainWindow):
         self._play_pause_stitch_action.setEnabled(enabled)
 
         for action in self._align_actions.values():
-            action.setEnabled(enabled)
+            action.setEnabled(layer_selected)
 
         # Not really actions, but should be disabled anyway
         self._layer_list.setEnabled(enabled)
         self._partition_list.setEnabled(enabled)
-        self._reorder_partitions_action.setEnabled(enabled)
-        self._delete_partition_action.setEnabled(enabled)
+        self._reorder_partitions_action.setEnabled(has_partitions)
+        self._delete_partition_action.setEnabled(partition_selected)
 
         # Only enable property editors if a layer is selected
-        layer_selected = enabled and self._layer_list.currentItem() is not None
         self._property_editor.setEnabled(layer_selected)
         self._embroidery_params_editor.setEnabled(layer_selected)
         self._flip_horizontal_action.setEnabled(layer_selected)
         self._flip_vertical_action.setEnabled(layer_selected)
 
         # Only enable Edit Pixels if an ImageLayer is selected
-        is_image_layer = False
-        if layer_selected and self.state:
-            layer = self.state.selected_layer
-            is_image_layer = isinstance(layer, ImageLayer)
-        self._edit_layer_pixels_action.setEnabled(is_image_layer)
+        self._edit_layer_pixels_action.setEnabled(
+            layer_selected and isinstance(selected_layer, ImageLayer)
+        )
 
         self._sync_view_mode_actions(self.active_document)
         self._update_zoom_status_label()
@@ -1777,6 +1784,26 @@ class MainWindow(QMainWindow):
 
         self._gc_scheduler.stop()
         super().closeEvent(event)
+
+    @override
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """Handles Delete/Backspace shortcuts scoped to the Layers and Partitions lists."""
+        if (
+            event.type() == QEvent.Type.KeyPress
+            and isinstance(event, QKeyEvent)
+            and event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace)
+            and not (
+                event.modifiers()
+                & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+            )
+        ):
+            if watched is self._layer_list:
+                self._on_layer_delete()
+                return True
+            if watched is self._partition_list:
+                self._on_partition_delete()
+                return True
+        return super().eventFilter(watched, event)
 
     @Slot()
     def _on_new_project(self) -> None:
@@ -2458,6 +2485,8 @@ class MainWindow(QMainWindow):
     @Slot()
     def _on_layer_delete(self) -> None:
         """Slot to delete the currently selected layer."""
+        if self.state is None:
+            return
         selected_items = self._layer_list.selectedItems()
         layer = self.state.selected_layer
 
@@ -2652,6 +2681,7 @@ class MainWindow(QMainWindow):
             # This prevents ValueErrors if the UI is out of sync with the model
             selected_layer.selected_partition_uuid = new_uuid
 
+        self._update_qactions()
         if self.canvas:
             self.canvas.update()
         self.update()
@@ -3274,6 +3304,7 @@ class MainWindow(QMainWindow):
 
         self._refresh_active_stitch_plan()
         self._update_statusbar()
+        self._update_qactions()
         if self.canvas:
             self.canvas.recalculate_fixed_size()
         self.update()
@@ -3304,6 +3335,7 @@ class MainWindow(QMainWindow):
         # by _on_layer_current_item_changed
         self._refresh_active_stitch_plan()
         self._update_statusbar()
+        self._update_qactions()
         if self.canvas:
             self.canvas.recalculate_fixed_size()
         self.update()
@@ -3324,6 +3356,7 @@ class MainWindow(QMainWindow):
         # because a "_on_layer_current_item_changed" should be triggered by "_layer_list.takeItem()"
 
         self._update_statusbar()
+        self._update_qactions()
         if self.canvas:
             self.canvas.recalculate_fixed_size()
             self.canvas.update()
