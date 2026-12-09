@@ -157,10 +157,8 @@ class TestPixelEditor(unittest.TestCase):
         widget = dialog._image_widget
         widget.set_tool(PixelImageWidget.Tool.PENCIL)
         widget.set_active_color(QColor("green"))
-        zoom = widget.zoom_factor
-
-        start = QPointF(0.5 * zoom, 0.5 * zoom)
-        end = QPointF(3.5 * zoom, 3.5 * zoom)
+        start = widget.image_to_screen(QPointF(0.5, 0.5))
+        end = widget.image_to_screen(QPointF(3.5, 3.5))
         _send_mouse_event(
             widget,
             QMouseEvent.Type.MouseButtonPress,
@@ -206,7 +204,7 @@ class TestPixelEditor(unittest.TestCase):
         dialog._zoom_reset_action.trigger()
         self.assertAlmostEqual(widget.zoom_factor, initial_zoom)
 
-        hover_pos = QPointF(2.5 * widget.zoom_factor, 1.5 * widget.zoom_factor)
+        hover_pos = widget.image_to_screen(QPointF(2.5, 1.5))
         _send_mouse_event(
             widget,
             QMouseEvent.Type.MouseMove,

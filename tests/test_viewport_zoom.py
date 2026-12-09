@@ -17,6 +17,7 @@ from PySide6.QtCore import QObject, QPoint, QPointF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QImage,
+    QMouseEvent,
     QNativeGestureEvent,
     QPointingDevice,
     QWheelEvent,
@@ -180,6 +181,7 @@ def _send_native_gesture(
     gesture_type: Qt.NativeGestureType,
     local_pos: QPointF,
     value: float = 0.0,
+    delta: QPointF | None = None,
 ) -> None:
     dev = QPointingDevice.primaryPointingDevice()
     event = QNativeGestureEvent(
@@ -190,7 +192,7 @@ def _send_native_gesture(
         local_pos,
         local_pos,
         value,
-        QPointF(0.0, 0.0),
+        delta if delta is not None else QPointF(0.0, 0.0),
         0,
     )
     QApplication.sendEvent(target, event)
@@ -769,29 +771,27 @@ class TestDialogZoomAndMainWindowPill(unittest.TestCase):
         self.addCleanup(dialog.close)
         QApplication.processEvents()
 
-        viewport = dialog._scroll_area.viewport()
+        viewport = dialog._image_widget
         anchor = QPointF(140.0, 120.0)
-        old_zoom = dialog._image_widget._zoom_factor
+        old_zoom = viewport.zoom_factor
         self.assertEqual(old_zoom, PAINT_SCALE_FACTOR)
 
-        widget_anchor_before = anchor - QPointF(dialog._image_widget.pos())
-        px_before = widget_anchor_before.x() / old_zoom
-        py_before = widget_anchor_before.y() / old_zoom
+        img_anchor_before = viewport.screen_to_image(anchor)
 
         _send_native_gesture(viewport, Qt.NativeGestureType.BeginNativeGesture, anchor, 0.0)
         _send_native_gesture(viewport, Qt.NativeGestureType.ZoomNativeGesture, anchor, 0.4)
         _send_native_gesture(viewport, Qt.NativeGestureType.EndNativeGesture, anchor, 0.0)
         QApplication.processEvents()
 
-        new_zoom = dialog._image_widget._zoom_factor
+        new_zoom = viewport.zoom_factor
         self.assertGreater(new_zoom, old_zoom)
-        widget_anchor_after = anchor - QPointF(dialog._image_widget.pos())
-        self.assertLess(abs((widget_anchor_after.x() / new_zoom - px_before) * new_zoom), 2.0)
-        self.assertLess(abs((widget_anchor_after.y() / new_zoom - py_before) * new_zoom), 2.0)
+        img_anchor_after = viewport.screen_to_image(anchor)
+        self.assertLess(abs((img_anchor_after.x() - img_anchor_before.x()) * new_zoom), 2.0)
+        self.assertLess(abs((img_anchor_after.y() - img_anchor_before.y()) * new_zoom), 2.0)
 
-        # SmartZoom resets back to PAINT_SCALE_FACTOR
+        # SmartZoom resets back to PAINT_SCALE_FACTOR while keeping anchor stable
         _send_native_gesture(viewport, Qt.NativeGestureType.SmartZoomNativeGesture, anchor)
-        self.assertAlmostEqual(dialog._image_widget._zoom_factor, PAINT_SCALE_FACTOR)
+        self.assertAlmostEqual(viewport.zoom_factor, PAINT_SCALE_FACTOR)
 
     def test_pixel_editor_dialog_pinch_and_ctrl_wheel(self) -> None:
         img = QImage(32, 32, QImage.Format.Format_ARGB32)
@@ -802,23 +802,153 @@ class TestDialogZoomAndMainWindowPill(unittest.TestCase):
         self.addCleanup(dialog.close)
         QApplication.processEvents()
 
-        viewport = dialog._scroll_area.viewport()
+        viewport = dialog._image_widget
         anchor = QPointF(130.0, 110.0)
-        old_zoom = dialog._image_widget._zoom_factor
+        old_zoom = viewport.zoom_factor
         self.assertEqual(old_zoom, 16.0)
 
-        widget_anchor_before = anchor - QPointF(dialog._image_widget.pos())
-        px_before = widget_anchor_before.x() / old_zoom
+        img_anchor_before = viewport.screen_to_image(anchor)
 
         _send_native_gesture(viewport, Qt.NativeGestureType.ZoomNativeGesture, anchor, 0.35)
         QApplication.processEvents()
-        new_zoom = dialog._image_widget._zoom_factor
+        new_zoom = viewport.zoom_factor
         self.assertGreater(new_zoom, old_zoom)
-        widget_anchor_after = anchor - QPointF(dialog._image_widget.pos())
-        self.assertLess(abs((widget_anchor_after.x() / new_zoom - px_before) * new_zoom), 2.0)
+        img_anchor_after = viewport.screen_to_image(anchor)
+        self.assertLess(abs((img_anchor_after.x() - img_anchor_before.x()) * new_zoom), 2.0)
+        self.assertLess(abs((img_anchor_after.y() - img_anchor_before.y()) * new_zoom), 2.0)
 
-        _send_ctrl_wheel(dialog._image_widget, widget_anchor_after, -120)
-        self.assertLess(dialog._image_widget._zoom_factor, new_zoom)
+        _send_ctrl_wheel(viewport, anchor, -120)
+        self.assertLess(viewport.zoom_factor, new_zoom)
+
+    def test_editor_free_camera_pan_small_sprite_wheel_native_middle_and_recenter(self) -> None:
+        small_img = QImage(8, 8, QImage.Format.Format_ARGB32)
+        small_img.fill(QColor("#cc3311"))
+        partition = Partition([Rect(0, 0)], name="Red", color="#cc3311")
+
+        # Unit coverage for ViewportCamera2D and wheel_event_pan_delta
+        cam = viewport_zoom.ViewportCamera2D(
+            zoom=16.0, min_zoom=4.0, max_zoom=64.0, content_w=8.0, content_h=8.0
+        )
+        self.assertEqual(cam.view_center, QPointF(4.0, 4.0))
+        cam.set_zoom(32.0, 400.0, 300.0, 8.0, 8.0, QPointF(120.0, 90.0))
+        pinned = cam.screen_to_image(QPointF(120.0, 90.0), 400.0, 300.0)
+        expected_before = viewport_zoom.ViewportCamera2D(16.0, 4.0, 64.0, 8.0, 8.0).screen_to_image(
+            QPointF(120.0, 90.0), 400.0, 300.0
+        )
+        self.assertAlmostEqual(pinned.x(), expected_before.x(), places=6)
+        self.assertAlmostEqual(pinned.y(), expected_before.y(), places=6)
+
+        for dlg, widget in (
+            (pd := PartitionDialog(small_img, partition), pd._image_widget),
+            (ped := PixelEditorDialog(small_img), ped._image_widget),
+        ):
+            dlg.resize(500, 400)
+            dlg.show()
+            self.addCleanup(dlg.close)
+            QApplication.processEvents()
+
+            # Sprite starts centered at (w/2, h/2) even inside a huge viewport
+            self.assertEqual(widget.view_center, QPointF(4.0, 4.0))
+
+            # 1. Middle-drag from outside the sprite on the desk backdrop pans freely
+            desk_pos = QPointF(10.0, 10.0)
+            QApplication.sendEvent(
+                widget,
+                QMouseEvent(
+                    QMouseEvent.Type.MouseButtonPress,
+                    desk_pos,
+                    desk_pos,
+                    Qt.MouseButton.MiddleButton,
+                    Qt.MouseButton.MiddleButton,
+                    Qt.KeyboardModifier.NoModifier,
+                ),
+            )
+            QApplication.sendEvent(
+                widget,
+                QMouseEvent(
+                    QMouseEvent.Type.MouseMove,
+                    QPointF(50.0, 30.0),
+                    QPointF(50.0, 30.0),
+                    Qt.MouseButton.NoButton,
+                    Qt.MouseButton.MiddleButton,
+                    Qt.KeyboardModifier.NoModifier,
+                ),
+            )
+            QApplication.sendEvent(
+                widget,
+                QMouseEvent(
+                    QMouseEvent.Type.MouseButtonRelease,
+                    QPointF(50.0, 30.0),
+                    QPointF(50.0, 30.0),
+                    Qt.MouseButton.MiddleButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                ),
+            )
+            self.assertLess(widget.view_center.x(), 4.0)
+            self.assertLess(widget.view_center.y(), 4.0)
+            self.assertEqual(dlg.undo_stack.count(), 0)
+
+            # 2. PanNativeGesture pans smoothly
+            c_before = widget.view_center
+            _send_native_gesture(
+                widget,
+                Qt.NativeGestureType.PanNativeGesture,
+                QPointF(100.0, 100.0),
+                0.0,
+                delta=QPointF(-32.0, -16.0),
+            )
+            self.assertGreater(widget.view_center.x(), c_before.x())
+            self.assertGreater(widget.view_center.y(), c_before.y())
+
+            # 3. Wheel pan (and Shift+Wheel horizontal pan) moves camera without Ctrl
+            c_before_wheel = widget.view_center
+            wheel_ev = QWheelEvent(
+                QPointF(widget.width() * 0.5, widget.height() * 0.5),
+                QPointF(widget.width() * 0.5, widget.height() * 0.5),
+                QPoint(0, 0),
+                QPoint(0, -120),
+                Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+                Qt.ScrollPhase.NoScrollPhase,
+                False,
+            )
+            QApplication.sendEvent(widget, wheel_ev)
+            self.assertGreater(widget.view_center.y(), c_before_wheel.y())
+
+            # 4. Left click outside top-left edge in desk backdrop does NOT falsely paint/hit (0, 0)
+            outside_pos = widget.image_to_screen(QPointF(-0.3, -0.3))
+            QApplication.sendEvent(
+                widget,
+                QMouseEvent(
+                    QMouseEvent.Type.MouseButtonPress,
+                    outside_pos,
+                    outside_pos,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                ),
+            )
+            QApplication.sendEvent(
+                widget,
+                QMouseEvent(
+                    QMouseEvent.Type.MouseButtonRelease,
+                    outside_pos,
+                    outside_pos,
+                    Qt.MouseButton.LeftButton,
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                ),
+            )
+            self.assertEqual(dlg.undo_stack.count(), 0)
+
+            # 5. zoom_reset() & zoom_fit() recenter the camera on (4.0, 4.0)
+            widget.zoom_in()
+            widget.zoom_reset()
+            self.assertEqual(widget.view_center, QPointF(4.0, 4.0))
+            widget.pan_by_pixels(40.0, 20.0)
+            widget.zoom_fit()
+            self.assertEqual(widget.view_center, QPointF(4.0, 4.0))
 
     def test_report_dialog_preview_pinch_and_smart_zoom(self) -> None:
         state = _make_sample_state()

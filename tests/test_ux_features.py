@@ -424,7 +424,7 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
         img = QImage(64, 64, QImage.Format.Format_ARGB32)
         img.fill(QColor("#ff0000"))
 
-        # 1. PartitionDialog Space+LeftDrag pans scrollbars without mutating undo stack
+        # 1. PartitionDialog Space+LeftDrag pans free camera without mutating undo stack
         part = Partition([Rect(0, 0)], name="Red", color="#ff0000")
         pd = PartitionDialog(img, part)
         pd.resize(300, 260)
@@ -432,12 +432,8 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
         self.addCleanup(pd.close)
         QApplication.processEvents()
 
-        h_bar = pd._scroll_area.horizontalScrollBar()
-        v_bar = pd._scroll_area.verticalScrollBar()
-        h_bar.setValue(100)
-        v_bar.setValue(100)
-
         w = pd._image_widget
+        start_center = w.view_center
         _send_key(w, QKeyEvent.Type.KeyPress, Qt.Key.Key_Space)
         _send_mouse(
             w,
@@ -462,23 +458,20 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
         )
         _send_key(w, QKeyEvent.Type.KeyRelease, Qt.Key.Key_Space)
 
-        self.assertEqual(h_bar.value(), 130)
-        self.assertEqual(v_bar.value(), 125)
+        zoom = w.zoom_factor
+        self.assertAlmostEqual(w.view_center.x(), start_center.x() + 30.0 / zoom, places=5)
+        self.assertAlmostEqual(w.view_center.y(), start_center.y() + 25.0 / zoom, places=5)
         self.assertEqual(pd.undo_stack.count(), 0)
 
-        # 2. PixelEditorDialog Space+LeftDrag pans scrollbars without drawing pixels
+        # 2. PixelEditorDialog Space+LeftDrag pans free camera without drawing pixels
         ped = PixelEditorDialog(img)
         ped.resize(300, 260)
         ped.show()
         self.addCleanup(ped.close)
         QApplication.processEvents()
 
-        ph = ped._scroll_area.horizontalScrollBar()
-        pv = ped._scroll_area.verticalScrollBar()
-        ph.setValue(80)
-        pv.setValue(80)
-
         pw = ped._image_widget
+        p_start_center = pw.view_center
         pw.set_active_color(QColor("#00ff00"))
         _send_key(pw, QKeyEvent.Type.KeyPress, Qt.Key.Key_Space)
         _send_mouse(
@@ -504,8 +497,9 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
         )
         _send_key(pw, QKeyEvent.Type.KeyRelease, Qt.Key.Key_Space)
 
-        self.assertEqual(ph.value(), 105)
-        self.assertEqual(pv.value(), 100)
+        pzoom = pw.zoom_factor
+        self.assertAlmostEqual(pw.view_center.x(), p_start_center.x() + 25.0 / pzoom, places=5)
+        self.assertAlmostEqual(pw.view_center.y(), p_start_center.y() + 20.0 / pzoom, places=5)
         self.assertEqual(ped.undo_stack.count(), 0)
 
     def test_arrow_key_nudging_coalesces_undo_and_supports_shift(self) -> None:

@@ -246,9 +246,8 @@ class TestTier3PixelEditor(unittest.TestCase):
         dialog._palette_list.setCurrentRow(dialog._palette_list.count() - 1)
         self.assertEqual(widget.tool, PixelImageWidget.Tool.FLOOD_FILL)
 
-        zoom = widget.zoom_factor
-        start_pt = QPointF(0.5 * zoom, 0.5 * zoom)
-        drag_pt = QPointF(2.5 * zoom, 0.5 * zoom)
+        start_pt = widget.image_to_screen(QPointF(0.5, 0.5))
+        drag_pt = widget.image_to_screen(QPointF(2.5, 0.5))
         _send_mouse(
             widget,
             QMouseEvent.Type.MouseButtonPress,
@@ -325,9 +324,8 @@ class TestTier3PixelEditor(unittest.TestCase):
         self.assertEqual(widget.tool, PixelImageWidget.Tool.COLOR_REPLACE)
 
         widget.set_active_color(QColor("#00aa00"))
-        zoom = widget.zoom_factor
-        start_pt = QPointF(0.5 * zoom, 0.5 * zoom)
-        drag_pt = QPointF(2.5 * zoom, 0.5 * zoom)
+        start_pt = widget.image_to_screen(QPointF(0.5, 0.5))
+        drag_pt = widget.image_to_screen(QPointF(2.5, 0.5))
         _send_mouse(
             widget,
             QMouseEvent.Type.MouseButtonPress,
@@ -527,11 +525,10 @@ class TestTier3PartitionEditor(unittest.TestCase):
         self.assertEqual(dialog._hint_label.text(), _MODE_HINTS[ImageWidget.EditMode.PAINT])
 
         # Hovering in PAINT mode updates coordinates without selecting/painting shapes.
-        zoom = widget.zoom_factor
         _send_mouse(
             widget,
             QMouseEvent.Type.MouseMove,
-            QPointF(2.5 * zoom, 1.5 * zoom),
+            widget.image_to_screen(QPointF(2.5, 1.5)),
             Qt.MouseButton.NoButton,
             Qt.MouseButton.NoButton,
         )
@@ -542,7 +539,7 @@ class TestTier3PartitionEditor(unittest.TestCase):
         _send_mouse(
             widget,
             QMouseEvent.Type.MouseMove,
-            QPointF(20.0 * zoom, 20.0 * zoom),
+            widget.image_to_screen(QPointF(20.0, 20.0)),
             Qt.MouseButton.NoButton,
             Qt.MouseButton.NoButton,
         )
@@ -552,7 +549,7 @@ class TestTier3PartitionEditor(unittest.TestCase):
         _send_mouse(
             widget,
             QMouseEvent.Type.MouseMove,
-            QPointF(1.5 * zoom, 0.5 * zoom),
+            widget.image_to_screen(QPointF(1.5, 0.5)),
             Qt.MouseButton.NoButton,
             Qt.MouseButton.NoButton,
         )
