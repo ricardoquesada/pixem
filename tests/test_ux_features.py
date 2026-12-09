@@ -1078,6 +1078,68 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
             win._process_double_click_on_layer(text_layer.uuid)
         self.assertEqual(text_layer.text, "Hi")
 
+    def test_drop_on_panned_zoomed_canvas_uses_screen_to_world_and_negative_clamping(self) -> None:
+        win = MainWindow()
+        self.addCleanup(_cleanup_window, win)
+        win.resize(900, 700)
+        state = State()
+        state.hoop_size = (5.0, 7.0)
+        doc = win._create_document(state)
+        win.show()
+        QApplication.processEvents()
+
+        # Pan and zoom so screen_to_world diverges significantly from canvas_local / scale.
+        doc.canvas.set_zoom_factor(2.0)
+        doc.canvas.set_view_center_mm(QPointF(-20.0, -15.0))
+        QApplication.processEvents()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            png_path = os.path.join(tmpdir, "star_sprite.png")
+            drop_img = QImage(4, 4, QImage.Format.Format_ARGB32)
+            drop_img.fill(QColor("#22cc44"))
+            drop_img.save(png_path, "PNG")
+
+            mime = QMimeData()
+            mime.setUrls([QUrl.fromLocalFile(png_path)])
+            canvas_pt = QPoint(
+                doc.canvas.width() // 2 - 10,
+                doc.canvas.height() // 2 - 10,
+            )
+            expected_world = doc.canvas.screen_to_world(QPointF(canvas_pt))
+            self.assertLess(expected_world.x(), 0.0)
+            self.assertLess(expected_world.y(), 0.0)
+
+            drop_ev = QDropEvent(
+                QPointF(doc.canvas.mapTo(win, canvas_pt)),
+                Qt.DropAction.CopyAction,
+                mime,
+                Qt.MouseButton.LeftButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            win.dropEvent(drop_ev)
+            self.assertTrue(drop_ev.isAccepted())
+
+            deadline = time.monotonic() + 3.0
+            while len(state.layers) == 0 and time.monotonic() < deadline:
+                QApplication.processEvents()
+                time.sleep(0.01)
+
+            self.assertEqual(len(state.layers), 1)
+            layer = state.layers[0]
+            self.assertEqual(layer.name, "star_sprite")
+            orig_w = layer.image.width() * layer.pixel_size.width()
+            orig_h = layer.image.height() * layer.pixel_size.height()
+            self.assertAlmostEqual(
+                layer.properties.position[0],
+                max(-1000.0, min(1000.0, round(expected_world.x() - orig_w * 0.5, 2))),
+                places=2,
+            )
+            self.assertAlmostEqual(
+                layer.properties.position[1],
+                max(-1000.0, min(1000.0, round(expected_world.y() - orig_h * 0.5, 2))),
+                places=2,
+            )
+
     def test_file_dialogs_remember_last_project_and_image_dirs(self) -> None:
         win = MainWindow()
         self.addCleanup(_cleanup_window, win)

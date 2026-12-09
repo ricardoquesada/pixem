@@ -80,7 +80,7 @@ from PySide6.QtWidgets import (
 )
 
 from about_dialog import AboutDialog
-from canvas import DEFAULT_SCALE_FACTOR, Canvas, ViewMode
+from canvas import Canvas, ViewMode
 from deselectable_list_widget import DeselectableListWidget
 from document import Document
 from embroidery import (
@@ -2979,12 +2979,9 @@ class MainWindow(QMainWindow):
             if canvas is not None:
                 canvas_local = canvas.mapFrom(self, drop_pt)
                 if canvas.rect().contains(canvas_local):
-                    scale = float(doc.state.zoom_factor) * DEFAULT_SCALE_FACTOR
+                    world_pt = canvas.screen_to_world(QPointF(canvas_local))
                     stagger = image_offset_idx * 5.0
-                    drop_pos_mm = (
-                        canvas_local.x() / scale + stagger,
-                        canvas_local.y() / scale + stagger,
-                    )
+                    drop_pos_mm = (world_pt.x() + stagger, world_pt.y() + stagger)
             self._import_image_layer_into_doc(doc, path, drop_pos_mm)
             image_offset_idx += 1
 
@@ -3013,8 +3010,8 @@ class MainWindow(QMainWindow):
             orig_h = layer.image.height() * layer.pixel_size.height()
             props = copy.deepcopy(layer.properties)
             props.position = (
-                max(0.0, round(center_pos_mm[0] - orig_w * 0.5, 2)),
-                max(0.0, round(center_pos_mm[1] - orig_h * 0.5, 2)),
+                max(-1000.0, min(1000.0, round(center_pos_mm[0] - orig_w * 0.5, 2))),
+                max(-1000.0, min(1000.0, round(center_pos_mm[1] - orig_h * 0.5, 2))),
             )
             layer.properties = props
 
