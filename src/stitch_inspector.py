@@ -81,7 +81,6 @@ class _StitchSpatialIndex:
 
     __slots__ = (
         "bounds_mm",
-        "max_global_idx",
         "run_starts",
         "seg_cells",
         "segments",
@@ -97,7 +96,6 @@ class _StitchSpatialIndex:
 
         total_stitches = sum(block.needle_stitch_count for block in plan.blocks)
         self.total_stitches = total_stitches
-        self.max_global_idx = total_stitches
 
         min_x = math.inf
         min_y = math.inf
@@ -128,6 +126,7 @@ class _StitchSpatialIndex:
 
                 for stitch in run.stitches:
                     if stitch.command != StitchCommand.STITCH:
+                        prev_stitch = None
                         continue
                     global_idx += 1
                     if first_stitch is None:
@@ -239,15 +238,9 @@ def _inspect_indexed_grid(
     y_mm: float,
     max_distance_mm: float,
     effective_limit: int,
+    cell_bounds: tuple[int, int, int, int],
 ) -> StitchInspectionResult | None:
-    inv_cell = 1.0 / _GRID_CELL_SIZE_MM
-    gx0 = math.floor((x_mm - max_distance_mm) * inv_cell)
-    gx1 = math.floor((x_mm + max_distance_mm) * inv_cell)
-    gy0 = math.floor((y_mm - max_distance_mm) * inv_cell)
-    gy1 = math.floor((y_mm + max_distance_mm) * inv_cell)
-
-    if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) > _MAX_QUERY_GRID_CELLS:
-        return None  # Caller falls back to AABB-pruned scan for huge search radii.
+    gx0, gx1, gy0, gy1 = cell_bounds
 
     seen_segs: set[int] = set()
     seen_starts: set[int] = set()
@@ -383,6 +376,7 @@ def _inspect_block_aabb_fallback(
 
             for stitch in run.stitches:
                 if stitch.command != StitchCommand.STITCH:
+                    prev_stitch = None
                     continue
                 if max_stitches is not None and global_idx >= max_stitches:
                     hit_limit = True
@@ -503,7 +497,9 @@ def inspect_stitch_at(
     gy0 = math.floor((y_mm - max_distance_mm) * inv_cell)
     gy1 = math.floor((y_mm + max_distance_mm) * inv_cell)
     if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) <= _MAX_QUERY_GRID_CELLS:
-        return _inspect_indexed_grid(index, x_mm, y_mm, max_distance_mm, effective_limit)
+        return _inspect_indexed_grid(
+            index, x_mm, y_mm, max_distance_mm, effective_limit, (gx0, gx1, gy0, gy1)
+        )
 
     return _inspect_block_aabb_fallback(
         plan, x_mm, y_mm, max_distance_mm, max_stitches, index.total_stitches

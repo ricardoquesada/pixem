@@ -102,8 +102,8 @@ def subdivide_segment(
         >>> subdivide_segment((0.0, 0.0), (4.0, 0.0), max_len_mm=2.0)
         [(0.0, 0.0), (2.0, 0.0), (4.0, 0.0)]
     """
-    if max_len_mm <= 0.0:
-        raise ValueError("max_len_mm must be positive")
+    if not math.isfinite(max_len_mm) or max_len_mm <= 0.0:
+        raise ValueError("max_len_mm must be finite and positive")
 
     ax, ay = float(a[0]), float(a[1])
     bx, by = float(b[0]), float(b[1])

@@ -476,22 +476,20 @@ def _resolve_contour_entry_point(
 ) -> tuple[float, float]:
     """Returns the initial outer entry point without detouring along the perimeter.
 
-    When ``entry_hint`` lies outside the strict interior of ``outer_ring`` and
-    within the 0.15 mm boundary snap window (typical with pull compensation
-    across adjacent pixels), snaps directly onto ``outer_ring``'s boundary so
-    the buried inward leg launches straight from the handoff point.
+    When ``entry_hint`` lies on or inside ``outer_ring`` (overlap from pull
+    compensation across diagonal pixels or ``Path -> Rect`` seams) or within
+    0.15 mm outside ``outer_ring``'s boundary, enters cleanly at the handoff
+    point instead of snapping back to ``outer_corners[entry_idx]``.
     """
     if entry_hint is None:
         return outer_corners[entry_idx]
 
     rx0, ry0, rx1, ry1 = outer_ring
     px, py = float(entry_hint[0]), float(entry_hint[1])
-    inside_strict_interior = (
-        rx0 + _DEDUP_EPS_MM < px < rx1 - _DEDUP_EPS_MM
-        and ry0 + _DEDUP_EPS_MM < py < ry1 - _DEDUP_EPS_MM
-    )
-    if inside_strict_interior:
-        return outer_corners[entry_idx]
+    if (rx0 - _DEDUP_EPS_MM <= px <= rx1 + _DEDUP_EPS_MM) and (
+        ry0 - _DEDUP_EPS_MM <= py <= ry1 + _DEDUP_EPS_MM
+    ):
+        return (px, py)
 
     boundary_pt = _project_to_rect_boundary(entry_hint, outer_ring)
     if (

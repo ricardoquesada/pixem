@@ -357,7 +357,8 @@ def _next_effective_shape(
     cross_stitch_rects: frozenset[tuple[int, int]] | None = None,
 ) -> object | None:
     """Returns the next non-empty shape in ``route`` at or after ``start_idx``, or None."""
-    for cand in route[start_idx:]:
+    for cand_idx in range(start_idx, len(route)):
+        cand = route[cand_idx]
         if _is_rect_shape(cand):
             return cand
         if _is_path_shape(cand) and _extract_path_points_mm(cand, pixel_size_mm):
@@ -774,8 +775,18 @@ class StitchPlanner:
             )
         else:
             oriented = _orient_path_points(raw_pts, prev_end_pt, next_shape, pixel_size_mm)
+            # Bridge pull-compensation corner offset from preceding contour/fill Rect so
+            # Rect -> Path transitions remain seam-free without emitting Band-2 JUMPs.
+            if (
+                prev_end_pt is not None
+                and params.pull_compensation_mm > 0.0
+                and 0.35
+                < _dist_mm(prev_end_pt, oriented[0])
+                <= params.pull_compensation_mm * math.sqrt(2.0) + 0.05
+            ):
+                oriented = [prev_end_pt, *oriented]
             step_mm = (
-                min(RUNNING_STEP_MM, params.max_stitch_length_mm)
+                max(0.2, min(RUNNING_STEP_MM, params.max_stitch_length_mm))
                 if params.max_stitch_length_mm > 0.0
                 else RUNNING_STEP_MM
             )
@@ -873,23 +884,19 @@ class StitchPlanner:
 
         return runs, tuple(warnings)
 
-    def _collect_draft_blocks(
+    def _collect_draft_blocks_from_pairs(
         self,
-        layers: Iterable[object],
-        cached_plans: Mapping[str, LocalLayerPlan],
+        layer_plan_pairs: Iterable[tuple[object, LocalLayerPlan]],
     ) -> tuple[list[_DraftBlock], list[str]]:
         """Projects visible layers' local plans into world-space draft blocks."""
         warnings: list[str] = []
         draft_blocks: list[_DraftBlock] = []
 
-        for layer in layers:
+        for layer, local_plan in layer_plan_pairs:
             if not _get_layer_visibility(layer) or _get_layer_opacity(layer) <= 0.0:
                 continue
 
             layer_uuid = str(getattr(layer, "uuid", ""))
-            local_plan = cached_plans.get(layer_uuid)
-            if local_plan is None:
-                local_plan = self.digitize_local_layer(layer)
             warnings.extend(local_plan.warnings)
             if not local_plan.runs:
                 continue
@@ -911,34 +918,18 @@ class StitchPlanner:
             )
         return draft_blocks, warnings
 
-    def assemble_project(
+    def _assemble_from_pairs(
         self,
-        layers: Iterable[object],
-        local_plans: Mapping[str, LocalLayerPlan] | None,
+        layer_plan_pairs: Iterable[tuple[object, LocalLayerPlan]],
         hoop_size_inches: tuple[float, float],
         default_spm: int = 400,
     ) -> StitchPlan:
-        """Transforms cached local layer plans to world space and routes seams.
-
-        Runs Tier 2 of the pipeline. Projects cached ``LocalLayerPlan`` items
-        with each layer's ``LayerTransform``, groups consecutive same-color runs,
-        and routes intra-block and cross-layer gaps.
-
-        Args:
-            layers: Ordered project layers (painter order).
-            local_plans: Optional map ``layer_uuid -> LocalLayerPlan`` from Tier 1,
-                or None to digitize all layers inline.
-            hoop_size_inches: Target hoop size ``(width, height)`` in inches.
-            default_spm: Baseline simulation speed in stitches per minute.
-
-        Returns:
-            Assembled ``StitchPlan`` ready for preview, telemetry, or export.
-        """
+        """Assembles pre-paired ``(layer, LocalLayerPlan)`` items into a ``StitchPlan``."""
         hoop_size_mm = (
             float(hoop_size_inches[0]) * INCHES_TO_MM,
             float(hoop_size_inches[1]) * INCHES_TO_MM,
         )
-        draft_blocks, warnings = self._collect_draft_blocks(layers, local_plans or {})
+        draft_blocks, warnings = self._collect_draft_blocks_from_pairs(layer_plan_pairs)
         if not draft_blocks:
             return StitchPlan(
                 hoop_size_mm=hoop_size_mm,
@@ -964,6 +955,41 @@ class StitchPlanner:
         )
         return plan
 
+    def assemble_project(
+        self,
+        layers: Iterable[object],
+        local_plans: Mapping[str, LocalLayerPlan] | None,
+        hoop_size_inches: tuple[float, float],
+        default_spm: int = 400,
+    ) -> StitchPlan:
+        """Transforms cached local layer plans to world space and routes seams.
+
+        Runs Tier 2 of the pipeline. Projects cached ``LocalLayerPlan`` items
+        with each layer's ``LayerTransform``, groups consecutive same-color runs,
+        and routes intra-block and cross-layer gaps.
+
+        Args:
+            layers: Ordered project layers (painter order).
+            local_plans: Optional map ``layer_uuid -> LocalLayerPlan`` from Tier 1,
+                or None to digitize all layers inline.
+            hoop_size_inches: Target hoop size ``(width, height)`` in inches.
+            default_spm: Baseline simulation speed in stitches per minute.
+
+        Returns:
+            Assembled ``StitchPlan`` ready for preview, telemetry, or export.
+        """
+        cached = local_plans or {}
+        pairs: list[tuple[object, LocalLayerPlan]] = []
+        for layer in layers:
+            if not _get_layer_visibility(layer) or _get_layer_opacity(layer) <= 0.0:
+                continue
+            layer_uuid = str(getattr(layer, "uuid", ""))
+            local_plan = cached.get(layer_uuid)
+            if local_plan is None:
+                local_plan = self.digitize_local_layer(layer)
+            pairs.append((layer, local_plan))
+        return self._assemble_from_pairs(pairs, hoop_size_inches, default_spm=default_spm)
+
     def plan_project(
         self,
         layers: Iterable[object],
@@ -980,17 +1006,12 @@ class StitchPlanner:
         Returns:
             Complete ``StitchPlan`` in world hoop millimeters.
         """
-        layer_list = list(layers)
-        local_plans: dict[str, LocalLayerPlan] = {}
-        for layer in layer_list:
-            layer_uuid = str(getattr(layer, "uuid", ""))
-            local_plans[layer_uuid] = self.digitize_local_layer(layer)
-        return self.assemble_project(
-            layers=layer_list,
-            local_plans=local_plans,
-            hoop_size_inches=hoop_size_inches,
-            default_spm=default_spm,
-        )
+        pairs = [
+            (layer, self.digitize_local_layer(layer))
+            for layer in layers
+            if _get_layer_visibility(layer) and _get_layer_opacity(layer) > 0.0
+        ]
+        return self._assemble_from_pairs(pairs, hoop_size_inches, default_spm=default_spm)
 
     def route_seam_or_jump(
         self,
