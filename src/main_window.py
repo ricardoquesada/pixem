@@ -13,7 +13,6 @@ import math
 import os.path
 import re
 import sys
-from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Future
 from contextlib import contextmanager
@@ -73,6 +72,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QSlider,
     QSpinBox,
+    QStackedWidget,
     QStatusBar,
     QStyle,
     QTabWidget,
@@ -133,6 +133,7 @@ from shortcuts_dialog import ShortcutsDialog
 from state import State
 from state_properties import StateProperties, StatePropertyFlags
 from stitch_inspector import StitchInspectionResult
+from welcome_widget import WelcomeWidget, format_recent_file_entries
 
 if TYPE_CHECKING:
     from mcp_server import McpServerThread
@@ -353,6 +354,7 @@ class MainWindow(QMainWindow):
         self._last_stack_indexes: dict[QUndoStack, int] = {}
         self._mcp_bridge: McpBridge | None = None
         self._mcp_server_thread: McpServerThread | None = None
+        self._welcome_widget: WelcomeWidget | None = None
         self._hovered_stitch_info: StitchInspectionResult | None = None
         self._last_cursor_coords: tuple[float | None, float | None, int | None, int | None] = (
             None,
@@ -894,13 +896,31 @@ class MainWindow(QMainWindow):
         self._toolbar.addAction(self._show_stitch_player_action)
 
     def _setup_central_widget(self) -> None:
+        self._central_stack = QStackedWidget(self)
+        self._welcome_widget = WelcomeWidget(self)
+        self._welcome_widget.new_project_requested.connect(self._on_new_project)
+        self._welcome_widget.open_file_requested.connect(self._on_file_open)
+        self._welcome_widget.recent_file_selected.connect(self._open_filename)
+
         self._tab_widget = QTabWidget()
         self._tab_widget.setDocumentMode(True)
         self._tab_widget.setTabsClosable(True)
         self._tab_widget.setMovable(True)
         self._tab_widget.tabCloseRequested.connect(self._on_tab_close_requested)
         self._tab_widget.currentChanged.connect(self._on_current_document_changed)
-        self.setCentralWidget(self._tab_widget)
+
+        self._central_stack.addWidget(self._welcome_widget)
+        self._central_stack.addWidget(self._tab_widget)
+        self.setCentralWidget(self._central_stack)
+
+        self._welcome_widget.set_recent_files(get_global_preferences().get_recent_files())
+        self._sync_central_stack()
+
+    def _sync_central_stack(self) -> None:
+        """Displays document tabs when open, or the welcome view when empty."""
+        self._central_stack.setCurrentWidget(
+            self._tab_widget if self._tab_widget.count() > 0 else self._welcome_widget
+        )
 
     def _setup_layers_dock(self) -> None:
         self._layer_list = QListWidget()
@@ -1285,22 +1305,7 @@ class MainWindow(QMainWindow):
         self._recent_menu.clear()
         self._recent_menu.setToolTipsVisible(True)
         recent_files = get_global_preferences().get_recent_files()
-        basename_counts = Counter(os.path.basename(f) for f in recent_files)
-        parent_counts = Counter(
-            (os.path.basename(f), os.path.basename(os.path.dirname(f))) for f in recent_files
-        )
-        for file_name in recent_files:
-            basename = os.path.basename(file_name)
-            if basename_counts[basename] > 1:
-                parent_dir = os.path.dirname(file_name)
-                parent_name = os.path.basename(parent_dir)
-                if parent_name and parent_counts[(basename, parent_name)] == 1:
-                    suffix = parent_name
-                else:
-                    suffix = parent_dir
-                label = f"{basename} — {suffix}" if suffix else basename
-            else:
-                label = basename
+        for label, file_name in format_recent_file_entries(recent_files):
             action = QAction(label, self)
             action.setData(file_name)
             action.setToolTip(file_name)
@@ -1314,6 +1319,8 @@ class MainWindow(QMainWindow):
         self._recent_menu.addAction(action)
 
         self._recent_menu.setEnabled(len(recent_files) > 0)
+        if self._welcome_widget is not None:
+            self._welcome_widget.set_recent_files(recent_files)
 
     def _update_qactions(self):
         """Enables or disables QActions based on open project and selection state."""
@@ -3556,6 +3563,7 @@ class MainWindow(QMainWindow):
         self._tab_widget.addTab(doc, "")
         self._tab_widget.setCurrentWidget(doc)
         self._update_tab_title(self._tab_widget.indexOf(doc))
+        self._sync_central_stack()
 
         return doc
 
@@ -3602,6 +3610,7 @@ class MainWindow(QMainWindow):
             self._undo_group.removeStack(widget.state.undo_stack)
             self._tab_widget.removeTab(index)
             widget.deleteLater()
+            self._sync_central_stack()
             if self._tab_widget.count() == 0:
                 self._update_window_title()
                 self._update_qactions()
@@ -3634,6 +3643,7 @@ class MainWindow(QMainWindow):
         self._update_statusbar()
         self._refresh_active_stitch_plan()
         self._refresh_docks()
+        self._sync_central_stack()
 
         # Ensure canvas has focus if possible, or update other UI related to active canvas
 
