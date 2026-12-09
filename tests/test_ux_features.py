@@ -29,7 +29,7 @@ from PySide6.QtGui import (
     QKeyEvent,
     QMouseEvent,
 )
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox
 
 import canvas as canvas_mod
 import document as document_mod
@@ -40,7 +40,7 @@ from canvas import NUDGE_SHIFT_STEP_MM, NUDGE_STEP_MM, Canvas, ViewMode
 from document import Document
 from embroidery.model import ColorBlock, Stitch, StitchCommand, StitchPlan, StitchRun, ThreadSpec
 from layer import ImageLayer, Layer, LayerProperties, TextLayer
-from main_window import MainWindow
+from main_window import MainWindow, _default_image_layer_name, _default_text_layer_name
 from partition import Partition
 from partition_dialog import PartitionDialog
 from pixel_editor_dialog import PixelEditorDialog
@@ -1166,6 +1166,57 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
             while len(win._active_workers) > 0 and time.monotonic() < deadline:
                 QApplication.processEvents()
                 time.sleep(0.01)
+
+    def test_smart_auto_naming_for_images_and_text(self) -> None:
+        self.assertEqual(_default_image_layer_name("/tmp/my_patch.png", 3), "my_patch")
+        self.assertEqual(_default_image_layer_name("   .png", 3), "ImageLayer 3")
+        self.assertEqual(_default_text_layer_name("  Hello\n  World  ", 1), "Hello World")
+        self.assertEqual(_default_text_layer_name("   \n\t ", 2), "TextLayer 2")
+        long_name = _default_text_layer_name("A" * 30, 1)
+        self.assertEqual(len(long_name), 24)
+        self.assertTrue(long_name.endswith("…"))
+
+        win = MainWindow()
+        self.addCleanup(_cleanup_window, win)
+        state = State()
+        win._create_document(state)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            img_path = os.path.join(tmpdir, "flower_patch.png")
+            img = QImage(4, 4, QImage.Format.Format_ARGB32)
+            img.fill(QColor("#cc3300"))
+            img.save(img_path, "PNG")
+
+            with patch.object(
+                QFileDialog,
+                "getOpenFileName",
+                autospec=True,
+                return_value=(img_path, "Images (*.png)"),
+            ):
+                win._on_layer_add_image()
+
+            deadline = time.monotonic() + 3.0
+            while len(state.layers) < 1 and time.monotonic() < deadline:
+                QApplication.processEvents()
+                time.sleep(0.01)
+
+            self.assertEqual(state.layers[0].name, "flower_patch")
+
+        with patch.object(main_window_mod, "FontDialog", autospec=True) as mock_font_dialog:
+            mock_font_dialog.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            mock_font_dialog.return_value.get_data.return_value = (
+                "  Pixel\t  Embroidery   Rocks Forever  ",
+                ":/fonts/petscii-charset.bin",
+                "#ffffff",
+            )
+            win._on_layer_add_text()
+
+        deadline = time.monotonic() + 3.0
+        while len(state.layers) < 2 and time.monotonic() < deadline:
+            QApplication.processEvents()
+            time.sleep(0.01)
+
+        self.assertEqual(state.layers[1].name, "Pixel Embroidery Rocks…")
 
 
 if __name__ == "__main__":

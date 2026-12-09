@@ -207,7 +207,7 @@ class TestMainWindowOpenFile(unittest.TestCase):
         self.assertEqual(len(self.window.state.layers), 1)
 
         layer = self.window.state.layers[0]
-        self.assertEqual(layer.name, "ImageLayer 1")
+        self.assertEqual(layer.name, "guali_adidas")
         self.assertGreater(len(layer.partitions), 0)
 
         # Mark state as clean to avoid "unsaved changes" dialog

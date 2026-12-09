@@ -177,6 +177,40 @@ def _is_strict_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _default_image_layer_name(filename: str, fallback_index: int) -> str:
+    """Build a default layer name from an imported image filename.
+
+    Args:
+        filename: Source filesystem path of the imported image.
+        fallback_index: 1-based fallback index when the filename stem is empty.
+
+    Returns:
+        Stripped filename stem when non-empty, otherwise ``ImageLayer <index>``.
+    """
+    stem = FilePath(filename).stem.strip()
+    return stem if stem else f"ImageLayer {fallback_index}"
+
+
+def _default_text_layer_name(text: str, fallback_index: int, max_len: int = 24) -> str:
+    """Build a concise default layer name from text layer contents.
+
+    Args:
+        text: Raw text entered for the layer.
+        fallback_index: 1-based fallback index when the collapsed text is empty.
+        max_len: Maximum length before truncating with a trailing ellipsis.
+
+    Returns:
+        Whitespace-collapsed text (truncated with ``…`` if longer than ``max_len``),
+        or ``TextLayer <index>`` when blank.
+    """
+    collapsed = " ".join(text.split())
+    if not collapsed:
+        return f"TextLayer {fallback_index}"
+    if len(collapsed) > max_len:
+        return f"{collapsed[: max(0, max_len - 1)].rstrip()}…"
+    return collapsed
+
+
 def _parse_partition_color_rgb(color_str: str | None) -> int:
     """Parse a partition hex color string into a 24-bit RGB int, or ``-1`` if invalid."""
     if not color_str:
@@ -1774,7 +1808,7 @@ class MainWindow(QMainWindow):
                 return
             state = State()
             doc = self._create_document(state, None)
-            layer.name = f"ImageLayer {len(doc.state.layers) + 1}"
+            layer.name = _default_image_layer_name(filename, len(doc.state.layers) + 1)
             self._parse_layer_asynchronously(
                 layer,
                 QColor(doc.state.canvas_background_color),
@@ -2395,7 +2429,7 @@ class MainWindow(QMainWindow):
                     self.tr("Could not open image file: {}").format(file_name),
                 )
                 return
-            layer.name = f"ImageLayer {len(self.state.layers) + 1}"
+            layer.name = _default_image_layer_name(file_name, len(self.state.layers) + 1)
             self._parse_layer_asynchronously(
                 layer, QColor(self.state.canvas_background_color), self._add_layer
             )
@@ -2416,7 +2450,7 @@ class MainWindow(QMainWindow):
             dispose_dialog(dialog)
         if accepted and len(text) > 0:
             layer = TextLayer(text, font_name, color_name)
-            layer.name = f"TextLayer {len(self.state.layers) + 1}"
+            layer.name = _default_text_layer_name(text, len(self.state.layers) + 1)
             self._parse_layer_asynchronously(
                 layer, QColor(self.state.canvas_background_color), self._add_layer
             )
@@ -2973,7 +3007,7 @@ class MainWindow(QMainWindow):
             )
             return
 
-        layer.name = f"ImageLayer {len(doc.state.layers) + 1}"
+        layer.name = _default_image_layer_name(filename, len(doc.state.layers) + 1)
         if center_pos_mm is not None:
             orig_w = layer.image.width() * layer.pixel_size.width()
             orig_h = layer.image.height() * layer.pixel_size.height()
