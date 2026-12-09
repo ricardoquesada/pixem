@@ -201,8 +201,12 @@ class Preferences(QObject):
 
     def get_hoop_size(self) -> tuple[float, float]:
         """Returns the default hoop size ``(width_in, height_in)`` in inches."""
-        width_in = float(self._settings.value("hoop/size_x", defaultValue=4))
-        height_in = float(self._settings.value("hoop/size_y", defaultValue=4))
+        width_in = _sanitize_float(
+            self._settings.value("hoop/size_x", defaultValue=4.0), 4.0, 0.1, 100.0
+        )
+        height_in = _sanitize_float(
+            self._settings.value("hoop/size_y", defaultValue=4.0), 4.0, 0.1, 100.0
+        )
         return width_in, height_in
 
     def get_custom_hoop_size(self) -> tuple[float, float]:
@@ -274,12 +278,6 @@ class Preferences(QObject):
         self._recent_files.insert(0, filename)
         if len(self._recent_files) > self.MAX_RECENT_FILES:
             self._recent_files.pop()
-        self.save_recent_files()
-
-    def remove_recent_file(self, filename: str) -> None:
-        """Removes ``filename`` from the recent-files list if present."""
-        if filename in self._recent_files:
-            self._recent_files.remove(filename)
         self.save_recent_files()
 
     def clear_recent_files(self) -> None:
@@ -371,13 +369,16 @@ class Preferences(QObject):
 
     def get_grid_size_mm(self) -> float:
         """Returns the canvas grid spacing in millimeters."""
-        return float(self._settings.value("canvas/grid_size_mm", defaultValue=10.0, type=float))
+        return _sanitize_float(
+            self._settings.value("canvas/grid_size_mm", defaultValue=10.0), 10.0, 0.5, 500.0
+        )
 
     def set_grid_size_mm(self, size: float) -> None:
         """Updates the canvas grid spacing in millimeters and emits on change."""
-        if self.get_grid_size_mm() != size:
-            self._settings.setValue("canvas/grid_size_mm", size)
-            self.grid_size_changed.emit(size)
+        sanitized = _sanitize_float(size, 10.0, 0.5, 500.0)
+        if self.get_grid_size_mm() != sanitized:
+            self._settings.setValue("canvas/grid_size_mm", sanitized)
+            self.grid_size_changed.emit(sanitized)
 
     def get_snap_to_grid(self) -> bool:
         """Returns whether dragging snaps to the canvas grid."""
@@ -534,18 +535,7 @@ def get_global_preferences() -> Preferences:
     return _global_preferences
 
 
-def main() -> None:
-    """Logs current preference values for quick diagnostic inspection."""
-    logging.basicConfig(level=logging.INFO)
-    prefs = get_global_preferences()
-    prefs.set_hoop_size((5, 8))
-    logger.info("State: %s", prefs.get_window_state())
-    logger.info("Geometry: %s", prefs.get_window_geometry())
-    logger.info("Default State: %s", prefs.get_default_window_state())
-    logger.info("Default Geometry: %s", prefs.get_default_window_geometry())
-    logger.info("Hoop visible: %s", prefs.get_hoop_visible())
-    logger.info("Hoop size: %s", prefs.get_hoop_size())
-
-
-if __name__ == "__main__":
-    main()
+def set_global_preferences(prefs: Preferences | None) -> None:
+    """Replaces or clears the global ``Preferences`` singleton (for test isolation)."""
+    global _global_preferences
+    _global_preferences = prefs

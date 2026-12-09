@@ -53,7 +53,7 @@ class Rect(Shape):
 
 
 class Path(Shape):
-    """Mutable running-stitch path composed of a sequence of grid points."""
+    """Immutable-contract running-stitch path composed of a sequence of grid points."""
 
     def __init__(self, path: Sequence[Point]):
         """Initializes the instance with a defensive copy of ``path``.
@@ -69,22 +69,6 @@ class Path(Shape):
         if not isinstance(other, Path):
             return NotImplemented
         return self._path == other.path
-
-    def append_point(self, point: Point) -> None:
-        """Appends a point to the end of the path.
-
-        Args:
-            point: Grid vertex to append.
-        """
-        self._path.append(point)
-
-    def delete_point(self, point: Point) -> None:
-        """Deletes the first occurrence of ``point`` from the path.
-
-        Args:
-            point: Grid vertex to remove.
-        """
-        self._path.remove(point)
 
     @property
     def path(self) -> Sequence[Point]:

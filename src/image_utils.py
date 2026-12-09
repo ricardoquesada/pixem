@@ -47,7 +47,9 @@ def qimage_to_base64_string(image: QImage | None, fmt: str = "PNG") -> str | Non
         byte_array = QByteArray()
         buffer = QBuffer(byte_array)
         buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-        image.save(buffer, fmt)
+        if not image.save(buffer, fmt):
+            logger.warning("Failed to encode QImage with format %r", fmt)
+            return ""
         return base64.b64encode(byte_array.data()).decode("utf-8")
     except (TypeError, ValueError, RuntimeError, AttributeError, OSError) as exc:
         logger.error("Error encoding QImage: %s", exc)

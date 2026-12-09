@@ -11,7 +11,7 @@ import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import fields
 from enum import IntEnum, auto
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, Any, override
 
 from PySide6.QtGui import QColor, QImage, QUndoCommand
 
@@ -179,7 +179,7 @@ class UpdateLayerRotationCommand(UpdateLayerPropertiesCommand):
             return False
         self._new_properties = other._new_properties
         self.setText(f"Rotation {self._new_properties.rotation}")
-        self.setObsolete(False)
+        self.setObsolete(self._new_properties == self._old_properties)
         return True
 
 
@@ -239,7 +239,7 @@ class NudgeLayerPositionCommand(UpdateLayerPositionCommand):
         self._new_properties = other._new_properties
         pos = self._new_properties.position
         self.setText(f"Nudge Layer ({pos[0]:.1f}, {pos[1]:.1f})")
-        self.setObsolete(False)
+        self.setObsolete(self._new_properties == self._old_properties)
         return True
 
 
@@ -302,7 +302,7 @@ class UpdateLayerOpacityCommand(UpdateLayerPropertiesCommand):
             return False
         self._new_properties = other._new_properties
         self.setText(f"Opacity: {self._new_properties.opacity}")
-        self.setObsolete(False)
+        self.setObsolete(self._new_properties == self._old_properties)
         return True
 
 
@@ -378,34 +378,41 @@ class UpdateLayerPixelAspectRatioModeCommand(UpdateLayerPropertiesCommand):
         self.setText(f"Pixel Aspect Ratio Mode: {pixel_aspect_ratio_mode}")
 
 
-class UpdateStateHoopSizeCommand(QUndoCommand):
-    """Undoable command for updating the project's hoop dimensions."""
+class UpdateStatePropertyCommand(QUndoCommand):
+    """Parameterized undoable command for updating a scalar/tuple project setting."""
 
     def __init__(
         self,
         state: State,
-        hoop_size: tuple[float, float],
-        parent: QUndoCommand | None,
+        label: str,
+        old_value: Any,
+        new_value: Any,
+        applier: Any,
+        parent: QUndoCommand | None = None,
     ):
         """Initializes the instance.
 
         Args:
             state: Owning project ``State``.
-            hoop_size: New hoop ``(width_in, height_in)`` in inches.
+            label: Undo history text shown for this property update.
+            old_value: Value before the command executes.
+            new_value: Value after the command executes.
+            applier: Bound ``State`` mutator accepting one value argument.
             parent: Optional parent ``QUndoCommand``, or None.
         """
-        super().__init__(f"Hoop Size: {hoop_size}", parent)
-        self._new_hoop_size = hoop_size
-        self._old_hoop_size = state.properties.hoop_size
+        super().__init__(label, parent)
         self._state = state
+        self._old_value = old_value
+        self._new_value = new_value
+        self._applier = applier
 
     @override
     def undo(self) -> None:
-        self._state._set_hoop_size(self._old_hoop_size)
+        self._applier(self._old_value)
 
     @override
     def redo(self) -> None:
-        self._state._set_hoop_size(self._new_hoop_size)
+        self._applier(self._new_value)
 
 
 class AddLayerCommand(QUndoCommand):
@@ -446,10 +453,14 @@ class DeleteLayerCommand(QUndoCommand):
         super().__init__(f"Delete Layer: {layer.properties.name}", parent)
         self._state = state
         self._old_layer = layer
+        try:
+            self._old_index: int | None = state.layers.index(layer)
+        except ValueError:
+            self._old_index = None
 
     @override
     def undo(self) -> None:
-        self._state._add_layer(self._old_layer)
+        self._state._add_layer(self._old_layer, index=self._old_index)
 
     @override
     def redo(self) -> None:
@@ -731,131 +742,6 @@ class UpdateStateLayersCommand(QUndoCommand):
     @override
     def redo(self) -> None:
         self._state._set_layers(self._new_layers)
-
-
-class UpdateStateHoopVisibleCommand(QUndoCommand):
-    """Undoable command for toggling project hoop overlay visibility."""
-
-    def __init__(self, state: State, visible: bool, parent: QUndoCommand | None):
-        """Initializes the instance.
-
-        Args:
-            state: Owning project ``State``.
-            visible: New hoop visibility state.
-            parent: Optional parent ``QUndoCommand``, or None.
-        """
-        super().__init__(f"Hoop Visible: {visible}", parent)
-        self._new_visible = visible
-        self._old_visible = state.properties.hoop_visible
-        self._state = state
-
-    @override
-    def undo(self) -> None:
-        self._state._set_hoop_visible(self._old_visible)
-
-    @override
-    def redo(self) -> None:
-        self._state._set_hoop_visible(self._new_visible)
-
-
-class UpdateStateHoopColorCommand(QUndoCommand):
-    """Undoable command for updating the project's hoop boundary color."""
-
-    def __init__(self, state: State, color: str, parent: QUndoCommand | None):
-        """Initializes the instance.
-
-        Args:
-            state: Owning project ``State``.
-            color: New hex color string.
-            parent: Optional parent ``QUndoCommand``, or None.
-        """
-        super().__init__(f"Hoop Color: {color}", parent)
-        self._new_color = color
-        self._old_color = state.properties.hoop_color
-        self._state = state
-
-    @override
-    def undo(self) -> None:
-        self._state._set_hoop_color(self._old_color)
-
-    @override
-    def redo(self) -> None:
-        self._state._set_hoop_color(self._new_color)
-
-
-class UpdateStateCanvasBackgroundColorCommand(QUndoCommand):
-    """Undoable command for updating the project's canvas background color."""
-
-    def __init__(self, state: State, color: str, parent: QUndoCommand | None):
-        """Initializes the instance.
-
-        Args:
-            state: Owning project ``State``.
-            color: New hex color string.
-            parent: Optional parent ``QUndoCommand``, or None.
-        """
-        super().__init__(f"Canvas Background: {color}", parent)
-        self._new_color = color
-        self._old_color = state.properties.canvas_background_color
-        self._state = state
-
-    @override
-    def undo(self) -> None:
-        self._state._set_canvas_background_color(self._old_color)
-
-    @override
-    def redo(self) -> None:
-        self._state._set_canvas_background_color(self._new_color)
-
-
-class UpdateStatePartitionForegroundColorCommand(QUndoCommand):
-    """Undoable command for updating the project's selected partition color."""
-
-    def __init__(self, state: State, color: str, parent: QUndoCommand | None):
-        """Initializes the instance.
-
-        Args:
-            state: Owning project ``State``.
-            color: New hex color string.
-            parent: Optional parent ``QUndoCommand``, or None.
-        """
-        super().__init__(f"Partition Foreground: {color}", parent)
-        self._new_color = color
-        self._old_color = state.properties.partition_foreground_color
-        self._state = state
-
-    @override
-    def undo(self) -> None:
-        self._state._set_partition_foreground_color(self._old_color)
-
-    @override
-    def redo(self) -> None:
-        self._state._set_partition_foreground_color(self._new_color)
-
-
-class UpdateStatePartitionBackgroundColorCommand(QUndoCommand):
-    """Undoable command for updating the project's unselected partition color."""
-
-    def __init__(self, state: State, color: str, parent: QUndoCommand | None):
-        """Initializes the instance.
-
-        Args:
-            state: Owning project ``State``.
-            color: New hex color string.
-            parent: Optional parent ``QUndoCommand``, or None.
-        """
-        super().__init__(f"Partition Background: {color}", parent)
-        self._new_color = color
-        self._old_color = state.properties.partition_background_color
-        self._state = state
-
-    @override
-    def undo(self) -> None:
-        self._state._set_partition_background_color(self._old_color)
-
-    @override
-    def redo(self) -> None:
-        self._state._set_partition_background_color(self._new_color)
 
 
 class UpdateLayerEmbroideryParamsCommand(QUndoCommand):

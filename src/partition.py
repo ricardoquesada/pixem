@@ -12,6 +12,11 @@ from shape import Path, Point, Rect, Shape
 logger = logging.getLogger(__name__)
 
 
+def _is_int(value: object) -> bool:
+    """Returns True if ``value`` is an ``int`` and not a ``bool``."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 class Partition:
     """Ordered sequence of pixel rects and connecting paths sharing one color."""
 
@@ -50,31 +55,62 @@ class Partition:
             ValueError: If a shape dict carries an unknown ``type`` value.
             TypeError: If a route entry has an unsupported shape representation.
         """
-        shapes = data.get("route") or data.get("path") or ()
+        if not isinstance(data, Mapping):
+            raise TypeError(f"Expected partition mapping, got {type(data).__name__}")
+
+        shapes = data.get("route")
+        if shapes is None:
+            shapes = data.get("path")
+        if shapes is None:
+            shapes = ()
+        if not isinstance(shapes, (list, tuple)):
+            raise TypeError(f"Expected route sequence, got {type(shapes).__name__}")
+
         route: list[Shape] = []
         for shape in shapes:
             if isinstance(shape, Mapping):
+                if "type" not in shape:
+                    raise ValueError("Shape mapping missing required 'type' field")
                 shape_type = shape["type"]
                 if shape_type == "rect":
-                    route.append(Rect(shape["x"], shape["y"]))
+                    rx = shape.get("x")
+                    ry = shape.get("y")
+                    if not _is_int(rx) or not _is_int(ry):
+                        raise ValueError(f"Invalid rect coordinates: {shape!r}")
+                    route.append(Rect(int(rx), int(ry)))
                 elif shape_type == "path":
-                    # shape["path"] is a list of lists/tuples from TOML/JSON.
-                    points = [Point(x=point[0], y=point[1]) for point in shape["path"]]
+                    raw_points = shape.get("path")
+                    if not isinstance(raw_points, (list, tuple)):
+                        raise ValueError(f"Invalid path points: {raw_points!r}")
+                    points: list[Point] = []
+                    for point in raw_points:
+                        if not isinstance(point, (list, tuple)) or len(point) != 2:
+                            raise ValueError(f"Invalid path point: {point!r}")
+                        px, py = point[0], point[1]
+                        if not _is_int(px) or not _is_int(py):
+                            raise ValueError(f"Invalid path point coordinates: {point!r}")
+                        points.append(Point(x=int(px), y=int(py)))
                     route.append(Path(points))
                 else:
                     raise ValueError(f"Unknown shape type: {shape_type}")
             elif isinstance(shape, (list, tuple)):
-                # Backward-compatible coordinate pair representation.
-                if not (isinstance(shape[0], int) and isinstance(shape[1], int)):
-                    raise TypeError(f"Expected integer coordinate pair, got {shape}")
-                route.append(Rect(shape[0], shape[1]))
+                if len(shape) != 2 or not (_is_int(shape[0]) and _is_int(shape[1])):
+                    raise ValueError(f"Expected integer coordinate pair, got {shape!r}")
+                route.append(Rect(int(shape[0]), int(shape[1])))
             else:
                 raise TypeError(f"Unknown shape type: {shape}")
 
+        raw_name = data.get("name")
+        if raw_name is not None and not isinstance(raw_name, str):
+            raise ValueError(f"Partition name must be str or None, got {type(raw_name).__name__}")
+        raw_color = data.get("color")
+        if raw_color is not None and not isinstance(raw_color, str):
+            raise ValueError(f"Partition color must be str or None, got {type(raw_color).__name__}")
+
         part = cls(
             route,
-            name=data.get("name"),
-            color=data.get("color"),
+            name=raw_name,
+            color=raw_color,
         )
         if "size" in data and data["size"] != len(route):
             logger.warning(

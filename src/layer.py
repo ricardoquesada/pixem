@@ -26,6 +26,35 @@ logger = logging.getLogger(__name__)
 
 INCHES_TO_MM = 25.4
 
+VALID_PIXEL_ASPECT_RATIO_MODES: frozenset[str] = frozenset(
+    {"Square", "VGA / NTSC", "PAL-N", "Freeform"}
+)
+PIXEL_ASPECT_RATIOS: Mapping[str, float] = MappingProxyType(
+    {
+        "Square": 1.0,
+        "VGA / NTSC": 1.2,
+        "PAL-N": 0.83,
+    }
+)
+
+
+def _is_finite_number(value: object) -> bool:
+    """Returns True if ``value`` is a finite int or float and not a ``bool``."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _parse_float_pair(raw: object, name: str, *, positive: bool = False) -> tuple[float, float]:
+    """Validates and normalizes a 2-element coordinate/size pair."""
+    if not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        raise ValueError(f"Expected 2-element pair for {name}, got {raw!r}")
+    a, b = raw[0], raw[1]
+    if not (_is_finite_number(a) and _is_finite_number(b)):
+        raise ValueError(f"Expected finite numbers for {name}, got {raw!r}")
+    fa, fb = float(a), float(b)
+    if positive and (fa <= 0.0 or fb <= 0.0):
+        raise ValueError(f"Expected positive numbers for {name}, got {raw!r}")
+    return (fa, fb)
+
 
 class LayerAlign(IntEnum):
     """Alignment targets relative to the active embroidery hoop."""
@@ -122,8 +151,6 @@ def _sanitize_embroidery_params_dict(
     for key, value in raw.items():
         if key not in valid_fields:
             continue
-        if isinstance(value, list):
-            value = tuple(value)
 
         if key == "fill_method":
             sanitized[key] = (
@@ -194,7 +221,14 @@ class Layer:
         Returns:
             Populated ``Layer``, ``ImageLayer``, or ``TextLayer`` instance.
         """
-        image = image_utils.base64_string_to_qimage(data["image"])
+        if not isinstance(data, Mapping):
+            raise TypeError(f"Expected layer mapping, got {type(data).__name__}")
+        raw_image = data.get("image")
+        if not isinstance(raw_image, str) or not raw_image:
+            raise ValueError("Layer mapping missing valid Base64 image string")
+        image = image_utils.base64_string_to_qimage(raw_image)
+        if image.isNull():
+            raise ValueError("Failed to decode valid image from layer data")
         layer_type = data.get("layer_type", "Layer")
         match layer_type:
             case "ImageLayer":
@@ -211,9 +245,16 @@ class Layer:
 
         Args:
             data: Serialized layer mapping loaded from a project file.
+
+        Raises:
+            ValueError: If serialized fields have invalid types or out-of-range bounds.
         """
+        if not isinstance(data, Mapping):
+            raise TypeError(f"Expected layer mapping, got {type(data).__name__}")
         props_data = data.get("properties")
         if props_data is not None:
+            if not isinstance(props_data, Mapping):
+                raise ValueError(f"Expected properties mapping, got {type(props_data).__name__}")
             valid_prop_fields = {field.name for field in fields(LayerProperties)}
             filtered_props = {
                 key: value for key, value in props_data.items() if key in valid_prop_fields
@@ -223,39 +264,49 @@ class Layer:
         if emb_data is not None:
             filtered_emb = _sanitize_embroidery_params_dict(emb_data)
             self._embroidery_params = EmbroideryParameters(**filtered_emb)
-        # Normalize list fields from TOML/JSON to tuples for value comparisons.
-        self._properties.position = (
-            self._properties.position[0],
-            self._properties.position[1],
+        # Validate and normalize layer properties loaded from TOML/JSON.
+        self._properties.position = _parse_float_pair(self._properties.position, "position")
+        self._properties.pixel_size = _parse_float_pair(
+            self._properties.pixel_size, "pixel_size", positive=True
         )
-        self._properties.pixel_size = (
-            self._properties.pixel_size[0],
-            self._properties.pixel_size[1],
-        )
+        if not _is_finite_number(self._properties.rotation):
+            raise ValueError(f"Invalid layer rotation: {self._properties.rotation!r}")
+        self._properties.rotation = round(self._properties.rotation)
+        if not _is_finite_number(self._properties.opacity):
+            raise ValueError(f"Invalid layer opacity: {self._properties.opacity!r}")
+        self._properties.opacity = max(0.0, min(1.0, float(self._properties.opacity)))
+        if not isinstance(self._properties.visible, bool):
+            self._properties.visible = bool(self._properties.visible)
+        if self._properties.name is not None and not isinstance(self._properties.name, str):
+            self._properties.name = str(self._properties.name)
+        if self._properties.pixel_aspect_ratio_mode not in VALID_PIXEL_ASPECT_RATIO_MODES:
+            self._properties.pixel_aspect_ratio_mode = "Square"
+
         partitions_data = data.get("partitions")
         if partitions_data is not None:
+            if not isinstance(partitions_data, Mapping):
+                raise ValueError(
+                    f"Expected partitions mapping, got {type(partitions_data).__name__}"
+                )
             self._partitions = {}
             for key, part_dict in partitions_data.items():
-                part = Partition.from_dict(part_dict)
-                duplicate_key = next(
-                    (
-                        existing_key
-                        for existing_key, existing_part in self._partitions.items()
-                        if part.name == existing_part.name
-                    ),
-                    None,
-                )
-                if duplicate_key is not None:
-                    del self._partitions[duplicate_key]
-                self._partitions[key] = part
+                if not isinstance(key, str):
+                    raise TypeError(f"Partition key must be str, got {type(key).__name__}")
+                self._partitions[key] = Partition.from_dict(part_dict)
         if "has_custom_routing" in data:
             self._has_custom_routing = bool(data["has_custom_routing"])
         else:
             self._has_custom_routing = bool(self._partitions)
         if "selected_partition_uuid" in data:
-            self._selected_partition_uuid = data["selected_partition_uuid"]
+            sel_uuid = data["selected_partition_uuid"]
+            self._selected_partition_uuid = (
+                sel_uuid if isinstance(sel_uuid, str) and sel_uuid in self._partitions else None
+            )
         if "uuid" in data:
-            self._uuid = data["uuid"]
+            raw_uuid = data["uuid"]
+            if not isinstance(raw_uuid, str) or not raw_uuid:
+                raise ValueError(f"Invalid layer uuid: {raw_uuid!r}")
+            self._uuid = raw_uuid
 
     def to_dict(self) -> dict[str, Any]:
         """Serializes this layer to a project-file dictionary.
@@ -405,6 +456,11 @@ class Layer:
     @partitions.setter
     def partitions(self, value: Mapping[str, Partition]) -> None:
         self._partitions = dict(value)
+        if (
+            self._selected_partition_uuid is not None
+            and self._selected_partition_uuid not in self._partitions
+        ):
+            self._selected_partition_uuid = None
 
     @property
     def embroidery_params(self) -> EmbroideryParameters:

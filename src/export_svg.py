@@ -12,14 +12,14 @@ import logging
 import os.path
 from collections.abc import Sequence
 from dataclasses import asdict
+from pathlib import Path as FilePath
 from typing import TextIO
 from xml.sax.saxutils import escape
 
-from layer import EmbroideryParameters, Layer
+from embroidery.exporter import atomic_temp_output
+from layer import INCHES_TO_MM, EmbroideryParameters, Layer
 from partition import Partition
 from shape import Path, Point, Rect
-
-INCHES_TO_MM = 25.4
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +82,7 @@ class ExportToSvg:
         file.write(
             f'{indent}<rect x="{x * pixel_size[0]}" y="{y * pixel_size[1]}" '
             f'width="{pixel_size[0]}" height="{pixel_size[1]}" '
-            f'fill="{_xml_attr(color)}" '
+            f'fill="{_xml_attr(color or "#000000")}" '
             f'id="pixel_{layer_idx}_{x}_{y}_{angle}" '
             f'style="display:inline;stroke:none" '
             f'inkstitch:fill_method="{_xml_attr(svg_fill_method)}" '
@@ -122,7 +122,7 @@ class ExportToSvg:
             f'{indent}<path d="{d_str}" '
             f'id="path_{layer_idx}_{part_name_sanitized}_{shape_idx}" '
             'style="fill:none;stroke:'
-            f"{_xml_attr(color)}"
+            f'{_xml_attr(color or "#000000")}'
             ';stroke-width:0.3;stroke-linecap:butt;stroke-linejoin:miter;stroke-opacity:1" '
             'inkstitch:satin_column="False" '
             'inkstitch:stroke_method="running_stitch" '
@@ -257,9 +257,12 @@ class ExportToSvg:
         file.write("  </g>\n")
 
     def write_to_svg(self) -> None:
-        """Generates and writes the complete SVG document to disk."""
+        """Generates and atomically writes the complete SVG document to disk."""
         logger.info("Writing SVG %s", self._export_filename)
-        with open(self._export_filename, "w", encoding="utf-8") as file:
+        with (
+            atomic_temp_output(FilePath(self._export_filename)) as tmp_path,
+            open(tmp_path, "w", encoding="utf-8") as file,
+        ):
             self._write_svg_header(file)
             for layer_idx, layer in enumerate(self._layers):
                 self._write_layer_svg(file, layer_idx, layer)

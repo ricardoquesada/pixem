@@ -19,7 +19,14 @@ from PySide6.QtGui import QColor, QImage, QImageWriter, QUndoStack
 from embroidery import EmbroideryExporter, StitchPlan, StitchPlanner
 from embroidery.exporter import atomic_temp_output
 from export_svg import ExportToSvg
-from layer import EmbroideryParameters, Layer, LayerProperties, TextLayer
+from layer import (
+    EmbroideryParameters,
+    Layer,
+    LayerProperties,
+    TextLayer,
+    _is_finite_number,
+    _parse_float_pair,
+)
 from partition import Partition
 from preferences import get_global_preferences
 from shape import Shape
@@ -41,14 +48,9 @@ from undo_commands import (
     UpdateLayerRotationCommand,
     UpdateLayerVisibleCommand,
     UpdatePartitionRouteCommand,
-    UpdateStateCanvasBackgroundColorCommand,
     UpdateStateEmbroideryExportSettingsCommand,
-    UpdateStateHoopColorCommand,
-    UpdateStateHoopSizeCommand,
-    UpdateStateHoopVisibleCommand,
     UpdateStateLayersCommand,
-    UpdateStatePartitionBackgroundColorCommand,
-    UpdateStatePartitionForegroundColorCommand,
+    UpdateStatePropertyCommand,
     UpdateTextLayerCommand,
 )
 
@@ -105,27 +107,41 @@ class State(QObject):
         Returns:
             Populated ``State`` instance.
         """
-        state = cls()
+        if not isinstance(data, Mapping) or "layers" not in data:
+            raise ValueError("Project data must be a mapping containing 'layers'")
         dict_layers = data["layers"]
+        if not isinstance(dict_layers, Mapping):
+            raise TypeError(f"Expected layers mapping, got {type(dict_layers).__name__}")
+
+        state = cls()
         for key, value in dict_layers.items():
             layer = Layer.from_dict(value)
             state._layers[layer.uuid] = layer
             if key != layer.uuid:
                 logger.error("Dictionary key %s does not match layer UUID %s", key, layer.uuid)
         if "properties" in data:
+            raw_props = data["properties"]
+            if not isinstance(raw_props, Mapping):
+                raise ValueError(f"Expected properties mapping, got {type(raw_props).__name__}")
             # Filter to known dataclass fields so older or newer files load safely.
             valid_prop_fields = {field.name for field in fields(StateProperties)}
             props_data = asdict(state._properties)
-            props_data.update(
-                {k: v for k, v in data["properties"].items() if k in valid_prop_fields}
-            )
+            props_data.update({k: v for k, v in raw_props.items() if k in valid_prop_fields})
 
             state._properties = StateProperties(**props_data)
-            # Normalize TOML list to tuple for equality comparisons.
-            state._properties.hoop_size = (
-                state._properties.hoop_size[0],
-                state._properties.hoop_size[1],
+            state._properties.hoop_size = _parse_float_pair(
+                state._properties.hoop_size, "hoop_size", positive=True
             )
+            if not _is_finite_number(state._properties.zoom_factor) or (
+                float(state._properties.zoom_factor) <= 0.0
+            ):
+                raise ValueError(f"Invalid zoom_factor: {state._properties.zoom_factor!r}")
+            state._properties.zoom_factor = float(state._properties.zoom_factor)
+            sel_layer = state._properties.selected_layer_uuid
+            if sel_layer is not None and sel_layer not in state._layers:
+                state._properties.selected_layer_uuid = None
+            if not isinstance(state._properties.hoop_visible, bool):
+                state._properties.hoop_visible = bool(state._properties.hoop_visible)
             if state._properties.embroidery_origin_mode not in ("design_center", "hoop_center"):
                 state._properties.embroidery_origin_mode = "design_center"
             if not isinstance(state._properties.embroidery_snap_to_pec, bool):
@@ -161,7 +177,9 @@ class State(QObject):
                 state._project_filename = filename
                 return state
         except (
+            AttributeError,
             FileNotFoundError,
+            IndexError,
             OSError,
             toml.TomlDecodeError,
             KeyError,
@@ -216,7 +234,11 @@ class State(QObject):
             True if the SVG file was written successfully, False if no visible
             layers exist or writing fails.
         """
-        visible_layers = [layer for layer in self._layers.values() if layer.visible]
+        visible_layers = [
+            layer
+            for layer in self._layers.values()
+            if layer.visible and layer.properties.opacity > 0.0
+        ]
         if not visible_layers:
             logger.warning("No visible layers found. Cannot export SVG file")
             return False
@@ -283,7 +305,7 @@ class State(QObject):
         return plan
 
     def export_to_png(self, filename: str, image: QImage) -> bool:
-        """Writes a pre-rendered ``QImage`` to a PNG file.
+        """Atomically writes a pre-rendered ``QImage`` to a PNG file.
 
         Args:
             filename: Destination PNG path.
@@ -292,13 +314,17 @@ class State(QObject):
         Returns:
             True if the PNG file was written successfully, False otherwise.
         """
-        writer = QImageWriter(filename)
-        writer.setFormat(QByteArray(b"PNG"))
-        if writer.write(image):
-            logger.info("QImage saved successfully to %s", filename)
-            return True
-        logger.error("Failed to save QImage to %s. Error: %s", filename, writer.errorString())
-        return False
+        try:
+            with atomic_temp_output(Path(filename)) as tmp_path:
+                writer = QImageWriter(str(tmp_path))
+                writer.setFormat(QByteArray(b"PNG"))
+                if not writer.write(image):
+                    raise OSError(writer.errorString() or "Failed to write PNG image")
+        except OSError as exc:
+            logger.error("Failed to save QImage to %s. Error: %s", filename, exc)
+            return False
+        logger.info("QImage saved successfully to %s", filename)
+        return True
 
     def add_layer(self, layer: Layer) -> None:
         """Pushes an undoable command to append ``layer``."""
@@ -306,6 +332,9 @@ class State(QObject):
 
     def delete_layer(self, layer: Layer) -> None:
         """Pushes an undoable command to remove ``layer``."""
+        if layer.uuid not in self._layers:
+            logger.error("Cannot delete layer. Layer %s does not belong to this state", layer.name)
+            return
         self._undo_stack.push(DeleteLayerCommand(self, layer, None))
 
     def duplicate_layer(self, layer: Layer) -> None:
@@ -600,10 +629,6 @@ class State(QObject):
         """Project-wide ``StateProperties`` container."""
         return self._properties
 
-    @properties.setter
-    def properties(self, properties: StateProperties) -> None:
-        self._properties = properties
-
     @property
     def zoom_factor(self) -> float:
         """Canvas zoom multiplier (1.0 equals 100%)."""
@@ -631,7 +656,15 @@ class State(QObject):
     @hoop_size.setter
     def hoop_size(self, hoop_size: tuple[float, float]) -> None:
         if self._properties.hoop_size != hoop_size:
-            self._undo_stack.push(UpdateStateHoopSizeCommand(self, hoop_size, None))
+            self._undo_stack.push(
+                UpdateStatePropertyCommand(
+                    self,
+                    f"Hoop Size: {hoop_size}",
+                    self._properties.hoop_size,
+                    hoop_size,
+                    self._set_hoop_size,
+                )
+            )
 
     @property
     def hoop_visible(self) -> bool:
@@ -641,7 +674,15 @@ class State(QObject):
     @hoop_visible.setter
     def hoop_visible(self, visible: bool) -> None:
         if self._properties.hoop_visible != visible:
-            self._undo_stack.push(UpdateStateHoopVisibleCommand(self, visible, None))
+            self._undo_stack.push(
+                UpdateStatePropertyCommand(
+                    self,
+                    f"Hoop Visible: {visible}",
+                    self._properties.hoop_visible,
+                    visible,
+                    self._set_hoop_visible,
+                )
+            )
 
     @property
     def hoop_color(self) -> str:
@@ -651,7 +692,15 @@ class State(QObject):
     @hoop_color.setter
     def hoop_color(self, color: str) -> None:
         if self._properties.hoop_color != color:
-            self._undo_stack.push(UpdateStateHoopColorCommand(self, color, None))
+            self._undo_stack.push(
+                UpdateStatePropertyCommand(
+                    self,
+                    f"Hoop Color: {color}",
+                    self._properties.hoop_color,
+                    color,
+                    self._set_hoop_color,
+                )
+            )
 
     @property
     def canvas_background_color(self) -> str:
@@ -661,7 +710,15 @@ class State(QObject):
     @canvas_background_color.setter
     def canvas_background_color(self, color: str) -> None:
         if self._properties.canvas_background_color != color:
-            self._undo_stack.push(UpdateStateCanvasBackgroundColorCommand(self, color, None))
+            self._undo_stack.push(
+                UpdateStatePropertyCommand(
+                    self,
+                    f"Canvas Background: {color}",
+                    self._properties.canvas_background_color,
+                    color,
+                    self._set_canvas_background_color,
+                )
+            )
 
     @property
     def partition_foreground_color(self) -> str:
@@ -671,7 +728,15 @@ class State(QObject):
     @partition_foreground_color.setter
     def partition_foreground_color(self, color: str) -> None:
         if self._properties.partition_foreground_color != color:
-            self._undo_stack.push(UpdateStatePartitionForegroundColorCommand(self, color, None))
+            self._undo_stack.push(
+                UpdateStatePropertyCommand(
+                    self,
+                    f"Partition Foreground: {color}",
+                    self._properties.partition_foreground_color,
+                    color,
+                    self._set_partition_foreground_color,
+                )
+            )
 
     @property
     def partition_background_color(self) -> str:
@@ -681,7 +746,15 @@ class State(QObject):
     @partition_background_color.setter
     def partition_background_color(self, color: str) -> None:
         if self._properties.partition_background_color != color:
-            self._undo_stack.push(UpdateStatePartitionBackgroundColorCommand(self, color, None))
+            self._undo_stack.push(
+                UpdateStatePropertyCommand(
+                    self,
+                    f"Partition Background: {color}",
+                    self._properties.partition_background_color,
+                    color,
+                    self._set_partition_background_color,
+                )
+            )
 
     #
     # Private methods called by Undo Commands
@@ -733,10 +806,18 @@ class State(QObject):
         layer.partitions = dict(partitions)
         self.layer_partitions_changed.emit(layer)
 
-    def _add_layer(self, layer: Layer) -> None:
-        self._layers[layer.uuid] = layer
+    def _add_layer(self, layer: Layer, index: int | None = None) -> None:
+        if index is None or layer.uuid in self._layers:
+            self._layers[layer.uuid] = layer
+        else:
+            items = [(k, v) for k, v in self._layers.items() if k != layer.uuid]
+            clamped_idx = max(0, min(index, len(items)))
+            items.insert(clamped_idx, (layer.uuid, layer))
+            self._layers = dict(items)
         self.selected_layer_uuid = layer.uuid
         self.layer_added.emit(layer)
+        if index is not None and len(self._layers) > 1:
+            self.layers_reordered.emit()
 
     def _delete_layer(self, layer: Layer) -> None:
         try:

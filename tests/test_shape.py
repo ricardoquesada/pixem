@@ -58,25 +58,6 @@ class TestShape(unittest.TestCase):
         points.append(Point(2, 2))
         self.assertEqual(len(path.path), 2)  # Should still be 2
 
-    def test_path_mutability(self):
-        p1 = Point(0, 0)
-        p2 = Point(1, 1)
-        path = Path([p1])
-
-        # Append
-        path.append_point(p2)
-        self.assertEqual(len(path.path), 2)
-        self.assertEqual(path.path[1], p2)
-
-        # Delete
-        path.delete_point(p1)
-        self.assertEqual(len(path.path), 1)
-        self.assertEqual(path.path[0], p2)
-
-        # Delete non-existent raises ValueError (list.remove behavior)
-        with self.assertRaisesRegex(ValueError, "not in list"):
-            path.delete_point(p1)
-
     def test_path_equality(self):
         points = [Point(0, 0), Point(1, 1)]
         path1 = Path(points)
