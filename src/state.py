@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Self
 
 import toml
-from PySide6.QtCore import QByteArray, QObject, Signal
+from PySide6.QtCore import QByteArray, QFile, QIODevice, QObject, Signal
 from PySide6.QtGui import QColor, QImage, QImageWriter, QUndoStack
 
 from embroidery import EmbroideryExporter, StitchPlan, StitchPlanner
@@ -316,10 +316,18 @@ class State(QObject):
         """
         try:
             with atomic_temp_output(Path(filename)) as tmp_path:
-                writer = QImageWriter(str(tmp_path))
-                writer.setFormat(QByteArray(b"PNG"))
-                if not writer.write(image):
-                    raise OSError(writer.errorString() or "Failed to write PNG image")
+                qfile = QFile(str(tmp_path))
+                if not qfile.open(QIODevice.OpenModeFlag.WriteOnly):
+                    raise OSError(qfile.errorString() or "Failed to open temporary PNG file")
+                writer: QImageWriter | None = None
+                try:
+                    writer = QImageWriter(qfile, QByteArray(b"PNG"))
+                    if not writer.write(image):
+                        raise OSError(writer.errorString() or "Failed to write PNG image")
+                finally:
+                    # Release writer before closing qfile so the OS descriptor closes prior to os.replace().
+                    writer = None
+                    qfile.close()
         except OSError as exc:
             logger.error("Failed to save QImage to %s. Error: %s", filename, exc)
             return False

@@ -15,10 +15,11 @@ from unittest.mock import patch
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
-from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtCore import QBuffer, QEvent, QFile, QIODevice, QPointF, Qt
 from PySide6.QtGui import QColor, QImage, QKeyEvent, QMouseEvent, QPainter, QPdfWriter
 from PySide6.QtWidgets import QApplication
 
+import state as state_mod
 from canvas import Canvas, ViewMode
 from deselectable_list_widget import DeselectableListWidget
 from document import Document
@@ -100,16 +101,20 @@ class TestAuditFixes(unittest.TestCase):
             img.save(real_png)
 
             sym_png = os.path.join(tmpdir, "sym.png")
-            os.symlink(real_png, sym_png)
+            try:
+                os.symlink(real_png, sym_png)
+            except (OSError, NotImplementedError):
+                sym_png = ""
 
             big_png = os.path.join(tmpdir, "big.png")
             big_img = QImage(2049, 4, QImage.Format.Format_ARGB32)
             big_img.fill(QColor("#ff0000"))
             big_img.save(big_png)
 
-            _, err_sym = McpCommandController.build_mcp_layer({"filepath": sym_png})
-            self.assertIsNotNone(err_sym)
-            self.assertFalse(err_sym["success"])
+            if sym_png:
+                _, err_sym = McpCommandController.build_mcp_layer({"filepath": sym_png})
+                self.assertIsNotNone(err_sym)
+                self.assertFalse(err_sym["success"])
 
             _, err_missing = McpCommandController.build_mcp_layer({"filepath": tmpdir})
             self.assertIsNotNone(err_missing)
@@ -447,13 +452,19 @@ class TestAuditFixes(unittest.TestCase):
             opts,
         )
         renderer = EmbroideryReportRenderer(data=report_data, options=opts)
-        with tempfile.TemporaryDirectory() as tmpdir:
-            pdf = QPdfWriter(os.path.join(tmpdir, "out.pdf"))
+        buf = QBuffer()
+        self.assertTrue(buf.open(QIODevice.OpenModeFlag.WriteOnly))
+        pdf: QPdfWriter | None = None
+        try:
+            pdf = QPdfWriter(buf)
             with (
                 patch.object(QPainter, "end", autospec=True, return_value=False),
                 self.assertRaisesRegex(EmbroideryExportError, "finalize"),
             ):
                 renderer.render(pdf)
+        finally:
+            pdf = None
+            buf.close()
 
     # All 14 previously untested MainWindow MCP handlers
     def test_all_remaining_main_window_mcp_handlers(self) -> None:
@@ -523,6 +534,40 @@ class TestAuditFixes(unittest.TestCase):
         preview_res = call(win._on_mcp_render_stitch_preview, "pixel", None, False)
         self.assertTrue(preview_res["success"])
         self.assertTrue(preview_res["image_base64"])
+
+    def test_export_to_png_closes_qfile_before_atomic_replace(self) -> None:
+        state = State()
+        img = QImage(4, 4, QImage.Format.Format_ARGB32)
+        img.fill(QColor("#336699"))
+
+        opened_qfiles: list[QFile] = []
+        replace_open_states: list[bool] = []
+        orig_qfile = state_mod.QFile
+        orig_replace = os.replace
+
+        def _spy_qfile(*args, **kwargs):
+            qf = orig_qfile(*args, **kwargs)
+            opened_qfiles.append(qf)
+            return qf
+
+        def _spy_replace(src, dst):
+            replace_open_states.extend(qf.isOpen() for qf in opened_qfiles)
+            return orig_replace(src, dst)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            png_path = os.path.join(tmpdir, "out.png")
+            with (
+                patch.object(state_mod, "QFile", new=_spy_qfile),
+                patch.object(os, "replace", new=_spy_replace),
+            ):
+                self.assertTrue(state.export_to_png(png_path, img))
+
+            self.assertEqual(len(opened_qfiles), 1)
+            self.assertEqual(replace_open_states, [False])
+            self.assertEqual(sorted(os.listdir(tmpdir)), ["out.png"])
+            loaded = QImage(png_path)
+            self.assertFalse(loaded.isNull())
+            self.assertEqual((loaded.width(), loaded.height()), (4, 4))
 
 
 if __name__ == "__main__":

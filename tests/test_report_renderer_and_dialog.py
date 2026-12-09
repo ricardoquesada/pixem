@@ -1043,9 +1043,13 @@ class TestEmbroideryReportRenderer(unittest.TestCase):
             real_pdf = tmp_path / "real.pdf"
             real_pdf.write_bytes(b"keep-me")
             symlink_pdf = tmp_path / "link.pdf"
-            os.symlink(real_pdf, symlink_pdf)
-            with self.assertRaisesRegex(EmbroideryExportError, r"symbolic link"):
-                export_report_pdf(symlink_pdf, data_std, opts_std)
+            try:
+                os.symlink(real_pdf, symlink_pdf)
+            except (OSError, NotImplementedError):
+                symlink_pdf = None
+            if symlink_pdf is not None:
+                with self.assertRaisesRegex(EmbroideryExportError, r"symbolic link"):
+                    export_report_pdf(symlink_pdf, data_std, opts_std)
 
             with self.assertRaisesRegex(EmbroideryExportError, r"Parent directory does not exist"):
                 export_report_pdf(tmp_path / "missing_dir" / "out.pdf", data_std, opts_std)

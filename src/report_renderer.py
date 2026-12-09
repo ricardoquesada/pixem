@@ -16,7 +16,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QMarginsF, QPointF, QRectF, Qt
+from PySide6.QtCore import QFile, QIODevice, QMarginsF, QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -1731,18 +1731,25 @@ def export_report_pdf(
 
     try:
         with atomic_temp_output(out_path, suffix=".pdf") as tmp_path:
-            writer = QPdfWriter(tmp_path)
-            # Configure resolution and page layout before QPainter.begin() locks the PDF stream.
-            writer.setResolution(int(DEFAULT_DPI))
-            writer.setPageLayout(layout)
-            if options.project_title:
-                writer.setTitle(options.project_title)
-            writer.setCreator("Pixem")
+            qfile = QFile(tmp_path)
+            if not qfile.open(QIODevice.OpenModeFlag.WriteOnly):
+                raise OSError(qfile.errorString() or "Failed to open temporary PDF file")
+            writer: QPdfWriter | None = None
+            try:
+                writer = QPdfWriter(qfile)
+                # Set resolution and page layout before QPainter.begin() locks the PDF stream.
+                writer.setResolution(int(DEFAULT_DPI))
+                writer.setPageLayout(layout)
+                if options.project_title:
+                    writer.setTitle(options.project_title)
+                writer.setCreator("Pixem")
 
-            renderer = EmbroideryReportRenderer(data, options)
-            renderer.render(writer)
-            # Finalize and close the QPdfWriter handle before atomic_temp_output calls os.replace.
-            del writer
+                renderer = EmbroideryReportRenderer(data, options)
+                renderer.render(writer)
+            finally:
+                # Release writer and close qfile before atomic_temp_output replaces or unlinks it.
+                writer = None
+                qfile.close()
     except EmbroideryExportError:
         raise
     except (OSError, RuntimeError, ValueError) as exc:

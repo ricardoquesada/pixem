@@ -1212,13 +1212,19 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             png_target = os.path.join(tmpdir, "preview_out.png")
-            with patch.object(
-                QFileDialog,
-                "getSaveFileName",
-                autospec=True,
-                return_value=(png_target, "PNG (*.png)"),
+            with (
+                patch.object(
+                    QFileDialog,
+                    "getSaveFileName",
+                    autospec=True,
+                    return_value=(png_target, "PNG (*.png)"),
+                ),
+                patch.object(QMessageBox, "critical", autospec=True) as mock_crit,
+                patch.object(QMessageBox, "warning", autospec=True) as mock_warn,
             ):
                 win._on_export_to_png_as()
+            mock_crit.assert_not_called()
+            mock_warn.assert_not_called()
             self.assertTrue(os.path.exists(png_target))
             self.assertIn("Exported PNG to", win.statusBar().currentMessage())
             self.assertIn(png_target, win.statusBar().currentMessage())
