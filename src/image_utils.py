@@ -374,6 +374,90 @@ def _paint_glyph_delete(painter: QPainter, fg: QColor) -> None:
     painter.drawLine(QPointF(9.2, 6.8), QPointF(9.2, 11.2))
 
 
+def _paint_glyph_flood_fill(painter: QPainter, fg: QColor) -> None:
+    pen = QPen(fg, 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    # Tilted paint bucket body
+    bucket = QPolygonF(
+        [
+            QPointF(3.0, 8.2),
+            QPointF(7.6, 3.6),
+            QPointF(11.6, 7.6),
+            QPointF(7.0, 12.2),
+        ]
+    )
+    painter.drawPolygon(bucket)
+    # Bucket handle arc
+    handle = QPainterPath()
+    handle.moveTo(5.6, 5.6)
+    handle.quadTo(6.2, 2.0, 9.2, 4.4)
+    painter.drawPath(handle)
+    # Pouring paint droplet on the right
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(fg))
+    droplet = QPainterPath()
+    droplet.moveTo(12.6, 9.0)
+    droplet.quadTo(14.3, 11.8, 12.6, 13.6)
+    droplet.quadTo(10.9, 11.8, 12.6, 9.0)
+    painter.drawPath(droplet)
+
+
+def _paint_glyph_color_replace(painter: QPainter, fg: QColor) -> None:
+    pen = QPen(fg, 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    # Source swatch (top-left, outlined)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawRoundedRect(QRectF(2.2, 2.2, 5.4, 5.4), 1.0, 1.0)
+    # Target swatch (bottom-right, filled)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(fg))
+    painter.drawRoundedRect(QRectF(8.4, 8.4, 5.4, 5.4), 1.0, 1.0)
+    # Swap/replace arrow from top-right to target
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    arrow = QPainterPath()
+    arrow.moveTo(9.4, 3.5)
+    arrow.quadTo(13.2, 3.5, 13.2, 6.8)
+    painter.drawPath(arrow)
+    painter.drawPolyline(QPolygonF([QPointF(11.5, 5.6), QPointF(13.2, 7.0), QPointF(14.6, 5.4)]))
+
+
+def _paint_glyph_zoom_fit(painter: QPainter, fg: QColor) -> None:
+    pen = QPen(fg, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    # Four corner brackets
+    corners = (
+        (QPointF(2.2, 5.4), QPointF(2.2, 2.2), QPointF(5.4, 2.2)),
+        (QPointF(10.6, 2.2), QPointF(13.8, 2.2), QPointF(13.8, 5.4)),
+        (QPointF(13.8, 10.6), QPointF(13.8, 13.8), QPointF(10.6, 13.8)),
+        (QPointF(5.4, 13.8), QPointF(2.2, 13.8), QPointF(2.2, 10.6)),
+    )
+    for pts in corners:
+        painter.drawPolyline(QPolygonF(pts))
+    # Centered inner frame
+    painter.drawRect(QRectF(5.4, 5.4, 5.2, 5.2))
+
+
+def _paint_glyph_change_color(painter: QPainter, fg: QColor) -> None:
+    pen = QPen(fg, 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    # Outer ring with half-filled swatch center representing color replacement
+    painter.drawEllipse(QRectF(2.2, 2.2, 11.6, 11.6))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(fg))
+    wedge = QPainterPath()
+    wedge.moveTo(8.0, 8.0)
+    wedge.arcTo(QRectF(4.4, 4.4, 7.2, 7.2), 45.0, 180.0)
+    wedge.closeSubpath()
+    painter.drawPath(wedge)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawEllipse(QRectF(4.4, 4.4, 7.2, 7.2))
+
+
 _GLYPH_PAINTERS: Mapping[str, Callable[[QPainter, QColor], None]] = MappingProxyType(
     {
         "export": _paint_glyph_export,
@@ -385,6 +469,10 @@ _GLYPH_PAINTERS: Mapping[str, Callable[[QPainter, QColor], None]] = MappingProxy
         "reorder": _paint_glyph_reorder,
         "edit_partition": _paint_glyph_edit_partition,
         "delete": _paint_glyph_delete,
+        "flood_fill": _paint_glyph_flood_fill,
+        "color_replace": _paint_glyph_color_replace,
+        "zoom_fit": _paint_glyph_zoom_fit,
+        "change_color": _paint_glyph_change_color,
     }
 )
 
@@ -395,7 +483,9 @@ def create_toolbar_glyph_icon(kind: str, size: int = 16) -> QIcon:
     Args:
         kind: Glyph identifier key (one of ``"export"``, ``"pixel_view"``,
             ``"realistic_stitch"``, ``"technical_stitch"``, ``"jump_stitches"``,
-            ``"stitch_player"``, ``"reorder"``, ``"edit_partition"``, or ``"delete"``).
+            ``"stitch_player"``, ``"reorder"``, ``"edit_partition"``, ``"delete"``,
+            ``"flood_fill"``, ``"color_replace"``, ``"zoom_fit"``, or
+            ``"change_color"``).
         size: Square icon dimension in logical pixels. Defaults to ``16``.
 
     Returns:

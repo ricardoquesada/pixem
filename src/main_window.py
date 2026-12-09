@@ -3726,7 +3726,11 @@ class MainWindow(QMainWindow):
             self.canvas.mode = Canvas.Mode.MOVE
 
     def _edit_layer_pixels(self, layer: ImageLayer):
-        dialog = PixelEditorDialog(layer.image, self)
+        dialog = PixelEditorDialog(
+            layer.image,
+            self,
+            has_custom_routing=layer.has_custom_routing,
+        )
         new_image = None
         try:
             if dialog.exec() == QDialog.Accepted:

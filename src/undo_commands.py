@@ -450,13 +450,16 @@ class UpdatePartitionRouteCommand(QUndoCommand):
         self._partition = partition
         self._new_route = list(route)
         self._old_route = list(partition.route)
+        self._old_has_custom_routing = layer.has_custom_routing
 
     @override
     def undo(self) -> None:
+        self._layer.has_custom_routing = self._old_has_custom_routing
         self._state._update_partition_route(self._layer, self._partition, self._old_route)
 
     @override
     def redo(self) -> None:
+        self._layer.has_custom_routing = True
         self._state._update_partition_route(self._layer, self._partition, self._new_route)
 
 
@@ -483,13 +486,16 @@ class UpdateLayerPartitionsCommand(QUndoCommand):
         self._layer = layer
         self._new_partitions = dict(partitions)
         self._old_partitions = copy.copy(layer.partitions)
+        self._old_has_custom_routing = layer.has_custom_routing
 
     @override
     def undo(self) -> None:
+        self._layer.has_custom_routing = self._old_has_custom_routing
         self._state._update_layer_partitions(self._layer, self._old_partitions)
 
     @override
     def redo(self) -> None:
+        self._layer.has_custom_routing = True
         self._state._update_layer_partitions(self._layer, self._new_partitions)
 
 
@@ -520,15 +526,18 @@ class UpdateLayerImageCommand(QUndoCommand):
         self._old_image = layer.image.copy()
         self._new_partitions = dict(new_partitions)
         self._old_partitions = copy.copy(layer.partitions)
+        self._old_has_custom_routing = layer.has_custom_routing
 
     @override
     def undo(self) -> None:
+        self._layer.has_custom_routing = self._old_has_custom_routing
         self._state._update_layer_image_and_partitions(
             self._layer, self._old_image, self._old_partitions
         )
 
     @override
     def redo(self) -> None:
+        self._layer.has_custom_routing = False
         self._state._update_layer_image_and_partitions(
             self._layer, self._new_image, self._new_partitions
         )
@@ -560,13 +569,16 @@ class DeletePartitionCommand(QUndoCommand):
         self._partition = partition
         self._new_partitions = dict(new_partitions)
         self._old_partitions = layer.partitions
+        self._old_has_custom_routing = layer.has_custom_routing
 
     @override
     def undo(self) -> None:
+        self._layer.has_custom_routing = self._old_has_custom_routing
         self._state._update_layer_partitions(self._layer, self._old_partitions)
 
     @override
     def redo(self) -> None:
+        self._layer.has_custom_routing = True
         self._state._update_layer_partitions(self._layer, self._new_partitions)
 
 

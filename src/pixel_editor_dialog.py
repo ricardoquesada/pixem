@@ -4,13 +4,26 @@
 
 import logging
 import math
+from collections import deque
 from collections.abc import Iterator
 from enum import IntEnum, auto
 from typing import override
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal, Slot
+from PySide6.QtCore import (
+    QEvent,
+    QPoint,
+    QPointF,
+    QRect,
+    QRectF,
+    QSignalBlocker,
+    QSize,
+    Qt,
+    Signal,
+    Slot,
+)
 from PySide6.QtGui import (
     QAction,
+    QActionGroup,
     QBrush,
     QColor,
     QFocusEvent,
@@ -46,7 +59,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from image_utils import create_icon_from_svg
+from image_utils import create_icon_from_svg, create_toolbar_glyph_icon
 from viewport_zoom import ViewportZoomController, apply_anchored_scroll_zoom
 
 logger = logging.getLogger(__name__)
@@ -159,6 +172,8 @@ class PixelImageWidget(QWidget):
         PENCIL = auto()
         ERASER = auto()
         COLOR_PICKER = auto()
+        FLOOD_FILL = auto()
+        COLOR_REPLACE = auto()
 
     def __init__(self, image: QImage, parent: QWidget | None = None):
         """Initializes the instance.
@@ -172,7 +187,7 @@ class PixelImageWidget(QWidget):
         self._zoom_factor = 16.0
         self._tool = self.Tool.PENCIL
         self._active_color = QColor(Qt.GlobalColor.black)
-        self._show_grid = False
+        self._show_grid = True
         self._is_drawing = False
         self._image_before_stroke: QImage | None = None
         self._last_draw_pos: QPoint | None = None
@@ -189,6 +204,16 @@ class PixelImageWidget(QWidget):
     def zoom_factor(self) -> float:
         """Current magnification factor of the pixel editor canvas."""
         return self._zoom_factor
+
+    @property
+    def tool(self) -> Tool:
+        """Currently active pixel editing tool."""
+        return self._tool
+
+    @property
+    def active_color(self) -> QColor:
+        """Currently selected brush/fill color."""
+        return self._active_color
 
     def get_image(self) -> QImage:
         """Returns the current edited QImage."""
@@ -256,6 +281,15 @@ class PixelImageWidget(QWidget):
     def zoom_reset(self) -> None:
         """Resets the zoom factor back to the default 16x magnification."""
         self.set_zoom_factor(DEFAULT_PIXEL_ZOOM_FACTOR)
+
+    def zoom_fit(self, viewport_size: QSize) -> None:
+        """Adjusts zoom factor so the full image fits inside ``viewport_size``."""
+        img_w = self._image.width()
+        img_h = self._image.height()
+        if img_w <= 0 or img_h <= 0 or viewport_size.width() <= 0 or viewport_size.height() <= 0:
+            return
+        fit_zoom = min(viewport_size.width() / img_w, viewport_size.height() / img_h)
+        self.set_zoom_factor(fit_zoom)
 
     @Slot(float, object, bool)
     def zoom_by(
@@ -374,6 +408,56 @@ class PixelImageWidget(QWidget):
         if self._apply_tool_at_pixel(pos.x(), pos.y()):
             self.update()
 
+    def _push_image_command(self, before: QImage, description: str) -> None:
+        dialog = self.window()
+        if isinstance(dialog, PixelEditorDialog):
+            command = EditImageCommand(self, before, self._image.copy(), description)
+            dialog.undo_stack.push(command)
+
+    def _apply_flood_fill(self, x: int, y: int) -> None:
+        width = self._image.width()
+        height = self._image.height()
+        if x < 0 or x >= width or y < 0 or y >= height:
+            return
+        target_rgba = self._image.pixel(x, y)
+        if target_rgba == self._active_color.rgba():
+            return
+
+        before = self._image.copy()
+        queue: deque[tuple[int, int]] = deque([(x, y)])
+        self._image.setPixelColor(x, y, self._active_color)
+        while queue:
+            cx, cy = queue.popleft()
+            for nx, ny in ((cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)):
+                if (
+                    0 <= nx < width
+                    and 0 <= ny < height
+                    and self._image.pixel(nx, ny) == target_rgba
+                ):
+                    self._image.setPixelColor(nx, ny, self._active_color)
+                    queue.append((nx, ny))
+
+        self.update()
+        self._push_image_command(before, "Flood Fill")
+
+    def _apply_color_replace(self, x: int, y: int) -> None:
+        width = self._image.width()
+        height = self._image.height()
+        if x < 0 or x >= width or y < 0 or y >= height:
+            return
+        target_rgba = self._image.pixel(x, y)
+        if target_rgba == self._active_color.rgba():
+            return
+
+        before = self._image.copy()
+        for py in range(height):
+            for px in range(width):
+                if self._image.pixel(px, py) == target_rgba:
+                    self._image.setPixelColor(px, py, self._active_color)
+
+        self.update()
+        self._push_image_command(before, "Replace Color")
+
     @override
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.MiddleButton or (
@@ -397,11 +481,17 @@ class PixelImageWidget(QWidget):
 
         if event.button() == Qt.MouseButton.LeftButton:
             event.accept()
-            self._is_drawing = True
-            self._image_before_stroke = self._image.copy()
             pos = event.position()
             x = int(pos.x() / self._zoom_factor)
             y = int(pos.y() / self._zoom_factor)
+            if self._tool == self.Tool.FLOOD_FILL:
+                self._apply_flood_fill(x, y)
+                return
+            if self._tool == self.Tool.COLOR_REPLACE:
+                self._apply_color_replace(x, y)
+                return
+            self._is_drawing = True
+            self._image_before_stroke = self._image.copy()
             self._last_draw_pos = QPoint(x, y)
             self._apply_tool(self._last_draw_pos)
 
@@ -545,17 +635,25 @@ class PixelImageWidget(QWidget):
 class PixelEditorDialog(QDialog):
     """A dialog for editing the pixel art of a layer."""
 
-    def __init__(self, image: QImage, parent: QWidget | None = None):
+    def __init__(
+        self,
+        image: QImage,
+        parent: QWidget | None = None,
+        has_custom_routing: bool = True,
+    ):
         """Initializes the instance.
 
         Args:
             image: Source layer image to edit.
             parent: Optional parent widget.
+            has_custom_routing: Whether modifying pixels should prompt before
+                regenerating custom partition routes on accept.
         """
         super().__init__(parent)
         self.setWindowTitle(self.tr("Pixel Editor"))
 
         self._original_image = image.convertToFormat(QImage.Format.Format_ARGB32)
+        self._has_custom_routing = bool(has_custom_routing)
         self._undo_stack = QUndoStack(self)
         self._image_widget = PixelImageWidget(self._original_image, self)
 
@@ -573,6 +671,8 @@ class PixelEditorDialog(QDialog):
 
         self._hover_coords: tuple[int | None, int | None] = (None, None)
         self._mode_actions: dict[PixelImageWidget.Tool, QAction] = {}
+        self._tool_action_group = QActionGroup(self)
+        self._tool_action_group.setExclusive(True)
         palette_group = self._build_palette_group()
         toolbar = self._build_toolbar()
         self._setup_layout(toolbar, palette_group)
@@ -580,6 +680,7 @@ class PixelEditorDialog(QDialog):
         self._image_widget.color_picked.connect(self._on_color_picked)
         self._image_widget.hover_position_changed.connect(self._on_hover_position_changed)
         self._image_widget.zoom_changed.connect(self._on_zoom_changed)
+        self._undo_stack.indexChanged.connect(self._on_undo_index_changed)
         # Populate palette after toolbar actions exist so initial selection triggers pencil.
         self._populate_palette()
         self._resize_dialog()
@@ -623,8 +724,37 @@ class PixelEditorDialog(QDialog):
             action.setCheckable(True)
             action.setData(tool_type)
             action.triggered.connect(self._on_tool_action_triggered)
+            self._tool_action_group.addAction(action)
             toolbar.addAction(action)
             self._mode_actions[tool_type] = action
+
+        self._flood_fill_action = QAction(
+            create_toolbar_glyph_icon("flood_fill", ICON_SIZE),
+            self.tr("Flood Fill"),
+            self,
+        )
+        self._flood_fill_action.setShortcut(QKeySequence("G"))
+        self._flood_fill_action.setToolTip(self.tr("Flood Fill (G)"))
+        self._flood_fill_action.setCheckable(True)
+        self._flood_fill_action.setData(PixelImageWidget.Tool.FLOOD_FILL)
+        self._flood_fill_action.triggered.connect(self._on_tool_action_triggered)
+        self._tool_action_group.addAction(self._flood_fill_action)
+        toolbar.addAction(self._flood_fill_action)
+        self._mode_actions[PixelImageWidget.Tool.FLOOD_FILL] = self._flood_fill_action
+
+        self._color_replace_action = QAction(
+            create_toolbar_glyph_icon("color_replace", ICON_SIZE),
+            self.tr("Replace Color"),
+            self,
+        )
+        self._color_replace_action.setShortcut(QKeySequence("R"))
+        self._color_replace_action.setToolTip(self.tr("Replace Color (R)"))
+        self._color_replace_action.setCheckable(True)
+        self._color_replace_action.setData(PixelImageWidget.Tool.COLOR_REPLACE)
+        self._color_replace_action.triggered.connect(self._on_tool_action_triggered)
+        self._tool_action_group.addAction(self._color_replace_action)
+        toolbar.addAction(self._color_replace_action)
+        self._mode_actions[PixelImageWidget.Tool.COLOR_REPLACE] = self._color_replace_action
 
         self._mode_actions[PixelImageWidget.Tool.PENCIL].setChecked(True)
         toolbar.addSeparator()
@@ -657,14 +787,26 @@ class PixelEditorDialog(QDialog):
         self._zoom_reset_action.triggered.connect(self._image_widget.zoom_reset)
         toolbar.addAction(self._zoom_reset_action)
 
+        self._zoom_fit_action = QAction(
+            create_toolbar_glyph_icon("zoom_fit", ICON_SIZE),
+            self.tr("Zoom to Fit"),
+            self,
+        )
+        self._zoom_fit_action.setShortcut(QKeySequence("Ctrl+9"))
+        self._zoom_fit_action.setToolTip(self.tr("Zoom to Fit (Ctrl+9)"))
+        self._zoom_fit_action.triggered.connect(self._on_zoom_fit)
+        toolbar.addAction(self._zoom_fit_action)
+
         show_grid_action = QAction(
             create_icon_from_svg(":/icons/svg/actions/show-grid-symbolic.svg", ICON_SIZE),
             self.tr("Show Grid"),
             self,
         )
         show_grid_action.setCheckable(True)
+        show_grid_action.setChecked(True)
         show_grid_action.toggled.connect(self._image_widget.set_show_grid)
         toolbar.addAction(show_grid_action)
+        self._show_grid_action = show_grid_action
         toolbar.addSeparator()
 
         undo_action = self._undo_stack.createUndoAction(self, self.tr("Undo"))
@@ -719,6 +861,26 @@ class PixelEditorDialog(QDialog):
     def _on_zoom_changed(self, _zoom: float) -> None:
         self._update_status_label()
 
+    @Slot()
+    def _on_zoom_fit(self) -> None:
+        self._image_widget.zoom_fit(self._scroll_area.viewport().size())
+
+    @Slot(int)
+    def _on_undo_index_changed(self, _index: int) -> None:
+        self._sync_palette_with_image()
+
+    def _sync_palette_with_image(self) -> None:
+        active_color = self._image_widget.active_color
+        with QSignalBlocker(self._palette_list):
+            self._palette_list.clear()
+            selected_item: QListWidgetItem | None = None
+            for color in _extract_unique_colors(self._image_widget.get_image()):
+                item = self._add_color_to_palette_widget(color)
+                if color == active_color:
+                    selected_item = item
+            if selected_item is not None:
+                self._palette_list.setCurrentItem(selected_item)
+
     @property
     def undo_stack(self) -> QUndoStack:
         """The local undo stack for pixel drawing operations."""
@@ -758,7 +920,11 @@ class PixelEditorDialog(QDialog):
         if item:
             color = item.data(Qt.UserRole)
             self._image_widget.set_active_color(color)
-            self._mode_actions[PixelImageWidget.Tool.PENCIL].trigger()
+            if self._image_widget.tool not in (
+                PixelImageWidget.Tool.FLOOD_FILL,
+                PixelImageWidget.Tool.COLOR_REPLACE,
+            ):
+                self._mode_actions[PixelImageWidget.Tool.PENCIL].trigger()
 
     @Slot()
     def _on_add_color_clicked(self) -> None:
@@ -790,7 +956,7 @@ class PixelEditorDialog(QDialog):
 
     @override
     def accept(self) -> None:
-        if self._image_widget.get_image() != self._original_image:
+        if self._has_custom_routing and self._image_widget.get_image() != self._original_image:
             ret = QMessageBox.warning(
                 self,
                 self.tr("Regenerate Partitions?"),
@@ -829,6 +995,14 @@ class PixelEditorDialog(QDialog):
         screen_geometry = screen.availableGeometry()
         max_width = int(screen_geometry.width() * 0.9)
         max_height = int(screen_geometry.height() * 0.9)
+
+        viewport_budget = QSize(max(1024, max_width - 180), max(1024, max_height - 120))
+        img = self._image_widget.get_image()
+        if (
+            img.width() * DEFAULT_PIXEL_ZOOM_FACTOR > viewport_budget.width()
+            or img.height() * DEFAULT_PIXEL_ZOOM_FACTOR > viewport_budget.height()
+        ):
+            self._image_widget.zoom_fit(viewport_budget)
 
         width = self._image_widget.sizeHint().width() + 180
         height = self._image_widget.sizeHint().height() + 120

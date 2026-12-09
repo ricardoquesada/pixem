@@ -180,6 +180,7 @@ class Layer:
         self._partitions: dict[str, Partition] = {}
         self._selected_partition_uuid: str | None = None
         self._embroidery_params = EmbroideryParameters()
+        self._has_custom_routing: bool = False
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -247,6 +248,10 @@ class Layer:
                 if duplicate_key is not None:
                     del self._partitions[duplicate_key]
                 self._partitions[key] = part
+        if "has_custom_routing" in data:
+            self._has_custom_routing = bool(data["has_custom_routing"])
+        else:
+            self._has_custom_routing = bool(self._partitions)
         if "selected_partition_uuid" in data:
             self._selected_partition_uuid = data["selected_partition_uuid"]
         if "uuid" in data:
@@ -257,7 +262,8 @@ class Layer:
 
         Returns:
             Dictionary containing UUID, properties, embroidery parameters,
-            Base64 PNG image data, partitions, and concrete ``layer_type``.
+            Base64 PNG image data, partitions, ``has_custom_routing``, and
+            concrete ``layer_type``.
         """
         return {
             "uuid": self._uuid,
@@ -266,6 +272,7 @@ class Layer:
             "partitions": {key: partition.to_dict() for key, partition in self._partitions.items()},
             "image": image_utils.qimage_to_base64_string(self._image),
             "selected_partition_uuid": self._selected_partition_uuid,
+            "has_custom_routing": self._has_custom_routing,
             "layer_type": self.__class__.__name__,
         }
 
@@ -279,6 +286,7 @@ class Layer:
         """
         parser = ImageParser(self._image, background_color)
         self._partitions = parser.partitions
+        self._has_custom_routing = False
 
     @property
     def image(self) -> QImage:
@@ -407,6 +415,15 @@ class Layer:
     def embroidery_params(self, value: EmbroideryParameters) -> None:
         self._embroidery_params = value
 
+    @property
+    def has_custom_routing(self) -> bool:
+        """Whether this layer's partition routes or order were customized after creation."""
+        return self._has_custom_routing
+
+    @has_custom_routing.setter
+    def has_custom_routing(self, value: bool) -> None:
+        self._has_custom_routing = bool(value)
+
     def is_point_inside(self, point: QPointF) -> bool:
         """Tests whether a world-space point falls inside this rotated layer.
 
@@ -521,6 +538,7 @@ class Layer:
         target._partitions = {
             key: copy.deepcopy(partition) for key, partition in self._partitions.items()
         }
+        target._has_custom_routing = self._has_custom_routing
 
     def clone(self) -> "Layer":
         """Returns a deep copy of this layer with a fresh UUID."""
