@@ -35,10 +35,9 @@ class ImageParser:
                 OKLab lightness.
         """
         self._path_finder = PathFinder(image)
-        width, height = image.width(), image.height()
         self._partitions: dict[str, Partition] = {}
 
-        color_pixels = self._collect_pixels_by_color(width, height)
+        color_pixels = self._collect_pixels_by_color()
 
         if background_color is None:
             sorted_colors = sorted(
@@ -86,16 +85,11 @@ class ImageParser:
         partition = Partition(shapes, name, color_str)
         self._partitions[str(uuid.uuid4())] = partition
 
-    def _collect_pixels_by_color(self, width: int, height: int) -> dict[int, list[tuple[int, int]]]:
+    def _collect_pixels_by_color(self) -> dict[int, list[tuple[int, int]]]:
         """Collects non-transparent pixel coordinates grouped by 24-bit RGB integer."""
         color_pixels: dict[int, list[tuple[int, int]]] = {}
-
-        for x in range(width):
-            for y in range(height):
-                color = self._path_finder.get_pixel_color(x, y)
-                if color == -1:
-                    continue
-                color_pixels.setdefault(color, []).append((x, y))
+        for x, y, color in self._path_finder.opaque_pixels:
+            color_pixels.setdefault(color, []).append((x, y))
         return color_pixels
 
     @property

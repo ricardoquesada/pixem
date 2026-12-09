@@ -20,7 +20,7 @@ from collections.abc import Collection, Iterable, Sequence
 
 import networkx as nx
 from coloraide import Color
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtGui import QImage
 
 from shape import Path, Point, Rect, Shape
 
@@ -709,15 +709,6 @@ def _run_or_opt_pass(
     return False
 
 
-def _min_edge_weight(w1: float | None, w2: float | None) -> float | None:
-    """Returns the smaller non-None border weight, or None if both are excluded."""
-    if w1 is None:
-        return w2
-    if w2 is None:
-        return w1
-    return min(w1, w2)
-
-
 def _dijkstra_to_targets(
     vadj_w: dict[tuple[int, int], list[tuple[tuple[int, int], float]]],
     start_pixels: Iterable[tuple[int, int]],
@@ -895,6 +886,7 @@ class PathFinder:
             image: Source ``QImage`` whose opaque pixels form traversable cells.
         """
         self._image_matrix: list[list[int]] = []
+        self._opaque_pixels: list[tuple[int, int, int]] = []
         self._vertex_graph: dict[tuple[int, bool], nx.Graph] = {}
         self._weighted_vertex_adj: dict[
             tuple[int, frozenset[int], bool],
@@ -905,19 +897,47 @@ class PathFinder:
 
         self._put_pixels_in_matrix(image)
 
-    def _put_pixels_in_matrix(self, img: QImage) -> None:
-        """Populates the internal 2D pixel matrix, marking transparent cells ``-1``."""
-        width, height = self._width, self._height
-        self._image_matrix = [[-1 for _ in range(height)] for _ in range(width)]
+    @property
+    def opaque_pixels(self) -> Sequence[tuple[int, int, int]]:
+        """Ordered ``(x, y, rgb24)`` tuples for all fully opaque pixels in ``image``."""
+        return self._opaque_pixels
 
-        for y in range(height):
+    def _put_pixels_in_matrix(self, img: QImage) -> None:
+        """Populates the internal 2D pixel matrix and opaque-pixel list cleanly."""
+        width, height = self._width, self._height
+        matrix = [[-1] * height for _ in range(width)]
+        self._image_matrix = matrix
+        self._opaque_pixels = []
+        if width <= 0 or height <= 0:
+            return
+
+        argb_img = (
+            img
+            if img.format() == QImage.Format.Format_ARGB32
+            else img.convertToFormat(QImage.Format.Format_ARGB32)
+        )
+        stride_px = argb_img.bytesPerLine() // 4
+        if sys.byteorder == "little" and stride_px >= width:
+            buf = memoryview(argb_img.constBits()).cast("I")
+            # Iterate in (x, y) order so ImageParser partition order stays preserved.
             for x in range(width):
-                color: QColor = img.pixelColor(x, y)
-                argb = color.rgba()
-                alpha = (argb >> 24) & 0xFF
-                if alpha != 255:
-                    continue
-                self._image_matrix[x][y] = argb & 0xFFFFFF
+                col = matrix[x]
+                for y in range(height):
+                    argb = buf[y * stride_px + x]
+                    if (argb >> 24) == 0xFF:
+                        rgb = argb & 0xFFFFFF
+                        col[y] = rgb
+                        self._opaque_pixels.append((x, y, rgb))
+            return
+
+        for x in range(width):
+            col = matrix[x]
+            for y in range(height):
+                argb = argb_img.pixel(x, y)
+                if ((argb >> 24) & 0xFF) == 255:
+                    rgb = argb & 0xFFFFFF
+                    col[y] = rgb
+                    self._opaque_pixels.append((x, y, rgb))
 
     def _is_solid(self, pixel_x: int, pixel_y: int) -> bool:
         """Returns whether ``(pixel_x, pixel_y)`` is an in-bounds opaque pixel."""
@@ -1128,62 +1148,6 @@ class PathFinder:
         simplified.append(Point(node_path[-1][0], node_path[-1][1]))
         return simplified
 
-    def _edge_pixel_weight(
-        self,
-        pixel_x: int,
-        pixel_y: int,
-        target_color: int,
-        target_color_obj: Color | None,
-        covered_set: frozenset[int],
-        allow_foreign_bridges: bool,
-        foreign_weight_cache: dict[int, float],
-    ) -> float | None:
-        """Scores one pixel bordering a vertex edge for Stage 1/2 bridging.
-
-        Transparent/OOB cells (``-1``) are rejected *before* matching ``target_color``
-        so an unset ``Partition.color`` (``-1``) never treats transparent space as
-        weight ``1.0``.
-
-        Args:
-            pixel_x: Horizontal pixel coordinate.
-            pixel_y: Vertical pixel coordinate.
-            target_color: Target 24-bit RGB integer (``-1`` when unset).
-            target_color_obj: Prebuilt ``Color`` for CIEDE2000 scoring, or None
-                when foreign bridges are disabled or ``target_color < 0``.
-            covered_set: Later-stitched 24-bit RGB colors beneath which travel
-                bridges may hide.
-            allow_foreign_bridges: Whether already-stitched opaque colors may be
-                traversed.
-            foreign_weight_cache: Per-color memoization cache for delta-E weights.
-
-        Returns:
-            Edge weight tier (``1.0``, ``1.15``, or ``>= 1.2``), or None if the
-            pixel cannot be crossed.
-        """
-        if not (0 <= pixel_x < self._width and 0 <= pixel_y < self._height):
-            return None
-
-        pixel_color = self._image_matrix[pixel_x][pixel_y]
-        if pixel_color == -1:
-            return None
-        if pixel_color == target_color:
-            return _SAME_COLOR_EDGE_WEIGHT
-        if pixel_color in covered_set:
-            return _COVERED_COLOR_EDGE_WEIGHT
-        if not allow_foreign_bridges:
-            return None
-        if target_color_obj is None:
-            return _FOREIGN_MIN_EDGE_WEIGHT
-
-        cached = foreign_weight_cache.get(pixel_color)
-        if cached is not None:
-            return cached
-
-        delta_e = target_color_obj.delta_e(Color(f"#{pixel_color:06x}"), method="2000")
-        weight = max(_FOREIGN_MIN_EDGE_WEIGHT, 1.0 + 0.1 * (delta_e**2))
-        foreign_weight_cache[pixel_color] = weight
-        return weight
-
     def _build_weighted_vertex_adj(
         self,
         color: int,
@@ -1216,61 +1180,40 @@ class PathFinder:
         target_color_obj = (
             Color(f"#{color:06x}") if (allow_foreign_bridges and color >= 0) else None
         )
-        foreign_weight_cache: dict[int, float] = {}
+        color_weight_cache: dict[int, float | None] = {}
+        edge_weights: dict[tuple[tuple[int, int], tuple[int, int]], float] = {}
+
+        for px, py, pixel_color in self._opaque_pixels:
+            weight = color_weight_cache.get(pixel_color, -1.0)
+            if weight == -1.0:
+                if pixel_color == color:
+                    weight = _SAME_COLOR_EDGE_WEIGHT
+                elif pixel_color in covered_set:
+                    weight = _COVERED_COLOR_EDGE_WEIGHT
+                elif not allow_foreign_bridges:
+                    weight = None
+                elif target_color_obj is None:
+                    weight = _FOREIGN_MIN_EDGE_WEIGHT
+                else:
+                    delta_e = target_color_obj.delta_e(Color(f"#{pixel_color:06x}"), method="2000")
+                    weight = max(_FOREIGN_MIN_EDGE_WEIGHT, 1.0 + 0.1 * (delta_e**2))
+                color_weight_cache[pixel_color] = weight
+            if weight is None:
+                continue
+
+            tl = (px, py)
+            tr = (px + 1, py)
+            bl = (px, py + 1)
+            br = (px + 1, py + 1)
+            for edge in ((tl, tr), (bl, br), (tl, bl), (tr, br)):
+                existing = edge_weights.get(edge)
+                if existing is None or weight < existing:
+                    edge_weights[edge] = weight
+
         vadj: dict[tuple[int, int], list[tuple[tuple[int, int], float]]] = {}
-        w_vertex, h_vertex = self._width + 1, self._height + 1
-
-        for y in range(h_vertex):
-            for x in range(w_vertex):
-                if x + 1 < w_vertex:
-                    w_top = self._edge_pixel_weight(
-                        x,
-                        y - 1,
-                        color,
-                        target_color_obj,
-                        covered_set,
-                        allow_foreign_bridges,
-                        foreign_weight_cache,
-                    )
-                    w_bot = self._edge_pixel_weight(
-                        x,
-                        y,
-                        color,
-                        target_color_obj,
-                        covered_set,
-                        allow_foreign_bridges,
-                        foreign_weight_cache,
-                    )
-                    w = _min_edge_weight(w_top, w_bot)
-                    if w is not None:
-                        u, v = (x, y), (x + 1, y)
-                        vadj.setdefault(u, []).append((v, w))
-                        vadj.setdefault(v, []).append((u, w))
-
-                if y + 1 < h_vertex:
-                    w_left = self._edge_pixel_weight(
-                        x - 1,
-                        y,
-                        color,
-                        target_color_obj,
-                        covered_set,
-                        allow_foreign_bridges,
-                        foreign_weight_cache,
-                    )
-                    w_right = self._edge_pixel_weight(
-                        x,
-                        y,
-                        color,
-                        target_color_obj,
-                        covered_set,
-                        allow_foreign_bridges,
-                        foreign_weight_cache,
-                    )
-                    w = _min_edge_weight(w_left, w_right)
-                    if w is not None:
-                        u, v = (x, y), (x, y + 1)
-                        vadj.setdefault(u, []).append((v, w))
-                        vadj.setdefault(v, []).append((u, w))
+        for (u, v), weight in sorted(edge_weights.items()):
+            vadj.setdefault(u, []).append((v, weight))
+            vadj.setdefault(v, []).append((u, weight))
 
         self._weighted_vertex_adj[cache_key] = vadj
         return vadj
@@ -1636,15 +1579,23 @@ class PathFinder:
             return []
 
         pixel_coords = {(rect.x, rect.y) for rect in rects}
-        graph = nx.Graph()
-        graph.add_nodes_from(pixel_coords)
-        for px, py in pixel_coords:
-            for dx, dy in _ALL_8_DIRS:
-                nb = (px + dx, py + dy)
-                if nb in pixel_coords:
-                    graph.add_edge((px, py), nb)
+        unvisited = set(pixel_coords)
+        raw_blocks: list[set[tuple[int, int]]] = []
+        while unvisited:
+            seed = unvisited.pop()
+            comp = {seed}
+            queue: deque[tuple[int, int]] = deque([seed])
+            while queue:
+                px, py = queue.popleft()
+                for dx, dy in _ALL_8_DIRS:
+                    nb = (px + dx, py + dy)
+                    if nb in unvisited:
+                        unvisited.remove(nb)
+                        comp.add(nb)
+                        queue.append(nb)
+            raw_blocks.append(comp)
 
-        blocks = sorted((set(comp) for comp in nx.connected_components(graph)), key=min)
+        blocks = sorted(raw_blocks, key=min)
         if not blocks:
             return []
 
