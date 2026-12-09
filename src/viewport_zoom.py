@@ -18,12 +18,13 @@ import weakref
 from collections.abc import Callable
 from typing import override
 
-from PySide6.QtCore import QEvent, QObject, QPointF, Qt, Signal
-from PySide6.QtGui import QNativeGestureEvent, QWheelEvent
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QNativeGestureEvent, QPainter, QPalette, QPen, QWheelEvent
 from PySide6.QtWidgets import QGestureEvent, QPinchGesture, QScrollArea, QWidget
 
 WHEEL_BASE_FACTOR = 1.25
 WHEEL_STEP_UNITS = 120.0
+WHEEL_PAN_PX_PER_STEP = 48.0
 MAX_NATIVE_ZOOM_DELTA = 1.0
 MIN_ZOOM_MULTIPLIER = 0.25
 MAX_ZOOM_MULTIPLIER = 4.0
@@ -121,6 +122,171 @@ def apply_anchored_scroll_zoom(
     v_bar = scroll_area.verticalScrollBar()
     h_bar.setValue(round(widget_pos.x() * ratio - vp_pos.x()))
     v_bar.setValue(round(widget_pos.y() * ratio - vp_pos.y()))
+
+
+def wheel_event_pan_delta(event: QWheelEvent) -> tuple[float, float] | None:
+    """Extracts ``(dx_px, dy_px)`` scroll-pan delta from a non-Ctrl wheel event.
+
+    Supports smooth trackpad ``pixelDelta()``, discrete mouse ``angleDelta()``,
+    ``Shift+Wheel`` horizontal axis swap, and trackpad scroll-phase events.
+    Returns ``None`` when ``ControlModifier`` is held (reserved for zoom) or
+    when the event carries no pan motion.
+    """
+    if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+        return None
+
+    pixel_delta = event.pixelDelta()
+    if not pixel_delta.isNull():
+        return (float(pixel_delta.x()), float(pixel_delta.y()))
+
+    angle_delta = event.angleDelta()
+    if not angle_delta.isNull():
+        dx = float(angle_delta.x()) / 120.0 * WHEEL_PAN_PX_PER_STEP
+        dy = float(angle_delta.y()) / 120.0 * WHEEL_PAN_PX_PER_STEP
+        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier and dx == 0.0 and dy != 0.0:
+            dx, dy = dy, 0.0
+        return (dx, dy)
+
+    if event.phase() != Qt.ScrollPhase.NoScrollPhase:
+        return (0.0, 0.0)
+
+    return None
+
+
+def draw_editor_desk_backdrop(painter: QPainter, widget: QWidget, artboard_rect: QRectF) -> None:
+    """Paints a Canvas-style desk backdrop and subtle border around ``artboard_rect``."""
+    is_dark = widget.palette().color(QPalette.ColorRole.Window).lightness() < 128
+    desk_color = QColor(26, 26, 28) if is_dark else QColor(216, 218, 222)
+    painter.fillRect(QRectF(0.0, 0.0, float(widget.width()), float(widget.height())), desk_color)
+
+    border_color = QColor(255, 255, 255, 42) if is_dark else QColor(0, 0, 0, 56)
+    painter.save()
+    pen = QPen(border_color, 1.0)
+    pen.setCosmetic(True)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawRect(artboard_rect)
+    painter.restore()
+
+
+class ViewportCamera2D:
+    """Free 2D pan/zoom camera mapping between viewport pixels and content pixels."""
+
+    def __init__(
+        self,
+        zoom: float,
+        min_zoom: float,
+        max_zoom: float,
+        content_w: float,
+        content_h: float,
+    ):
+        """Initializes the camera centered on ``(content_w / 2, content_h / 2)``."""
+        self.min_zoom = float(min_zoom)
+        self.max_zoom = float(max_zoom)
+        self.zoom = max(self.min_zoom, min(self.max_zoom, float(zoom)))
+        self.view_center = QPointF(float(content_w) * 0.5, float(content_h) * 0.5)
+
+    def viewport_origin_px(self, viewport_w: float, viewport_h: float) -> QPointF:
+        """Top-left screen pixel coordinate corresponding to content ``(0, 0)``."""
+        return QPointF(
+            viewport_w * 0.5 - self.view_center.x() * self.zoom,
+            viewport_h * 0.5 - self.view_center.y() * self.zoom,
+        )
+
+    def image_to_screen(self, point_img: QPointF, viewport_w: float, viewport_h: float) -> QPointF:
+        """Maps content-space ``(x, y)`` to widget pixel coordinates."""
+        origin = self.viewport_origin_px(viewport_w, viewport_h)
+        return QPointF(
+            origin.x() + point_img.x() * self.zoom,
+            origin.y() + point_img.y() * self.zoom,
+        )
+
+    def screen_to_image(self, point_px: QPointF, viewport_w: float, viewport_h: float) -> QPointF:
+        """Maps widget pixel coordinates to content-space ``(x, y)``."""
+        origin = self.viewport_origin_px(viewport_w, viewport_h)
+        return QPointF(
+            (point_px.x() - origin.x()) / self.zoom,
+            (point_px.y() - origin.y()) / self.zoom,
+        )
+
+    def center_on(self, content_w: float, content_h: float) -> None:
+        """Centers the camera at ``(content_w / 2, content_h / 2)``."""
+        self.view_center = QPointF(float(content_w) * 0.5, float(content_h) * 0.5)
+
+    def set_view_center(self, center: QPointF, content_w: float, content_h: float) -> bool:
+        """Sets ``view_center`` clamped within generous overscroll bounds around content."""
+        cx = float(center.x())
+        cy = float(center.y())
+        if not (math.isfinite(cx) and math.isfinite(cy)):
+            return False
+        margin = max(float(content_w), float(content_h), 256.0)
+        clamped = QPointF(
+            max(-margin, min(float(content_w) + margin, cx)),
+            max(-margin, min(float(content_h) + margin, cy)),
+        )
+        if clamped == self.view_center:
+            return False
+        self.view_center = clamped
+        return True
+
+    def pan_by_pixels(self, dx_px: float, dy_px: float, content_w: float, content_h: float) -> bool:
+        """Pans the content by ``(dx_px, dy_px)`` screen pixels."""
+        dx = float(dx_px)
+        dy = float(dy_px)
+        if not (math.isfinite(dx) and math.isfinite(dy)) or (dx == 0.0 and dy == 0.0):
+            return False
+        return self.set_view_center(
+            QPointF(
+                self.view_center.x() - dx / self.zoom,
+                self.view_center.y() - dy / self.zoom,
+            ),
+            content_w,
+            content_h,
+        )
+
+    def set_zoom(
+        self,
+        target_zoom: float,
+        viewport_w: float,
+        viewport_h: float,
+        content_w: float,
+        content_h: float,
+        anchor_screen_pos: QPointF | None = None,
+    ) -> bool:
+        """Applies clamped ``target_zoom`` while keeping ``anchor_screen_pos`` stationary."""
+        if not math.isfinite(target_zoom):
+            return False
+        new_zoom = max(self.min_zoom, min(self.max_zoom, float(target_zoom)))
+        if abs(new_zoom - self.zoom) < 1e-6:
+            return False
+
+        if anchor_screen_pos is not None and viewport_w > 0.0 and viewport_h > 0.0:
+            anchored_img = self.screen_to_image(anchor_screen_pos, viewport_w, viewport_h)
+            self.zoom = new_zoom
+            new_center = QPointF(
+                anchored_img.x() - (anchor_screen_pos.x() - viewport_w * 0.5) / new_zoom,
+                anchored_img.y() - (anchor_screen_pos.y() - viewport_h * 0.5) / new_zoom,
+            )
+            self.set_view_center(new_center, content_w, content_h)
+        else:
+            self.zoom = new_zoom
+        return True
+
+    def compute_fit_zoom(
+        self,
+        viewport_w: float,
+        viewport_h: float,
+        content_w: float,
+        content_h: float,
+        margin_px: float = 0.0,
+    ) -> float | None:
+        """Returns clamped magnification fitting ``content_w x content_h`` inside viewport."""
+        avail_w = float(viewport_w) - 2.0 * float(margin_px)
+        avail_h = float(viewport_h) - 2.0 * float(margin_px)
+        if content_w <= 0.0 or content_h <= 0.0 or avail_w <= 0.0 or avail_h <= 0.0:
+            return None
+        raw = min(avail_w / content_w, avail_h / content_h)
+        return max(self.min_zoom, min(self.max_zoom, raw))
 
 
 class ViewportZoomController(QObject):
