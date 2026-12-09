@@ -11,12 +11,12 @@ from unittest.mock import create_autospec, patch
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
 from PySide6.QtCore import QSettings
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication, QColorDialog, QDialog
 
 import preference_dialog
 import preferences
-from font_dialog import FontDialog
+from font_dialog import FontCanvas, FontDialog
 from preference_dialog import ColorType, PreferenceDialog
 from preferences import Preferences
 
@@ -286,6 +286,34 @@ class TestPreferenceDialog(unittest.TestCase):
                 prefs.set_custom_hoop_size((8.5, 11.25))
                 self.assertEqual(prefs.get_hoop_size(), (5.0, 7.0))
                 self.assertEqual(prefs.get_custom_hoop_size(), (8.5, 11.25))
+
+    def test_font_canvas_checkerboard_contrasts_white_and_black_text(self):
+        bg_canvas = FontCanvas()
+        bg_canvas.resize(40, 40)
+        bg_img = QImage(bg_canvas.size(), QImage.Format.Format_ARGB32)
+        bg_canvas.render(bg_img)
+        bg_colors = {
+            bg_img.pixelColor(x, y).rgb()
+            for y in range(bg_img.height())
+            for x in range(bg_img.width())
+        }
+        self.assertGreaterEqual(len(bg_colors), 2)
+        self.assertIn(QColor(224, 224, 224).rgb(), bg_colors)
+        self.assertIn(QColor(196, 196, 196).rgb(), bg_colors)
+
+        for text_hex in ("#ffffff", "#000000"):
+            with self.subTest(text_hex=text_hex):
+                dlg = FontDialog("HI", None, text_hex)
+                rendered = QImage(dlg._canvas.size(), QImage.Format.Format_ARGB32)
+                dlg._canvas.render(rendered)
+                pixels = {
+                    rendered.pixelColor(x, y).rgb()
+                    for y in range(rendered.height())
+                    for x in range(rendered.width())
+                }
+                self.assertIn(QColor(text_hex).rgb(), pixels)
+                self.assertIn(QColor(224, 224, 224).rgb(), pixels)
+                self.assertIn(QColor(196, 196, 196).rgb(), pixels)
 
 
 if __name__ == "__main__":

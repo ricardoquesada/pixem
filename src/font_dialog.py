@@ -7,7 +7,7 @@ import logging
 from typing import override
 
 from PySide6.QtCore import QSize, Qt, Slot
-from PySide6.QtGui import QColor, QImage, QPainter, QPaintEvent
+from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPaintEvent, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QColorDialog,
@@ -29,6 +29,26 @@ DEFAULT_SCALE_FACTOR = 5
 logger = logging.getLogger(__name__)
 
 
+def _create_checkerboard_brush(size: int = 8) -> QBrush:
+    """Creates a neutral light/mid checkerboard brush for high-contrast previews.
+
+    Args:
+        size: Width and height in pixels of each checkerboard square.
+
+    Returns:
+        Tiled ``QBrush`` alternating light and mid-gray squares.
+    """
+    tile = QPixmap(size * 2, size * 2)
+    light = QColor(224, 224, 224)
+    dark = QColor(196, 196, 196)
+    tile.fill(light)
+    painter = QPainter(tile)
+    painter.fillRect(size, 0, size, size, dark)
+    painter.fillRect(0, size, size, size, dark)
+    painter.end()
+    return QBrush(tile)
+
+
 class FontCanvas(QWidget):
     """Preview widget rendering scaled 8-bit bitmap text."""
 
@@ -40,11 +60,12 @@ class FontCanvas(QWidget):
         """
         super().__init__(parent)
         self._image: QImage | None = None
+        self._checkerboard_brush = _create_checkerboard_brush()
 
     @override
     def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("white"))
+        painter.fillRect(self.rect(), self._checkerboard_brush)
         painter.scale(DEFAULT_SCALE_FACTOR, DEFAULT_SCALE_FACTOR)
         if self._image is not None:
             painter.drawImage(0, 0, self._image)
