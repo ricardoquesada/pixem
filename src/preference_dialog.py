@@ -289,7 +289,7 @@ class PreferenceDialog(QDialog):
         return palette_group
 
     def _build_grid_group(self) -> QGroupBox:
-        grid_group_box = QGroupBox(self.tr("Grid & Snapping"))
+        grid_group_box = QGroupBox(self.tr("Grid && Snapping"))
         grid_vlayout = QVBoxLayout()
 
         grid_size_hlayout = QHBoxLayout()

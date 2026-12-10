@@ -23,7 +23,7 @@ from PySide6.QtGui import (
     QPixmap,
 )
 from PySide6.QtPrintSupport import QPrinter
-from PySide6.QtWidgets import QApplication, QDialog, QMenu
+from PySide6.QtWidgets import QApplication, QDialog, QGroupBox, QMenu
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../src")))
 
@@ -1472,6 +1472,9 @@ class TestEmbroideryReportDialog(unittest.TestCase):
             try:
                 initial_pages = dialog._preview.pageCount()
                 self.assertGreaterEqual(initial_pages, 3)
+
+                group_titles = [gb.title() for gb in dialog.findChildren(QGroupBox)]
+                self.assertIn("Rendering && Thread Palette", group_titles)
 
                 # (d) Navigation label & Prev/Next buttons stay synchronized
                 self.assertEqual(dialog._page_label.text(), f"Page 1 / {initial_pages}")

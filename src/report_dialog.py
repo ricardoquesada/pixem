@@ -286,7 +286,7 @@ class EmbroideryReportDialog(QDialog):
         default_snap_to_pec: bool,
         default_thread_palette: str = DEFAULT_THREAD_PALETTE_ID,
     ) -> QGroupBox:
-        group = QGroupBox(self.tr("Rendering & Thread Palette"), self)
+        group = QGroupBox(self.tr("Rendering && Thread Palette"), self)
         form = QFormLayout(group)
 
         self._render_style_combo = QComboBox(group)

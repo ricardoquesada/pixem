@@ -19,6 +19,7 @@ import preferences
 from font_dialog import FontCanvas, FontDialog
 from preference_dialog import ColorType, PreferenceDialog
 from preferences import Preferences
+from tests.test_helpers import isolated_preferences
 
 
 class MockSettings:
@@ -365,6 +366,12 @@ class TestPreferenceDialog(unittest.TestCase):
         self.dialog._thread_palette_combo.setCurrentIndex(idx_iso)
         self.dialog._apply()
         self.assertEqual(self.settings.get_thread_palette(), "isacord_polyester")
+
+    def test_grid_group_box_escapes_ampersand(self) -> None:
+        with isolated_preferences():
+            global_dialog = PreferenceDialog(None)
+            self.addCleanup(global_dialog.close)
+            self.assertEqual(global_dialog._grid_group_box.title(), "Grid && Snapping")
 
 
 if __name__ == "__main__":
