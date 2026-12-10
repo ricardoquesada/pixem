@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-DEFAULT_VERSION = "0.4.0"
+DEFAULT_VERSION = "0.5.0"
 
 
 def get_git_version() -> str | None:

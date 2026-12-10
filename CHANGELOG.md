@@ -5,6 +5,50 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.5.0] - 2026-12-10
+
+### Added
+- Bundle 11 built-in manufacturer thread palettes and support custom `.gpl` palette import across dialogs, reports, and MCP tools.
+- Add an `Import Image Options` preview dialog and a `Crop to Content` (`Layer -> Crop to Content`) action to trim outer margins.
+- Add an optional `crop_to_content` argument to the `pixem_add_layer` MCP tool.
+- Add a centered Welcome Screen with quick buttons and up to eight disambiguated recent projects when no tab is open.
+- Add a searchable `Keyboard Shortcuts...` dialog (`F1`) under the `Help` menu.
+- Add an `Export Embroidery...` button and vector icons for all toolbar and dock-toolbar actions across platforms.
+- Add `Layers` and `Partitions` dock toolbars, partition pixel and path counts, and `Optimize All Partitions` (`Ctrl+Shift+O`).
+- Add `Partition -> Change Color...` to recolor a partition while preserving its custom stitch route.
+- Add `Flood Fill` (`G`), `Replace Color` (`R`), `Reset Zoom` (`0` / `Ctrl+0`), and `Zoom to Fit` (`Ctrl+9`) to the Pixel Editor.
+- Add a live coordinate and zoom status bar, `Reset Zoom`, `Zoom to Fit`, and route optimization summaries to the Partition Editor.
+- Add editable physical `Size (mm):` width and height spinboxes to the `Layer Properties` dock.
+- Show a live numeric HUD readout near the pointer when you move, scale, or rotate a layer on the canvas.
+- Support `Delete` and `Backspace` shortcuts to remove the selected layer or partition.
+- Show confirmation messages when you save report defaults, export a PDF report, or export a PNG image.
+
+### Changed
+- Center the workspace viewport and allow free-camera panning with `Space` + drag, middle-drag, or scroll gestures in both editors and the main canvas.
+- Lock aspect ratio by default during corner-handle scaling on `Square`, `VGA / NTSC`, and `PAL-N` layers, and hold `Shift` to toggle it.
+- Name imported image layers from their filename and text layers from their text content instead of generic numbers.
+- Place dropped images under the pointer on the panned canvas and remember the last directory for project and image file dialogs.
+- Disambiguate duplicate filenames in `Recent Files` and show full paths as tooltips.
+- Enable the pixel grid by default in both editors and prompt to regenerate partitions only when custom routing exists.
+- Use a checkerboard backdrop in the `Font Selection` preview so light thread colors stay legible.
+- Remove `networkx` and `pillow` from runtime dependencies.
+- Update Spanish UI translations across all dialogs, menus, panels, and shortcut entries.
+
+### Fixed
+- Escape ampersands in `Rendering & Thread Palette` and `Grid & Snapping` group titles so Qt shows literal `&` characters.
+- Fix `Contour Fill` entry geometry, running-stitch pull compensation, duplicate layer identifiers, and stitch hover inspection edge cases.
+- Reject corrupt project, layer, partition, and image data on load, clamp saved preferences, and write SVG and PNG exports atomically.
+- Restore deleted layers to their original stack order on undo and preserve existing project palettes on legacy files.
+- Prevent hung MCP server shutdowns, validate MCP inputs, keep cached plans valid across renames, and guard report exports.
+
+### Performance
+- Accelerate image loading, opaque-pixel route graph construction, and color replacement in both editors.
+- Speed up `Stitch Simulator` playback and `Technical Stitch View` rendering via incremental updates and batched needle dots.
+- Index stitch segments spatially for fast hover lookup and cache unchanged color-block metrics.
+
+### Documentation
+- Refresh all eight User Guide screenshots and update docs and `README.md` for `v0.5.0` features, shortcuts, and controls.
+
 ## [v0.4.0] - 2026-12-07
 
 ### Added
