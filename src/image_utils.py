@@ -8,6 +8,7 @@ import logging
 import math
 import sys
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from types import MappingProxyType
 
 from PySide6.QtCore import QBuffer, QByteArray, QFile, QIODevice, QPointF, QRect, QRectF, Qt
@@ -791,6 +792,87 @@ def find_content_crop_rect(image: QImage) -> QRect | None:
             return candidate
 
     return full_rect
+
+
+@dataclass(frozen=True)
+class ImageStats:
+    """Summary of opaque pixel count and unique color count for a ``QImage``.
+
+    Attributes:
+        opaque_pixel_count: Number of fully opaque pixels (alpha == 255).
+        unique_color_count: Number of distinct 24-bit RGB colors among opaque
+            pixels, capped at ``max_unique_colors`` when ``color_count_capped``
+            is True.
+        color_count_capped: True when more than ``max_unique_colors`` distinct
+            colors exist in the image.
+    """
+
+    opaque_pixel_count: int
+    unique_color_count: int
+    color_count_capped: bool
+
+
+def compute_image_stats(image: QImage, *, max_unique_colors: int = 1000) -> ImageStats:
+    """Computes opaque pixel and unique color counts for ``image``.
+
+    Matches ``PathFinder`` semantics by counting only fully opaque pixels
+    (alpha == 255) and stops inserting into the unique color set once
+    ``max_unique_colors`` is exceeded so large photographs scan quickly.
+
+    Args:
+        image: Source ``QImage`` to inspect.
+        max_unique_colors: Maximum distinct colors to track before capping.
+
+    Returns:
+        ``ImageStats`` summarizing opaque pixels and unique RGB colors.
+    """
+    if image.isNull():
+        return ImageStats(opaque_pixel_count=0, unique_color_count=0, color_count_capped=False)
+    width = image.width()
+    height = image.height()
+    if width <= 0 or height <= 0:
+        return ImageStats(opaque_pixel_count=0, unique_color_count=0, color_count_capped=False)
+
+    argb_img = (
+        image
+        if image.format() == QImage.Format.Format_ARGB32
+        else image.convertToFormat(QImage.Format.Format_ARGB32)
+    )
+    bytes_per_line = argb_img.bytesPerLine()
+    stride_px = bytes_per_line // 4
+    colors: set[int] = set()
+    opaque_count = 0
+    capped = False
+
+    if sys.byteorder == "little" and bytes_per_line % 4 == 0 and stride_px >= width:
+        buf = memoryview(argb_img.constBits()).cast("I")
+        for y in range(height):
+            row_offset = y * stride_px
+            for x in range(width):
+                argb = buf[row_offset + x]
+                if (argb >> 24) == 0xFF:
+                    opaque_count += 1
+                    if not capped:
+                        colors.add(argb & 0xFFFFFF)
+                        if len(colors) > max_unique_colors:
+                            capped = True
+    else:
+        for y in range(height):
+            for x in range(width):
+                argb = argb_img.pixel(x, y)
+                if ((argb >> 24) & 0xFF) == 0xFF:
+                    opaque_count += 1
+                    if not capped:
+                        colors.add(argb & 0xFFFFFF)
+                        if len(colors) > max_unique_colors:
+                            capped = True
+
+    unique_count = max_unique_colors if capped else len(colors)
+    return ImageStats(
+        opaque_pixel_count=opaque_count,
+        unique_color_count=unique_count,
+        color_count_capped=capped,
+    )
 
 
 def crop_image_to_content(image: QImage) -> QImage:

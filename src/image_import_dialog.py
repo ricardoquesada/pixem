@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from image_utils import find_content_crop_rect
+from image_utils import ImageStats, compute_image_stats, find_content_crop_rect
 from viewport_zoom import create_checkerboard_brush
 
 __all__ = ["ImageImportOptionsDialog"]
@@ -27,6 +27,10 @@ __all__ = ["ImageImportOptionsDialog"]
 _PREVIEW_MIN_WIDTH = 320
 _PREVIEW_MIN_HEIGHT = 220
 _PREVIEW_PADDING_PX = 12
+
+LARGE_IMAGE_MAX_DIMENSION: int = 128
+LARGE_IMAGE_MAX_OPAQUE_PIXELS: int = 20_000
+LARGE_IMAGE_MAX_UNIQUE_COLORS: int = 32
 
 
 class _ImageCropPreviewWidget(QWidget):
@@ -112,6 +116,12 @@ class ImageImportOptionsDialog(QDialog):
         else:
             self._cropped_image = self._original_image.copy()
 
+        self._original_stats = compute_image_stats(self._original_image)
+        if self.has_croppable_border:
+            self._cropped_stats = compute_image_stats(self._cropped_image)
+        else:
+            self._cropped_stats = self._original_stats
+
         self._setup_ui(default_crop_to_content)
 
     def _setup_ui(self, default_crop_to_content: bool) -> None:
@@ -140,6 +150,12 @@ class ImageImportOptionsDialog(QDialog):
         self._import_size_label = QLabel(details_group)
         details_layout.addRow(self.tr("Import Size:"), self._import_size_label)
 
+        self._colors_label = QLabel(details_group)
+        details_layout.addRow(self.tr("Colors:"), self._colors_label)
+
+        self._opaque_pixels_label = QLabel(details_group)
+        details_layout.addRow(self.tr("Opaque Pixels:"), self._opaque_pixels_label)
+
         self._status_note_label = QLabel(
             self.tr("No outer borders detected to crop."), details_group
         )
@@ -147,6 +163,19 @@ class ImageImportOptionsDialog(QDialog):
         self._status_note_label.setVisible(not self.has_croppable_border)
         details_layout.addRow("", self._status_note_label)
         root.addWidget(details_group)
+
+        self._large_image_warning_label = QLabel(self)
+        self._large_image_warning_label.setWordWrap(True)
+        self._large_image_warning_label.setStyleSheet(
+            "QLabel {"
+            "  background-color: rgba(245, 158, 11, 0.15);"
+            "  border: 1px solid rgba(217, 119, 6, 0.65);"
+            "  border-radius: 4px;"
+            "  padding: 8px;"
+            "}"
+        )
+        self._large_image_warning_label.setVisible(False)
+        root.addWidget(self._large_image_warning_label)
 
         options_group = QGroupBox(self.tr("Import Settings"))
         options_layout = QVBoxLayout(options_group)
@@ -205,6 +234,60 @@ class ImageImportOptionsDialog(QDialog):
         else:
             self._preview_widget.set_image(self._original_image)
             self._import_size_label.setText(f"{orig_w} \u00d7 {orig_h} px")
+
+        stats = self.active_image_stats
+        color_text = (
+            f"{stats.unique_color_count:,}+"
+            if stats.color_count_capped
+            else f"{stats.unique_color_count:,}"
+        )
+        self._colors_label.setText(color_text)
+        self._opaque_pixels_label.setText(f"{stats.opaque_pixel_count:,}")
+
+        is_large = self.is_large_image
+        if is_large:
+            active_img = (
+                self._cropped_image
+                if self.crop_to_content and self.has_croppable_border
+                else self._original_image
+            )
+            self._large_image_warning_label.setText(
+                self.tr(
+                    "Warning: This image ({} \u00d7 {} px, {} colors, {} opaque pixels) is large "
+                    "for pixel-art stitch routing and may take a long time to analyze. "
+                    "Consider resizing or reducing colors first, or cancel while importing if needed."
+                ).format(
+                    active_img.width(),
+                    active_img.height(),
+                    color_text,
+                    f"{stats.opaque_pixel_count:,}",
+                )
+            )
+        self._large_image_warning_label.setVisible(is_large)
+
+    @property
+    def active_image_stats(self) -> ImageStats:
+        """Pixel and color statistics for the currently selected import image."""
+        if self.crop_to_content and self.has_croppable_border:
+            return self._cropped_stats
+        return self._original_stats
+
+    @property
+    def is_large_image(self) -> bool:
+        """True when the active image exceeds recommended size or color thresholds."""
+        active_img = (
+            self._cropped_image
+            if self.crop_to_content and self.has_croppable_border
+            else self._original_image
+        )
+        stats = self.active_image_stats
+        return (
+            active_img.width() > LARGE_IMAGE_MAX_DIMENSION
+            or active_img.height() > LARGE_IMAGE_MAX_DIMENSION
+            or stats.opaque_pixel_count > LARGE_IMAGE_MAX_OPAQUE_PIXELS
+            or stats.color_count_capped
+            or stats.unique_color_count > LARGE_IMAGE_MAX_UNIQUE_COLORS
+        )
 
     @property
     def crop_to_content(self) -> bool:
