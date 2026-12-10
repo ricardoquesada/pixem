@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.5.1] - 2026-12-10
+
+### Added
+- Show unique color counts, opaque pixel counts, and a large-image warning in `Import Image Options`.
+- Update the color count, pixel count, and warning live when you toggle `Crop to content`.
+- Show a cancellable progress dialog with live color progress during long image imports.
+
+### Fixed
+- Fix macOS app launch failures on signed and notarized releases under Hardened Runtime.
+- Prevent empty project tabs when you cancel an image import from `File -> Open`.
+
+### Documentation
+- State in `README.md` and the User Guide that the MCP server is optional and experimental.
+
 ## [v0.5.0] - 2026-12-10
 
 ### Added

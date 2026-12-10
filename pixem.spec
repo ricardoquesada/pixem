@@ -21,7 +21,7 @@ def _read_default_version() -> str:
                             return node.value.value
     except OSError:
         pass
-    return "0.5.0"
+    return "0.5.1"
 
 
 _app_version = _read_default_version()
