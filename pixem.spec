@@ -62,7 +62,19 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
-if sys.platform.startswith("linux"):
+_codesign_identity = (
+    os.environ.get("PIXEM_CODESIGN_IDENTITY") or None
+    if sys.platform == "darwin"
+    else None
+)
+_entitlements_file = (
+    os.environ.get("PIXEM_ENTITLEMENTS_FILE") or None
+    if sys.platform == "darwin"
+    else None
+)
+_use_upx = sys.platform.startswith("linux")
+
+if sys.platform.startswith("linux") or sys.platform == "darwin":
     exe = EXE(
         pyz,
         a.scripts,
@@ -72,13 +84,13 @@ if sys.platform.startswith("linux"):
         debug=False,
         bootloader_ignore_signals=False,
         strip=False,
-        upx=True,
+        upx=_use_upx,
         console=False,
         disable_windowed_traceback=False,
         argv_emulation=False,
         target_arch=None,
-        codesign_identity=None,
-        entitlements_file=None,
+        codesign_identity=_codesign_identity,
+        entitlements_file=_entitlements_file,
         icon=_exe_icon,
     )
     coll = COLLECT(
@@ -86,10 +98,22 @@ if sys.platform.startswith("linux"):
         a.binaries,
         a.datas,
         strip=False,
-        upx=True,
+        upx=_use_upx,
         upx_exclude=[],
         name='pixem',
     )
+    if sys.platform == "darwin":
+        app = BUNDLE(
+            coll,
+            name='pixem.app',
+            icon='src/res/Pixem.icns',
+            bundle_identifier='moe.retro.pixem',
+            version=_app_version,
+            info_plist={
+                'CFBundleShortVersionString': _app_version,
+                'NSHighResolutionCapable': True,
+            },
+        )
 else:
     exe = EXE(
         pyz,
@@ -112,15 +136,3 @@ else:
         entitlements_file=None,
         icon=_exe_icon,
     )
-    if sys.platform == "darwin":
-        app = BUNDLE(
-            exe,
-            name='pixem.app',
-            icon='src/res/Pixem.icns',
-            bundle_identifier='moe.retro.pixem',
-            version=_app_version,
-            info_plist={
-                'CFBundleShortVersionString': _app_version,
-                'NSHighResolutionCapable': True,
-            },
-        )
