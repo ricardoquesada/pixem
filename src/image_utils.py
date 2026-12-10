@@ -461,6 +461,131 @@ def _paint_glyph_change_color(painter: QPainter, fg: QColor) -> None:
     painter.drawEllipse(QRectF(4.4, 4.4, 7.2, 7.2))
 
 
+def _set_round_stroke(painter: QPainter, fg: QColor, width: float = 1.35) -> QPen:
+    pen = QPen(fg, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    return pen
+
+
+def _paint_glyph_open(painter: QPainter, fg: QColor) -> None:
+    _set_round_stroke(painter, fg)
+    # Folder back with top-left tab
+    back = QPainterPath()
+    back.moveTo(2.0, 13.0)
+    back.lineTo(2.0, 4.0)
+    back.lineTo(6.2, 4.0)
+    back.lineTo(7.6, 5.6)
+    back.lineTo(13.0, 5.6)
+    back.lineTo(13.0, 7.4)
+    painter.drawPath(back)
+    # Open angled front flap
+    flap = QPolygonF(
+        [
+            QPointF(2.0, 13.0),
+            QPointF(4.0, 7.4),
+            QPointF(14.2, 7.4),
+            QPointF(12.2, 13.0),
+        ]
+    )
+    painter.drawPolygon(flap)
+
+
+def _paint_glyph_save(painter: QPainter, fg: QColor) -> None:
+    _set_round_stroke(painter, fg)
+    # Outer floppy silhouette with beveled top-right corner
+    body = QPolygonF(
+        [
+            QPointF(2.5, 2.5),
+            QPointF(11.3, 2.5),
+            QPointF(13.5, 4.7),
+            QPointF(13.5, 13.5),
+            QPointF(2.5, 13.5),
+        ]
+    )
+    painter.drawPolygon(body)
+    # Top metal shutter and bottom label area
+    painter.drawRect(QRectF(5.0, 2.5, 5.4, 3.6))
+    painter.drawRect(QRectF(4.6, 8.6, 6.8, 4.9))
+
+
+def _paint_glyph_add_image(painter: QPainter, fg: QColor) -> None:
+    _set_round_stroke(painter, fg)
+    painter.drawRoundedRect(QRectF(2.2, 2.5, 11.6, 11.0), 1.2, 1.2)
+    # Mountain horizon inside frame
+    mountains = QPolygonF(
+        [
+            QPointF(2.6, 12.6),
+            QPointF(6.2, 8.2),
+            QPointF(8.8, 10.8),
+            QPointF(10.8, 8.8),
+            QPointF(13.4, 12.6),
+        ]
+    )
+    painter.drawPolyline(mountains)
+    # Sun dot
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(fg))
+    painter.drawEllipse(QRectF(4.4, 4.4, 2.4, 2.4))
+
+
+def _paint_glyph_add_text(painter: QPainter, fg: QColor) -> None:
+    _set_round_stroke(painter, fg, 1.5)
+    # Serif-style capital T
+    painter.drawLine(QPointF(3.0, 3.2), QPointF(13.0, 3.2))
+    painter.drawLine(QPointF(3.0, 3.2), QPointF(3.0, 4.8))
+    painter.drawLine(QPointF(13.0, 3.2), QPointF(13.0, 4.8))
+    painter.drawLine(QPointF(8.0, 3.2), QPointF(8.0, 13.0))
+    painter.drawLine(QPointF(6.0, 13.0), QPointF(10.0, 13.0))
+
+
+def _paint_glyph_duplicate(painter: QPainter, fg: QColor) -> None:
+    _set_round_stroke(painter, fg)
+    # Back offset frame (top and left edges visible)
+    back = QPainterPath()
+    back.moveTo(5.6, 10.2)
+    back.lineTo(2.4, 10.2)
+    back.lineTo(2.4, 2.4)
+    back.lineTo(10.2, 2.4)
+    back.lineTo(10.2, 5.6)
+    painter.drawPath(back)
+    # Front duplicated card
+    painter.drawRoundedRect(QRectF(5.6, 5.6, 8.0, 8.0), 1.0, 1.0)
+
+
+def _paint_glyph_undo(painter: QPainter, fg: QColor) -> None:
+    _set_round_stroke(painter, fg, 1.4)
+    # Curved arrow sweeping right-and-down from top-left arrowhead
+    arc = QPainterPath()
+    arc.moveTo(3.2, 6.2)
+    arc.cubicTo(6.2, 3.2, 12.8, 4.2, 12.8, 9.0)
+    arc.cubicTo(12.8, 11.4, 10.8, 12.8, 8.2, 12.8)
+    painter.drawPath(arc)
+    painter.drawPolyline(QPolygonF([QPointF(3.0, 3.0), QPointF(3.0, 6.4), QPointF(6.4, 6.4)]))
+
+
+def _paint_glyph_redo(painter: QPainter, fg: QColor) -> None:
+    painter.save()
+    painter.translate(16.0, 0.0)
+    painter.scale(-1.0, 1.0)
+    _paint_glyph_undo(painter, fg)
+    painter.restore()
+
+
+def _paint_glyph_zoom_reset(painter: QPainter, fg: QColor) -> None:
+    _set_round_stroke(painter, fg)
+    painter.drawRoundedRect(QRectF(2.0, 3.0, 12.0, 10.0), 1.4, 1.4)
+    # Crisp vector "1:1" strokes inside the frame
+    painter.drawLine(QPointF(5.2, 5.5), QPointF(5.2, 10.5))
+    painter.drawLine(QPointF(4.2, 6.5), QPointF(5.2, 5.5))
+    painter.drawLine(QPointF(10.8, 5.5), QPointF(10.8, 10.5))
+    painter.drawLine(QPointF(9.8, 6.5), QPointF(10.8, 5.5))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(fg))
+    painter.drawEllipse(QRectF(7.3, 6.0, 1.4, 1.4))
+    painter.drawEllipse(QRectF(7.3, 8.8, 1.4, 1.4))
+
+
 _GLYPH_PAINTERS: Mapping[str, Callable[[QPainter, QColor], None]] = MappingProxyType(
     {
         "export": _paint_glyph_export,
@@ -476,19 +601,25 @@ _GLYPH_PAINTERS: Mapping[str, Callable[[QPainter, QColor], None]] = MappingProxy
         "color_replace": _paint_glyph_color_replace,
         "zoom_fit": _paint_glyph_zoom_fit,
         "change_color": _paint_glyph_change_color,
+        "open": _paint_glyph_open,
+        "save": _paint_glyph_save,
+        "add_image": _paint_glyph_add_image,
+        "add_text": _paint_glyph_add_text,
+        "duplicate": _paint_glyph_duplicate,
+        "undo": _paint_glyph_undo,
+        "redo": _paint_glyph_redo,
+        "zoom_reset": _paint_glyph_zoom_reset,
     }
 )
+
+TOOLBAR_GLYPH_KINDS: frozenset[str] = frozenset(_GLYPH_PAINTERS)
 
 
 def create_toolbar_glyph_icon(kind: str, size: int = 16) -> QIcon:
     """Creates a crisp, palette-aware vector glyph ``QIcon`` using ``QPainter``.
 
     Args:
-        kind: Glyph identifier key (one of ``"export"``, ``"pixel_view"``,
-            ``"realistic_stitch"``, ``"technical_stitch"``, ``"jump_stitches"``,
-            ``"stitch_player"``, ``"reorder"``, ``"edit_partition"``, ``"delete"``,
-            ``"flood_fill"``, ``"color_replace"``, ``"zoom_fit"``, or
-            ``"change_color"``).
+        kind: Glyph identifier key from ``TOOLBAR_GLYPH_KINDS``.
         size: Square icon dimension in logical pixels. Defaults to ``16``.
 
     Returns:

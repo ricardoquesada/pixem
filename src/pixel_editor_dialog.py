@@ -657,7 +657,7 @@ class PixelEditorDialog(QDialog):
         toolbar.addAction(zoom_out_action)
 
         self._zoom_reset_action = QAction(
-            QIcon.fromTheme("zoom-original"),
+            create_toolbar_glyph_icon("zoom_reset", ICON_SIZE),
             self.tr("Reset Zoom"),
             self,
         )
@@ -690,12 +690,12 @@ class PixelEditorDialog(QDialog):
 
         undo_action = self._undo_stack.createUndoAction(self, self.tr("Undo"))
         undo_action.setShortcut(QKeySequence.StandardKey.Undo)
-        undo_action.setIcon(QIcon.fromTheme("edit-undo"))
+        undo_action.setIcon(create_toolbar_glyph_icon("undo", ICON_SIZE))
         toolbar.addAction(undo_action)
 
         redo_action = self._undo_stack.createRedoAction(self, self.tr("Redo"))
         redo_action.setShortcut(QKeySequence.StandardKey.Redo)
-        redo_action.setIcon(QIcon.fromTheme("edit-redo"))
+        redo_action.setIcon(create_toolbar_glyph_icon("redo", ICON_SIZE))
         toolbar.addAction(redo_action)
         return toolbar
 

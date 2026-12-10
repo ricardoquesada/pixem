@@ -305,9 +305,10 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self._new_action)
 
         self._open_action = QAction(
-            QIcon.fromTheme("document-open"), self.tr("Open Image or Project"), self
+            create_toolbar_glyph_icon("open"), self.tr("Open Image or Project"), self
         )
         self._open_action.setShortcut(QKeySequence("Ctrl+O"))
+        self._open_action.setToolTip(self.tr("Open Image or Project (Ctrl+O)"))
         self._open_action.triggered.connect(self._on_file_open)
         file_menu.addAction(self._open_action)
 
@@ -324,8 +325,11 @@ class MainWindow(QMainWindow):
 
         file_menu.addSeparator()
 
-        self._save_action = QAction(QIcon.fromTheme("document-save"), self.tr("Save Project"), self)
+        self._save_action = QAction(
+            create_toolbar_glyph_icon("save"), self.tr("Save Project"), self
+        )
         self._save_action.setShortcut(QKeySequence("Ctrl+S"))
+        self._save_action.setToolTip(self.tr("Save Project (Ctrl+S)"))
         self._save_action.triggered.connect(self._on_save_project)
         file_menu.addAction(self._save_action)
 
@@ -383,12 +387,12 @@ class MainWindow(QMainWindow):
 
         self._undo_action = self._undo_group.createUndoAction(self, self.tr("&Undo"))
         self._undo_action.setShortcut("Ctrl+Z")
-        self._undo_action.setIcon(QIcon.fromTheme("edit-undo"))
+        self._undo_action.setIcon(create_toolbar_glyph_icon("undo"))
         edit_menu.addAction(self._undo_action)
 
         self._redo_action = self._undo_group.createRedoAction(self, self.tr("&Redo"))
         self._redo_action.setShortcut("Ctrl+Shift+Z")
-        self._redo_action.setIcon(QIcon.fromTheme("edit-redo"))
+        self._redo_action.setIcon(create_toolbar_glyph_icon("redo"))
         edit_menu.addAction(self._redo_action)
 
         edit_menu.addSeparator()
@@ -423,25 +427,33 @@ class MainWindow(QMainWindow):
         self._view_menu = QMenu(self.tr("&View"), self)
         menu_bar.addMenu(self._view_menu)
 
-        self._zoom_in_action = QAction(QIcon.fromTheme("zoom-in"), self.tr("Zoom In"), self)
+        self._zoom_in_action = QAction(
+            create_icon_from_svg(":/icons/svg/actions/zoom-in-symbolic.svg"),
+            self.tr("Zoom In"),
+            self,
+        )
         self._zoom_in_action.setShortcut(QKeySequence.StandardKey.ZoomIn)
         self._zoom_in_action.triggered.connect(self._on_zoom_in)
         self._view_menu.addAction(self._zoom_in_action)
 
-        self._zoom_out_action = QAction(QIcon.fromTheme("zoom-out"), self.tr("Zoom Out"), self)
+        self._zoom_out_action = QAction(
+            create_icon_from_svg(":/icons/svg/actions/zoom-out-symbolic.svg"),
+            self.tr("Zoom Out"),
+            self,
+        )
         self._zoom_out_action.setShortcut(QKeySequence.StandardKey.ZoomOut)
         self._zoom_out_action.triggered.connect(self._on_zoom_out)
         self._view_menu.addAction(self._zoom_out_action)
 
         self._zoom_reset_action = QAction(
-            QIcon.fromTheme("zoom-original"), self.tr("Reset Zoom (1:1)"), self
+            create_toolbar_glyph_icon("zoom_reset"), self.tr("Reset Zoom (1:1)"), self
         )
         self._zoom_reset_action.setShortcut(QKeySequence("Ctrl+0"))
         self._zoom_reset_action.triggered.connect(self._on_zoom_reset)
         self._view_menu.addAction(self._zoom_reset_action)
 
         self._zoom_fit_action = QAction(
-            QIcon.fromTheme("zoom-fit-best"), self.tr("Zoom to Fit"), self
+            create_toolbar_glyph_icon("zoom_fit"), self.tr("Zoom to Fit"), self
         )
         self._zoom_fit_action.setShortcut(QKeySequence("Ctrl+9"))
         self._zoom_fit_action.triggered.connect(self._on_zoom_fit)
@@ -537,7 +549,11 @@ class MainWindow(QMainWindow):
         self._show_hoop_action.setChecked(prefs.get_hoop_visible())
         prefs.hoop_visible_changed.connect(self._on_pref_hoop_visible_changed)
 
-        self._show_grid_action = QAction(QIcon.fromTheme("view-grid"), self.tr("Show &Grid"), self)
+        self._show_grid_action = QAction(
+            create_icon_from_svg(":/icons/svg/actions/show-grid-symbolic.svg"),
+            self.tr("Show &Grid"),
+            self,
+        )
         self._show_grid_action.setCheckable(True)
         self._show_grid_action.setShortcut(QKeySequence("Ctrl+G"))
         self._show_grid_action.triggered.connect(self._on_show_grid)
@@ -592,29 +608,33 @@ class MainWindow(QMainWindow):
         menu_bar.addMenu(layer_menu)
 
         self._add_image_layer_action = QAction(
-            QIcon.fromTheme("insert-image"), self.tr("Add Image Layer"), self
+            create_toolbar_glyph_icon("add_image"), self.tr("Add Image Layer"), self
         )
         self._add_image_layer_action.setShortcut(QKeySequence("Ctrl+I"))
+        self._add_image_layer_action.setToolTip(self.tr("Add Image Layer (Ctrl+I)"))
         self._add_image_layer_action.triggered.connect(self._on_layer_add_image)
         layer_menu.addAction(self._add_image_layer_action)
 
         self._add_text_layer_action = QAction(
-            QIcon.fromTheme("insert-text"), self.tr("Add Text Layer"), self
+            create_toolbar_glyph_icon("add_text"), self.tr("Add Text Layer"), self
         )
         self._add_text_layer_action.setShortcut(QKeySequence("Ctrl+T"))
+        self._add_text_layer_action.setToolTip(self.tr("Add Text Layer (Ctrl+T)"))
         self._add_text_layer_action.triggered.connect(self._on_layer_add_text)
         layer_menu.addAction(self._add_text_layer_action)
 
         self._duplicate_layer_action = QAction(
-            QIcon.fromTheme("edit-copy"), self.tr("Duplicate Layer"), self
+            create_toolbar_glyph_icon("duplicate"), self.tr("Duplicate Layer"), self
         )
         self._duplicate_layer_action.setShortcut(QKeySequence("Ctrl+D"))
+        self._duplicate_layer_action.setToolTip(self.tr("Duplicate Layer (Ctrl+D)"))
         self._duplicate_layer_action.triggered.connect(self._on_layer_duplicate)
         layer_menu.addAction(self._duplicate_layer_action)
 
         self._delete_layer_action = QAction(
-            QIcon.fromTheme("edit-delete"), self.tr("Delete Layer"), self
+            create_toolbar_glyph_icon("delete"), self.tr("Delete Layer"), self
         )
+        self._delete_layer_action.setToolTip(self.tr("Delete Layer"))
         self._delete_layer_action.triggered.connect(self._on_layer_delete)
         layer_menu.addAction(self._delete_layer_action)
 

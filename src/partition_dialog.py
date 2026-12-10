@@ -30,7 +30,6 @@ from PySide6.QtGui import (
     QColor,
     QFocusEvent,
     QGuiApplication,
-    QIcon,
     QImage,
     QKeyEvent,
     QKeySequence,
@@ -1028,22 +1027,28 @@ class PartitionDialog(QDialog):
         toolbar.addSeparator()
 
         zoom_actions = (
-            (self.tr("Zoom In"), "zoom-in", QKeySequence.StandardKey.ZoomIn, self._on_zoom_in),
+            (
+                self.tr("Zoom In"),
+                "zoom-in-symbolic.svg",
+                QKeySequence.StandardKey.ZoomIn,
+                self._on_zoom_in,
+            ),
             (
                 self.tr("Zoom Out"),
-                "zoom-out",
+                "zoom-out-symbolic.svg",
                 QKeySequence.StandardKey.ZoomOut,
                 self._on_zoom_out,
             ),
         )
-        for text, icon_name, key_sequence, slot in zoom_actions:
-            action = QAction(QIcon.fromTheme(icon_name), text, self)
+        for text, icon_file, key_sequence, slot in zoom_actions:
+            icon = create_icon_from_svg(f":/icons/svg/actions/{icon_file}", ICON_SIZE)
+            action = QAction(icon, text, self)
             action.setShortcut(key_sequence)
             action.triggered.connect(slot)
             toolbar.addAction(action)
 
         self._action_zoom_reset = QAction(
-            QIcon.fromTheme("zoom-original"),
+            create_toolbar_glyph_icon("zoom_reset", ICON_SIZE),
             self.tr("Reset Zoom"),
             self,
         )
@@ -1085,12 +1090,12 @@ class PartitionDialog(QDialog):
 
         undo_action = self._undo_stack.createUndoAction(self, self.tr("Undo"))
         undo_action.setShortcut(QKeySequence.StandardKey.Undo)
-        undo_action.setIcon(QIcon.fromTheme("edit-undo"))
+        undo_action.setIcon(create_toolbar_glyph_icon("undo", ICON_SIZE))
         toolbar.addAction(undo_action)
 
         redo_action = self._undo_stack.createRedoAction(self, self.tr("Redo"))
         redo_action.setShortcut(QKeySequence.StandardKey.Redo)
-        redo_action.setIcon(QIcon.fromTheme("edit-redo"))
+        redo_action.setIcon(create_toolbar_glyph_icon("redo", ICON_SIZE))
         toolbar.addAction(redo_action)
         return toolbar
 
