@@ -373,6 +373,7 @@ class ProjectIOController:
             hoop_size_mm=plan.hoop_size_mm,
             default_origin_mode=state.properties.embroidery_origin_mode,
             default_snap_to_pec=state.properties.embroidery_snap_to_pec,
+            default_thread_palette=state.properties.embroidery_thread_palette,
             parent=win,
         )
         try:
@@ -380,6 +381,7 @@ class ProjectIOController:
                 return
             origin_mode = dialog.origin_mode
             snap_to_pec = dialog.snap_to_pec
+            thread_palette = dialog.thread_palette
         finally:
             dispose_dialog(dialog)
 
@@ -395,6 +397,7 @@ class ProjectIOController:
                 stitch_plan=plan,
                 origin_mode=origin_mode,
                 snap_to_pec=snap_to_pec,
+                thread_palette=thread_palette,
             )
             win.statusBar().showMessage(win.tr("Exported embroidery to {}").format(filename), 5000)
         except (EmbroideryExportError, ValueError) as exc:

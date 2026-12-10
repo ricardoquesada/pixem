@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 )
 
 from embroidery import (
+    DEFAULT_THREAD_PALETTE_ID,
     EmbroideryExporter,
     EmbroideryExportError,
     EmbroideryReportData,
@@ -41,9 +42,11 @@ from embroidery import (
     ReportOptions,
     StitchPlan,
     build_report_data,
+    resolve_thread_palette_id,
 )
 from preferences import Preferences, get_global_preferences
 from report_renderer import EmbroideryReportRenderer, build_page_layout, export_report_pdf
+from thread_palette_ui import populate_thread_palette_combo, prompt_import_gpl_palette
 from viewport_zoom import ViewportZoomController
 
 _PREVIEW_DEBOUNCE_MS = 120
@@ -60,6 +63,7 @@ def _data_cache_key(options: ReportOptions) -> tuple[Any, ...]:
     est = options.estimation
     return (
         options.snap_to_pec,
+        options.thread_palette,
         options.origin_mode,
         est.machine_spm,
         est.trim_seconds,
@@ -82,6 +86,7 @@ class EmbroideryReportDialog(QDialog):
         default_pdf_path: str | None = None,
         preferences: Preferences | None = None,
         parent: QWidget | None = None,
+        default_thread_palette: str | None = None,
     ):
         """Initialize the Embroidery Report & 1:1 Scale Printing dialog.
 
@@ -90,11 +95,13 @@ class EmbroideryReportDialog(QDialog):
             project_title: Human-readable title displayed in page headers.
             default_origin_mode: Initial origin mode (``"design_center"`` or
                 ``"hoop_center"``).
-            default_snap_to_pec: Initial Brother PEC palette snapping state.
+            default_snap_to_pec: Initial thread palette snapping state.
             default_pdf_path: Optional suggested project or PDF file path.
             preferences: Optional ``Preferences`` instance (defaults to global
                 singleton when omitted, enabling hermetic testing).
             parent: Optional parent widget.
+            default_thread_palette: Initial thread palette identifier, or None to
+                fall back to ``preferences.get_thread_palette()``.
         """
         super().__init__(parent)
         self.setWindowTitle(self.tr("Embroidery Report & 1:1 Scale Print"))
@@ -126,7 +133,14 @@ class EmbroideryReportDialog(QDialog):
         self._renderer: EmbroideryReportRenderer | None = None
 
         saved_settings = self._preferences.get_report_settings()
-        self._setup_ui(saved_settings, default_origin_mode, default_snap_to_pec)
+        resolved_palette = resolve_thread_palette_id(
+            default_thread_palette
+            if default_thread_palette is not None
+            else getattr(
+                self._preferences, "get_thread_palette", lambda: DEFAULT_THREAD_PALETTE_ID
+            )()
+        )
+        self._setup_ui(saved_settings, default_origin_mode, default_snap_to_pec, resolved_palette)
         self._feedback_timer.timeout.connect(self._feedback_label.clear)
         self._current_options = self._collect_options()
         self._connect_signals()
@@ -139,6 +153,7 @@ class EmbroideryReportDialog(QDialog):
         saved_settings: dict[str, Any],
         default_origin_mode: str,
         default_snap_to_pec: bool,
+        default_thread_palette: str = DEFAULT_THREAD_PALETTE_ID,
     ) -> None:
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(8, 8, 8, 8)
@@ -150,6 +165,7 @@ class EmbroideryReportDialog(QDialog):
             saved_settings,
             default_origin_mode,
             default_snap_to_pec,
+            default_thread_palette,
         )
         right_container = self._build_right_pane()
 
@@ -164,6 +180,7 @@ class EmbroideryReportDialog(QDialog):
         saved_settings: dict[str, Any],
         default_origin_mode: str,
         default_snap_to_pec: bool,
+        default_thread_palette: str = DEFAULT_THREAD_PALETTE_ID,
     ) -> QWidget:
         left_container = QWidget(self)
         left_container.setMinimumWidth(_LEFT_PANE_MIN_WIDTH)
@@ -183,7 +200,12 @@ class EmbroideryReportDialog(QDialog):
         controls_layout.addWidget(self._build_page_setup_group(saved_settings))
         controls_layout.addWidget(self._build_sections_group(saved_settings))
         controls_layout.addWidget(
-            self._build_rendering_group(saved_settings, default_origin_mode, default_snap_to_pec)
+            self._build_rendering_group(
+                saved_settings,
+                default_origin_mode,
+                default_snap_to_pec,
+                default_thread_palette,
+            )
         )
         controls_layout.addWidget(self._build_estimation_group(saved_settings))
         controls_layout.addStretch(1)
@@ -264,6 +286,7 @@ class EmbroideryReportDialog(QDialog):
         saved_settings: dict[str, Any],
         default_origin_mode: str,
         default_snap_to_pec: bool,
+        default_thread_palette: str = DEFAULT_THREAD_PALETTE_ID,
     ) -> QGroupBox:
         group = QGroupBox(self.tr("Rendering & Thread Palette"), self)
         form = QFormLayout(group)
@@ -289,7 +312,16 @@ class EmbroideryReportDialog(QDialog):
         self._show_ghost_cb.setChecked(bool(saved_settings.get("show_ghost_silhouette", True)))
         form.addRow(self._show_ghost_cb)
 
-        self._snap_pec_cb = QCheckBox(self.tr("Snap Colors to Brother PEC Palette"), group)
+        palette_row = QHBoxLayout()
+        self._palette_combo = QComboBox(group)
+        populate_thread_palette_combo(self._palette_combo, default_thread_palette)
+        self._import_palette_btn = QPushButton(self.tr("Import .gpl..."), group)
+        self._import_palette_btn.clicked.connect(self._on_import_palette_clicked)
+        palette_row.addWidget(self._palette_combo, 1)
+        palette_row.addWidget(self._import_palette_btn)
+        form.addRow(self.tr("Thread Palette:"), palette_row)
+
+        self._snap_pec_cb = QCheckBox(self.tr("Snap Colors to Selected Palette"), group)
         self._snap_pec_cb.setChecked(bool(default_snap_to_pec))
         form.addRow(self._snap_pec_cb)
 
@@ -457,6 +489,7 @@ class EmbroideryReportDialog(QDialog):
             self._paper_combo,
             self._orientation_combo,
             self._render_style_combo,
+            self._palette_combo,
             self._origin_combo,
         )
         for combo in combos:
@@ -555,8 +588,17 @@ class EmbroideryReportDialog(QDialog):
             tile_overlap_mm=float(self._tile_overlap_spin.value()),
             origin_mode=str(self._origin_combo.currentData()),
             snap_to_pec=self._snap_pec_cb.isChecked(),
+            thread_palette=resolve_thread_palette_id(self._palette_combo.currentData()),
             estimation=estimation,
         )
+
+    @Slot()
+    def _on_import_palette_clicked(self) -> None:
+        imported = prompt_import_gpl_palette(self, self._preferences)
+        if imported is None:
+            return
+        populate_thread_palette_combo(self._palette_combo, imported.palette_id)
+        self._schedule_preview_refresh()
 
     def _get_renderer(
         self, data: EmbroideryReportData, options: ReportOptions

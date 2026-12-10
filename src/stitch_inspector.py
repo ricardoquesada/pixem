@@ -7,7 +7,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from embroidery.model import Stitch, StitchCommand, StitchPlan
+from embroidery.model import Stitch, StitchCommand, StitchPlan, ThreadSpec
+from embroidery.threads import format_thread_catalog
 
 _GRID_CELL_SIZE_MM = 2.0
 _MAX_QUERY_GRID_CELLS = 256
@@ -28,6 +29,7 @@ class StitchInspectionResult:
         length_mm: Physical stitch segment length in millimeters.
         is_underlay: True when the hovered stitch belongs to structural underlay.
         distance_mm: Distance from the pointer to the hovered stitch in mm.
+        thread_catalog: Formatted manufacturer catalog label, or empty if unset.
     """
 
     stitch_index: int
@@ -40,6 +42,14 @@ class StitchInspectionResult:
     length_mm: float
     is_underlay: bool
     distance_mm: float
+    thread_catalog: str = ""
+
+
+def _resolve_thread_catalog_label(thread: ThreadSpec) -> str:
+    """Return a non-empty formatted catalog string when ``catalog_number`` is present."""
+    if not (thread.catalog_number or "").strip():
+        return ""
+    return format_thread_catalog(thread)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +65,7 @@ class _IndexedSegment:
     stitch_index: int
     color_index: int
     thread_name: str
+    thread_catalog: str
     color_hex: str
     layer_uuid: str | None
     partition_uuid: str | None
@@ -70,6 +81,7 @@ class _IndexedRunStart:
     last_index: int
     color_index: int
     thread_name: str
+    thread_catalog: str
     color_hex: str
     layer_uuid: str | None
     partition_uuid: str | None
@@ -111,6 +123,7 @@ class _StitchSpatialIndex:
                 continue
             color_idx += 1
             thread_name = block.thread.name or block.color_hex.upper()
+            thread_catalog = _resolve_thread_catalog_label(block.thread)
             b_bounds = block.bounds_mm
             if b_bounds is not None:
                 min_x = min(min_x, b_bounds[0])
@@ -155,6 +168,7 @@ class _StitchSpatialIndex:
                                 stitch_index=global_idx,
                                 color_index=color_idx,
                                 thread_name=thread_name,
+                                thread_catalog=thread_catalog,
                                 color_hex=block.color_hex,
                                 layer_uuid=block.layer_uuid,
                                 partition_uuid=run.partition_uuid,
@@ -181,6 +195,7 @@ class _StitchSpatialIndex:
                             last_index=last_idx,
                             color_index=color_idx,
                             thread_name=thread_name,
+                            thread_catalog=thread_catalog,
                             color_hex=block.color_hex,
                             layer_uuid=block.layer_uuid,
                             partition_uuid=run.partition_uuid,
@@ -290,6 +305,7 @@ def _inspect_indexed_grid(
                         length_mm=seg.length_mm,
                         is_underlay=seg.is_underlay,
                         distance_mm=dist,
+                        thread_catalog=seg.thread_catalog,
                     ),
                 )
             )
@@ -318,6 +334,7 @@ def _inspect_indexed_grid(
                         length_mm=0.0,
                         is_underlay=rs.is_underlay,
                         distance_mm=dist,
+                        thread_catalog=rs.thread_catalog,
                     ),
                 )
             )
@@ -367,6 +384,7 @@ def _inspect_block_aabb_fallback(
             continue
 
         thread_name = block.thread.name or block.color_hex.upper()
+        thread_catalog = _resolve_thread_catalog_label(block.thread)
         for run in block.runs:
             prev_stitch: Stitch | None = None
             first_stitch: Stitch | None = None
@@ -417,6 +435,7 @@ def _inspect_block_aabb_fallback(
                         ),
                         is_underlay=run.is_underlay,
                         distance_mm=dist,
+                        thread_catalog=thread_catalog,
                     )
                 prev_stitch = stitch
 
@@ -434,6 +453,7 @@ def _inspect_block_aabb_fallback(
                         length_mm=0.0,
                         is_underlay=run.is_underlay,
                         distance_mm=dist,
+                        thread_catalog=thread_catalog,
                     )
 
             if hit_limit:

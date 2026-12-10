@@ -46,7 +46,7 @@ class McpBridge(QObject):
     redo_requested = Signal(Future)
     set_project_properties_requested = Signal(dict, Future)
     get_stitch_plan_summary_requested = Signal(Future)
-    export_embroidery_requested = Signal(str, str, bool, Future)
+    export_embroidery_requested = Signal(str, str, bool, object, Future)
     render_stitch_preview_requested = Signal(str, object, bool, Future)
 
     def __init__(self):
@@ -444,6 +444,7 @@ class McpServerThread(QThread):
         partition_foreground_color: str | None = None,
         partition_background_color: str | None = None,
         zoom_factor: _OptFloat = None,
+        thread_palette: str | None = None,
     ) -> str:
         """Set project-wide properties.
 
@@ -456,6 +457,8 @@ class McpServerThread(QThread):
             partition_foreground_color: Hex color code for the partition foreground color.
             partition_background_color: Hex color code for the partition background color.
             zoom_factor: New canvas zoom factor (e.g. 1.0 for 100%).
+            thread_palette: Thread palette ID (e.g., ``"brother_pec"``,
+                ``"isacord_polyester"``, ``"floriani_polyester"``).
         """
         if (hoop_size_x is None) != (hoop_size_y is None):
             return json.dumps(
@@ -476,6 +479,7 @@ class McpServerThread(QThread):
             "partition_foreground_color": partition_foreground_color,
             "partition_background_color": partition_background_color,
             "zoom_factor": zoom_factor,
+            "thread_palette": thread_palette,
         }
         props.update({k: v for k, v in optional_props.items() if v is not None})
 
@@ -548,6 +552,7 @@ class McpServerThread(QThread):
         filepath: str,
         origin_mode: str = "design_center",
         snap_to_pec: bool = False,
+        thread_palette: str | None = None,
     ) -> str:
         """Headlessly export the active document's stitch plan to an embroidery file.
 
@@ -556,10 +561,17 @@ class McpServerThread(QThread):
                 (``.pes``, ``.dst``, ``.exp``, ``.jef``, ``.vp3``, ``.pec``,
                 ``.xxx``, ``.u01``, or ``.csv``).
             origin_mode: Coordinate origin (``"design_center"`` or ``"hoop_center"``).
-            snap_to_pec: If True, quantize thread colors to the Brother PEC palette.
+            snap_to_pec: If True, quantize thread colors to the selected thread palette.
+            thread_palette: Optional thread palette identifier overriding the
+                project's active palette (e.g., ``"isacord_polyester"``,
+                ``"floriani_polyester"``), or None to use the project setting.
         """
         return await self._invoke_bridge(
-            self.bridge.export_embroidery_requested, filepath, origin_mode, snap_to_pec
+            self.bridge.export_embroidery_requested,
+            filepath,
+            origin_mode,
+            snap_to_pec,
+            thread_palette,
         )
 
     async def _pixem_render_stitch_preview(

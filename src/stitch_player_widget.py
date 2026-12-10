@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from embroidery.model import StitchPlan
+from embroidery.threads import format_thread_catalog
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +40,7 @@ class _ColorBlockSegment:
         stitch_count: Number of needle penetrations in this color stop.
         color_hex: Thread hex color string.
         thread_name: Thread color display label.
+        thread_catalog: Formatted manufacturer catalog label, or empty if unset.
     """
 
     start_stitch: int
@@ -46,6 +48,7 @@ class _ColorBlockSegment:
     stitch_count: int
     color_hex: str
     thread_name: str
+    thread_catalog: str = ""
 
 
 class ColorTimelineSlider(QSlider):
@@ -393,6 +396,11 @@ class StitchPlayerWidget(QFrame):
                 if count <= 0:
                     continue
                 thread_name = block.thread.name if block.thread.name else block.color_hex.upper()
+                thread_catalog = (
+                    format_thread_catalog(block.thread)
+                    if (block.thread.catalog_number or "").strip()
+                    else ""
+                )
                 segments.append(
                     _ColorBlockSegment(
                         start_stitch=cursor,
@@ -400,6 +408,7 @@ class StitchPlayerWidget(QFrame):
                         stitch_count=count,
                         color_hex=block.color_hex,
                         thread_name=thread_name,
+                        thread_catalog=thread_catalog,
                     )
                 )
                 cursor += count
@@ -604,7 +613,10 @@ class StitchPlayerWidget(QFrame):
             return
 
         color_index = idx + 1
-        self._swatch_label.setToolTip(f"{seg.thread_name} ({seg.color_hex.upper()})")
+        tooltip = f"{seg.thread_name} ({seg.color_hex.upper()})"
+        if seg.thread_catalog:
+            tooltip = f"{seg.thread_name} · {seg.thread_catalog} ({seg.color_hex.upper()})"
+        self._swatch_label.setToolTip(tooltip)
         self._thread_label.setText(seg.thread_name)
         self._readout_label.setText(
             f"Stitch {self._current_stitch:,} / {self._total_stitches:,} · "

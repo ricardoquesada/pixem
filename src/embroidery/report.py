@@ -26,7 +26,7 @@ from .model import (
     collect_stitch_plan_warnings,
     compute_block_stats,
 )
-from .threads import normalize_hex_color
+from .threads import has_thread_palette, normalize_hex_color
 
 PAPER_SIZES_MM: Mapping[str, tuple[float, float]] = MappingProxyType(
     {
@@ -85,7 +85,9 @@ class ReportOptions:
         auto_rotate_template: Whether 1:1 tiling may rotate 90 deg CW to reduce pages.
         tile_overlap_mm: Seam overlap in millimeters between adjacent template tiles.
         origin_mode: Machine origin reference (``"design_center"`` or ``"hoop_center"``).
-        snap_to_pec: Whether to snap project colors to the Brother PEC thread palette.
+        snap_to_pec: Whether to snap project colors to the active thread palette.
+        thread_palette: Optional thread palette identifier overriding the
+            default matcher, or None to use existing block threads / exporter default.
         estimation: Machine speed, duration, and thread multipliers.
     """
 
@@ -103,6 +105,7 @@ class ReportOptions:
     tile_overlap_mm: float = 10.0
     origin_mode: str = "design_center"
     snap_to_pec: bool = False
+    thread_palette: str | None = None
     estimation: ReportEstimationConfig = field(default_factory=ReportEstimationConfig)
 
 
@@ -205,6 +208,8 @@ def _validate_report_options(options: ReportOptions) -> None:
             f"Invalid render_style {options.render_style!r}; "
             f"expected one of {sorted(VALID_RENDER_STYLES)}."
         )
+    if options.thread_palette is not None and not has_thread_palette(options.thread_palette):
+        raise ValueError(f"Invalid thread_palette {options.thread_palette!r}.")
 
 
 def _safe_normalized_hex(color_hex: str) -> str:
@@ -245,7 +250,11 @@ def build_report_data(
     _validate_report_options(options)
 
     active_exporter = exporter if exporter is not None else EmbroideryExporter()
-    resolved_plan = active_exporter.resolve_export_plan(plan, snap_to_pec=options.snap_to_pec)
+    resolved_plan = active_exporter.resolve_export_plan(
+        plan,
+        snap_to_pec=options.snap_to_pec,
+        thread_palette=options.thread_palette,
+    )
 
     stats = resolved_plan.compute_stats()
     if stats.total_stitches <= 0 or stats.bounds_mm is None:

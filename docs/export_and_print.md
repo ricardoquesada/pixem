@@ -1,6 +1,6 @@
 ---
 icon: material/export-variant
-description: Export machine-embroidery files across nine formats, snap colors to the Brother PEC palette with CIEDE2000, inspect warnings and PES limits, and print 1:1 scale placement sheets.
+description: Export machine-embroidery files across nine formats, match or snap colors to 11 built-in manufacturer thread palettes or custom .gpl palettes with CIEDE2000, inspect warnings and PES limits, and print 1:1 scale placement sheets.
 ---
 
 # Export & 1:1 Scale Printing
@@ -37,9 +37,11 @@ Embroidery Export Options dialog showing stitch telemetry, origin alignment, and
 - **Origin Alignment:**
     - `Design Center (Recommended)` shifts `(0, 0)` in machine coordinates to the center of the design's bounding box—ideal for most home machines.
     - `Hoop / Canvas Center` pins machine `(0, 0)` to the physical center of the active hoop so off-center placements keep their exact hoop offsets.
-- **Brother PEC Palette Snapping (`Thread Palette:`):**
-    - Unchecked by default to preserve your project's exact partition RGB colors.
-    - Checking `Snap thread colors to Brother PEC palette` quantizes every block's color to the nearest Brother `PEC` catalog thread using `CIEDE2000` perceptual color distance and coalesces adjacent blocks that snap to the same thread.
+- **Thread Palette & Color Snapping (`Thread Palette:` / `Color Snapping:`):**
+    - Choose from 11 built-in manufacturer palettes (`Brother PEC`, `Brother Embroidery`, `Isacord Polyester`, `Floriani Polyester`, `Madeira Polyneon`, `Madeira Classic Rayon`, `Sulky Rayon`, `Robison-Anton Polyester`, `Robison-Anton Rayon`, `Janome`, and `DMC Cotton`) or click `Import .gpl...` to load any GIMP / Inkscape / Ink/Stitch `.gpl` thread palette.
+    - Leave `Snap thread colors to selected palette` unchecked to preserve exact partition RGB colors while tagging each color stop with its nearest manufacturer thread name and catalog number.
+    - Check `Snap thread colors to selected palette` to quantize every block's color to the nearest catalog thread in the selected palette using `CIEDE2000` perceptual color distance and coalesce adjacent blocks that snap to the same thread.
+    - You can also set the default project or application palette in `Preferences` / `Document Properties` (`Ctrl+Shift+D`).
 
 ### Warnings vs. Hard Format Limits
 
@@ -83,7 +85,8 @@ Embroidery Report & `1:1` Scale Print dialog showing live page preview alongside
 | **Rendering & Thread Palette** | `Render Style:` | `Realistic Thread` (default) or `Technical Vectors` |
 | | `Show Jump Stitches` | Unchecked by default |
 | | `Show Design Silhouette in Swatch Previews` | Checked by default — draws a faint ghost silhouette behind each isolated stop thumbnail in `Color Sequence`. |
-| | `Snap Colors to Brother PEC Palette` | Follows the project's `embroidery_snap_to_pec` setting (`False` by default). |
+| | `Thread Palette:` | Selects any of the 11 built-in manufacturer palettes or imported custom `.gpl` palettes (defaults to the project's `embroidery_thread_palette`). |
+| | `Snap Colors to Selected Palette` | Follows the project's `embroidery_snap_to_pec` setting (`False` by default). |
 | | `Origin Alignment:` | `Design Center` or `Hoop Center` (follows the project's `embroidery_origin_mode`). |
 | **Estimation Settings** | `Machine Speed:` | `100 – 2000 SPM` (default `700 SPM`) |
 | | `Trim Time:` | `0.0 – 120.0 s` (default `10.0 s`) |

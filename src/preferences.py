@@ -3,16 +3,33 @@
 
 """Persistent application preferences backed by Qt ``QSettings``."""
 
+import contextlib
 import logging
 import math
 import os.path
+import re
+import shutil
+import unicodedata
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from PySide6.QtCore import QByteArray, QObject, QSettings, Signal
+from PySide6.QtCore import QByteArray, QObject, QSettings, QStandardPaths, Signal
+
+from embroidery.threads import (
+    DEFAULT_THREAD_PALETTE_ID,
+    ThreadPalette,
+    get_thread_palette,
+    has_thread_palette,
+    load_gpl_palette,
+    register_custom_palette,
+    resolve_thread_palette_id,
+    unregister_custom_palette,
+)
 
 logger = logging.getLogger(__name__)
+_CUSTOM_FILENAME_SLUG_RE = re.compile(r"[^a-z0-9_-]+")
 
 _REPORT_PAPER_SIZES: frozenset[str] = frozenset(("letter", "a4"))
 _REPORT_ORIENTATIONS: frozenset[str] = frozenset(("portrait", "landscape"))
@@ -136,6 +153,8 @@ class Preferences(QObject):
     hoop_size_changed = Signal(tuple)
     rulers_visible_changed = Signal(bool)
     ruler_unit_changed = Signal(str)
+    thread_palette_changed = Signal(str)
+    custom_palettes_changed = Signal()
 
     def __init__(self):
         """Initializes the instance and loads valid recent file paths."""
@@ -510,6 +529,184 @@ class Preferences(QObject):
         if self.get_ruler_unit() != normalized:
             self._settings.setValue("canvas/ruler_unit", normalized)
             self.ruler_unit_changed.emit(normalized)
+
+    def get_thread_palette(self) -> str:
+        """Returns the default embroidery thread palette identifier."""
+        raw = self._settings.value(
+            "embroidery/thread_palette", defaultValue=DEFAULT_THREAD_PALETTE_ID, type=str
+        )
+        return resolve_thread_palette_id(raw)
+
+    def set_thread_palette(self, palette_id: str) -> None:
+        """Persists the default embroidery thread palette identifier and emits on change."""
+        if not has_thread_palette(palette_id):
+            raise ValueError(f"Unknown thread palette: {palette_id!r}")
+        if self.get_thread_palette() != palette_id:
+            self._settings.setValue("embroidery/thread_palette", palette_id)
+            self.thread_palette_changed.emit(palette_id)
+
+    def get_custom_palettes_dir(self) -> Path:
+        """Returns the writable application directory used to store imported ``.gpl`` palettes."""
+        base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
+        root = Path(base) if base else Path.home() / ".pixem"
+        return root / "palettes"
+
+    def get_custom_palette_paths(self) -> list[str]:
+        """Returns existing filesystem paths for persisted custom ``.gpl`` palettes."""
+        raw = self._settings.value("embroidery/custom_palettes", [])
+        if raw is None:
+            return []
+        candidates = [raw] if isinstance(raw, str) else list(raw)
+        return [path for path in candidates if isinstance(path, str) and os.path.isfile(path)]
+
+    def _save_custom_palette_paths(self, paths: Sequence[str]) -> None:
+        self._settings.setValue("embroidery/custom_palettes", list(paths))
+
+    def _allocate_custom_dest_path(self, source_path: Path, target_dir: Path) -> Path:
+        """Selects a non-colliding ``.gpl`` destination path inside ``target_dir``."""
+        ascii_stem = (
+            unicodedata.normalize("NFKD", source_path.stem)
+            .encode("ascii", "ignore")
+            .decode("ascii")
+        )
+        slug = _CUSTOM_FILENAME_SLUG_RE.sub("_", ascii_stem.strip().lower()).strip("_") or "palette"
+        candidate = target_dir / f"{slug}.gpl"
+        resolved_source = source_path.resolve()
+        if not candidate.exists() or candidate.resolve() == resolved_source:
+            return candidate
+        idx = 2
+        while True:
+            numbered = target_dir / f"{slug}_{idx}.gpl"
+            if not numbered.exists() or numbered.resolve() == resolved_source:
+                return numbered
+            idx += 1
+
+    def _allocate_custom_palette_id(self, base_id: str, dest_resolved: Path) -> str:
+        """Returns a unique ``custom:...`` ID that does not collide with distinct palettes."""
+        candidate = base_id
+        idx = 2
+        while has_thread_palette(candidate):
+            existing = get_thread_palette(candidate)
+            if (
+                not existing.is_builtin
+                and existing.source_path
+                and Path(existing.source_path).resolve() == dest_resolved
+            ):
+                return candidate
+            candidate = f"{base_id}_{idx}"
+            idx += 1
+        return candidate
+
+    def import_custom_palette(
+        self, filepath: str, *, custom_dir: Path | None = None
+    ) -> ThreadPalette:
+        """Validates, copies, registers, and persists a custom ``.gpl`` palette file.
+
+        Args:
+            filepath: Source ``.gpl`` file chosen by the user.
+            custom_dir: Optional destination directory override for hermetic testing.
+
+        Returns:
+            Registered custom ``ThreadPalette`` backed by the stored file copy.
+
+        Raises:
+            OSError: If reading or copying the palette file fails.
+            ValueError: If the file is not a valid ``.gpl`` palette.
+        """
+        source_path = Path(filepath)
+        parsed = load_gpl_palette(source_path)
+
+        target_dir = custom_dir if custom_dir is not None else self.get_custom_palettes_dir()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        dest_path = self._allocate_custom_dest_path(source_path, target_dir)
+        if source_path.resolve() != dest_path.resolve():
+            shutil.copy2(source_path, dest_path)
+
+        dest_resolved = dest_path.resolve()
+        palette_id = self._allocate_custom_palette_id(parsed.palette_id, dest_resolved)
+        stored_palette = register_custom_palette(load_gpl_palette(dest_path, palette_id=palette_id))
+
+        paths = self.get_custom_palette_paths()
+        dest_str = str(dest_path)
+        if not any(Path(existing).resolve() == dest_resolved for existing in paths):
+            paths.append(dest_str)
+            self._save_custom_palette_paths(paths)
+
+        self.custom_palettes_changed.emit()
+        return stored_palette
+
+    def remove_custom_palette(self, palette_id: str, *, custom_dir: Path | None = None) -> bool:
+        """Unregisters and removes a persisted custom palette.
+
+        Args:
+            palette_id: Custom palette identifier to delete.
+            custom_dir: Optional managed palette directory override for testing.
+
+        Returns:
+            True if a custom palette was removed, False if unknown or built-in.
+        """
+        if not has_thread_palette(palette_id):
+            return False
+        palette = get_thread_palette(palette_id)
+        if palette.is_builtin:
+            return False
+
+        unregister_custom_palette(palette_id)
+
+        target_dir = (
+            custom_dir if custom_dir is not None else self.get_custom_palettes_dir()
+        ).resolve()
+        source_resolved = Path(palette.source_path).resolve() if palette.source_path else None
+        remaining_paths = [
+            path
+            for path in self.get_custom_palette_paths()
+            if source_resolved is None or Path(path).resolve() != source_resolved
+        ]
+        self._save_custom_palette_paths(remaining_paths)
+
+        if source_resolved is not None and source_resolved.is_file():
+            with contextlib.suppress(ValueError, OSError):
+                if source_resolved.is_relative_to(target_dir):
+                    source_resolved.unlink()
+
+        if self.get_thread_palette() == palette_id:
+            self.set_thread_palette(DEFAULT_THREAD_PALETTE_ID)
+
+        self.custom_palettes_changed.emit()
+        return True
+
+    def load_custom_palettes(self) -> list[ThreadPalette]:
+        """Loads and registers all valid persisted custom ``.gpl`` palettes."""
+        loaded: list[ThreadPalette] = []
+        valid_paths: list[str] = []
+        raw_paths = self._settings.value("embroidery/custom_palettes", [])
+        candidates = (
+            [raw_paths]
+            if isinstance(raw_paths, str)
+            else list(raw_paths) if raw_paths is not None else []
+        )
+
+        for path_str in candidates:
+            if not isinstance(path_str, str) or not os.path.isfile(path_str):
+                logger.warning("Skipping missing custom thread palette file: %s", path_str)
+                continue
+            try:
+                parsed = load_gpl_palette(path_str)
+                palette_id = self._allocate_custom_palette_id(
+                    parsed.palette_id, Path(path_str).resolve()
+                )
+                registered = register_custom_palette(
+                    load_gpl_palette(path_str, palette_id=palette_id)
+                )
+            except (OSError, ValueError) as exc:
+                logger.warning("Failed to load custom thread palette %s: %s", path_str, exc)
+                continue
+            loaded.append(registered)
+            valid_paths.append(path_str)
+
+        if valid_paths != candidates:
+            self._save_custom_palette_paths(valid_paths)
+        return loaded
 
     def _read_report_bool(self, key: str, default: bool) -> bool:
         raw = self._settings.value(f"report/{key}", defaultValue=default)

@@ -1,15 +1,25 @@
 # Pixem
 # Copyright 2025 - Ricardo Quesada
 
-"""Built-in Brother PEC 64-color thread chart and CIEDE2000 color matcher.
+"""Built-in and custom embroidery thread charts and CIEDE2000 color matcher.
 
-Matches arbitrary Pixem hex colors against the Brother PEC palette or a custom
-thread chart. Uses CIEDE2000 perceptual color distance with bounded caching.
+Provides the 64-color Brother PEC chart, 10 additional built-in manufacturer
+palettes (including Isacord Polyester, Floriani Polyester, Madeira, Sulky,
+Robison-Anton, Brother Embroidery, Janome, and DMC), GIMP/Inkscape/Ink/Stitch
+``.gpl`` palette parsing, and bounded CIEDE2000 perceptual color matching.
 """
 
+import json
+import os
 import re
-from collections.abc import Sequence
+import threading
+import unicodedata
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
+from types import MappingProxyType
+from typing import Self
 
 from coloraide import Color
 
@@ -18,6 +28,13 @@ from .model import ThreadSpec
 _HEX_3_RE = re.compile(r"^#?([0-9a-fA-F]{3})$")
 _HEX_6_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
 _HEX_8_RE = re.compile(r"^#?[0-9a-fA-F]{2}([0-9a-fA-F]{6})$")
+_GPL_COLOR_RE = re.compile(r"^(\d+)\s+(\d+)\s+(\d+)(?:\s+(.*))?$")
+_GPL_SPLIT_RE = re.compile(r"(?:\t|\s{2,})+")
+_CATALOG_TOKEN_RE = re.compile(r"^[A-Za-z]*\d[A-Za-z0-9._-]*$")
+_SLUG_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+
+DEFAULT_THREAD_PALETTE_ID: str = "brother_pec"
+_PALETTES_DIR: Path = Path(__file__).resolve().parent / "palettes"
 
 # Exact 64-color Brother PEC thread chart matching pystitch.EmbThreadPec.get_thread_set()[1..64].
 BROTHER_PEC_THREADS: tuple[ThreadSpec, ...] = (
@@ -188,6 +205,26 @@ class ThreadMatcher:
         )
         self._custom_cache: dict[str, ThreadSpec] = {}
 
+    @property
+    def chart(self) -> tuple[ThreadSpec, ...]:
+        """Ordered tuple of ``ThreadSpec`` entries matched by this instance."""
+        return self._chart
+
+    @classmethod
+    def from_palette(cls, palette_id: str) -> Self:
+        """Returns a cached ``ThreadMatcher`` for a registered thread palette.
+
+        Args:
+            palette_id: Built-in or custom palette identifier.
+
+        Returns:
+            ``ThreadMatcher`` backed by ``palette_id``.
+
+        Raises:
+            ValueError: If ``palette_id`` is not registered.
+        """
+        return get_thread_matcher(palette_id)  # type: ignore[return-value]
+
     def _lookup_cached(self, norm_hex: str) -> ThreadSpec:
         """Return the closest chart ``ThreadSpec`` for a normalized hex string."""
         if self._is_default_pec:
@@ -235,3 +272,462 @@ class ThreadMatcher:
             brand=chart_spec.brand,
             chart=chart_spec.chart,
         )
+
+
+@dataclass(frozen=True, slots=True)
+class ThreadPaletteInfo:
+    """Lightweight summary metadata describing a built-in or custom thread palette.
+
+    Attributes:
+        palette_id: Stable unique palette identifier (e.g., ``"isacord_polyester"``).
+        display_name: Human-readable display label (e.g., ``"Isacord Polyester"``).
+        brand: Manufacturer brand name.
+        chart: Optional chart/line name (e.g., ``"Polyester"``), or None.
+        color_count: Number of thread entries in the palette.
+        is_builtin: True for built-in palettes, False for user-imported ``.gpl`` palettes.
+        source_path: Optional source ``.gpl`` file path for custom palettes, or None.
+    """
+
+    palette_id: str
+    display_name: str
+    brand: str
+    chart: str | None
+    color_count: int
+    is_builtin: bool = True
+    source_path: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ThreadPalette:
+    """Complete embroidery thread palette containing ordered ``ThreadSpec`` entries.
+
+    Attributes:
+        palette_id: Stable unique palette identifier.
+        display_name: Human-readable display label.
+        brand: Manufacturer brand name.
+        chart: Optional chart/line name, or None.
+        threads: Ordered tuple of ``ThreadSpec`` entries.
+        is_builtin: True for built-in palettes, False for custom palettes.
+        source_path: Optional source ``.gpl`` file path for custom palettes, or None.
+    """
+
+    palette_id: str
+    display_name: str
+    brand: str
+    chart: str | None
+    threads: tuple[ThreadSpec, ...]
+    is_builtin: bool = True
+    source_path: str | None = None
+
+    @property
+    def info(self) -> ThreadPaletteInfo:
+        """Summary ``ThreadPaletteInfo`` descriptor for this palette."""
+        return ThreadPaletteInfo(
+            palette_id=self.palette_id,
+            display_name=self.display_name,
+            brand=self.brand,
+            chart=self.chart,
+            color_count=len(self.threads),
+            is_builtin=self.is_builtin,
+            source_path=self.source_path,
+        )
+
+
+BUILTIN_PALETTE_INFOS: tuple[ThreadPaletteInfo, ...] = (
+    ThreadPaletteInfo(DEFAULT_THREAD_PALETTE_ID, "Brother PEC", "Brother", "PEC", 64),
+    ThreadPaletteInfo("brother_embroidery", "Brother Embroidery", "Brother", "Embroidery", 61),
+    ThreadPaletteInfo("isacord_polyester", "Isacord Polyester", "Isacord", "Polyester", 398),
+    ThreadPaletteInfo("floriani_polyester", "Floriani Polyester", "Floriani", "Polyester", 286),
+    ThreadPaletteInfo("madeira_polyneon", "Madeira Polyneon", "Madeira", "Polyneon", 349),
+    ThreadPaletteInfo("madeira_rayon", "Madeira Classic Rayon", "Madeira", "Classic Rayon", 357),
+    ThreadPaletteInfo("sulky_rayon", "Sulky Rayon", "Sulky", "Rayon", 289),
+    ThreadPaletteInfo(
+        "robison_anton_polyester", "Robison-Anton Polyester", "Robison-Anton", "Polyester", 452
+    ),
+    ThreadPaletteInfo("robison_anton_rayon", "Robison-Anton Rayon", "Robison-Anton", "Rayon", 419),
+    ThreadPaletteInfo("janome", "Janome", "Janome", "Janome", 78),
+    ThreadPaletteInfo("dmc", "DMC Cotton", "DMC", "Cotton", 458),
+)
+
+_BUILTIN_PALETTE_INFO_BY_ID: Mapping[str, ThreadPaletteInfo] = MappingProxyType(
+    {info.palette_id: info for info in BUILTIN_PALETTE_INFOS}
+)
+
+_REGISTRY_LOCK = threading.RLock()
+_BUILTIN_PALETTE_CACHE: dict[str, ThreadPalette] = {}
+_CUSTOM_PALETTES: dict[str, ThreadPalette] = {}
+_MATCHER_CACHE: dict[str, ThreadMatcher] = {}
+
+
+def format_thread_catalog(thread: ThreadSpec) -> str:
+    """Formats thread brand, catalog number, and chart cleanly for UI and reports.
+
+    Args:
+        thread: Source ``ThreadSpec`` metadata.
+
+    Returns:
+        Compact human-readable catalog string (e.g., ``"Isacord #0015 (Polyester)"``).
+    """
+    brand = (thread.brand or "").strip()
+    catalog = (thread.catalog_number or "").strip()
+    chart = (thread.chart or "").strip()
+
+    if brand and catalog:
+        base = f"{brand} #{catalog}"
+        if chart and chart.lower() not in brand.lower():
+            return f"{base} ({chart})"
+        return base
+    if catalog:
+        prefix = chart or "Thread"
+        return f"{prefix} #{catalog}"
+    if brand:
+        return brand
+    if chart:
+        return f"{chart} Thread"
+    return "Custom Thread"
+
+
+def make_custom_palette_id(name: str) -> str:
+    """Derives a stable ``custom:<slug>`` palette identifier from ``name``.
+
+    Args:
+        name: Human-readable palette or file stem name.
+
+    Returns:
+        Normalized identifier starting with ``"custom:"``.
+    """
+    ascii_text = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+    slug = _SLUG_NON_ALNUM_RE.sub("_", ascii_text.strip().lower()).strip("_")
+    return f"custom:{slug or 'palette'}"
+
+
+def _split_gpl_name_and_catalog(rest: str, fallback_hex: str) -> tuple[str, str | None]:
+    """Extracts ``(color_name, catalog_number)`` from a ``.gpl`` entry suffix."""
+    cleaned = rest.strip()
+    if not cleaned:
+        return fallback_hex.upper(), None
+
+    chunks = [chunk.strip() for chunk in _GPL_SPLIT_RE.split(cleaned) if chunk.strip()]
+    if len(chunks) >= 2:
+        color_name = " ".join(" ".join(chunks[:-1]).split())
+        catalog = chunks[-1]
+        if color_name and catalog:
+            return color_name, catalog
+
+    tokens = cleaned.split()
+    if len(tokens) >= 2 and _CATALOG_TOKEN_RE.match(tokens[-1]):
+        return " ".join(tokens[:-1]), tokens[-1]
+
+    return " ".join(tokens), None
+
+
+def parse_gpl_palette(
+    text: str,
+    *,
+    palette_id: str | None = None,
+    default_name: str = "Custom Palette",
+    source_path: str | None = None,
+) -> ThreadPalette:
+    """Parses a GIMP/Inkscape/Ink/Stitch ``.gpl`` palette string into a ``ThreadPalette``.
+
+    Args:
+        text: Full UTF-8 text contents of a ``.gpl`` palette file.
+        palette_id: Optional explicit palette identifier, or None to derive one
+            from the parsed palette name.
+        default_name: Fallback display name when the ``Name:`` header is missing.
+        source_path: Optional source filesystem path recorded on the palette.
+
+    Returns:
+        Parsed custom ``ThreadPalette`` with ``is_builtin=False``.
+
+    Raises:
+        ValueError: If the file lacks a valid ``GIMP Palette`` header, contains
+            invalid RGB channels, or yields zero color entries.
+    """
+    lines = text.splitlines()
+    first_non_empty = next((line.strip() for line in lines if line.strip()), "")
+    if not first_non_empty.lower().startswith("gimp palette"):
+        raise ValueError("Invalid .gpl palette: missing 'GIMP Palette' header.")
+
+    display_name = ""
+    header_brand = ""
+    header_chart: str | None = None
+    threads: list[ThreadSpec] = []
+
+    for raw_line in lines:
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("#"):
+            comment_body = stripped.lstrip("#").strip()
+            lowered = comment_body.lower()
+            if lowered.startswith("brand:"):
+                header_brand = comment_body.split(":", 1)[1].strip()
+            elif lowered.startswith("chart:"):
+                chart_val = comment_body.split(":", 1)[1].strip()
+                header_chart = chart_val or None
+            continue
+        lowered_line = stripped.lower()
+        if lowered_line.startswith(("gimp palette", "columns:")):
+            continue
+        if lowered_line.startswith("name:"):
+            raw_name = stripped.split(":", 1)[1].strip()
+            if raw_name.lower().startswith("ink/stitch:"):
+                raw_name = raw_name.split(":", 1)[1].strip()
+            display_name = raw_name
+            continue
+
+        match = _GPL_COLOR_RE.match(stripped)
+        if not match:
+            raise ValueError(f"Malformed .gpl color row: {raw_line!r}")
+
+        r, g, b = int(match.group(1)), int(match.group(2)), int(match.group(3))
+        if not (0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255):
+            raise ValueError(f"RGB channels out of 0..255 range in .gpl row: {raw_line!r}")
+
+        norm_hex = f"#{r:02x}{g:02x}{b:02x}"
+        rest = match.group(4) or ""
+        color_name, catalog_number = _split_gpl_name_and_catalog(rest, norm_hex)
+        threads.append(
+            ThreadSpec(
+                hex_color=norm_hex,
+                rgb=(r, g, b),
+                name=color_name,
+                catalog_number=catalog_number,
+                brand=header_brand or None,
+                chart=header_chart,
+            )
+        )
+
+    if not threads:
+        raise ValueError("Palette contains zero color entries.")
+
+    resolved_name = display_name or default_name.strip() or "Custom Palette"
+    resolved_brand = header_brand or resolved_name
+    resolved_id = palette_id or make_custom_palette_id(resolved_name)
+
+    final_threads = tuple(
+        ThreadSpec(
+            hex_color=spec.hex_color,
+            rgb=spec.rgb,
+            name=spec.name,
+            catalog_number=spec.catalog_number,
+            brand=spec.brand or resolved_brand,
+            chart=spec.chart,
+        )
+        for spec in threads
+    )
+    return ThreadPalette(
+        palette_id=resolved_id,
+        display_name=resolved_name,
+        brand=resolved_brand,
+        chart=header_chart,
+        threads=final_threads,
+        is_builtin=False,
+        source_path=source_path,
+    )
+
+
+def load_gpl_palette(
+    filepath: str | os.PathLike[str],
+    *,
+    palette_id: str | None = None,
+) -> ThreadPalette:
+    """Loads and parses a ``.gpl`` palette file from disk.
+
+    Args:
+        filepath: Path to the ``.gpl`` palette file.
+        palette_id: Optional explicit palette identifier, or None to derive one.
+
+    Returns:
+        Parsed custom ``ThreadPalette``.
+
+    Raises:
+        OSError: If the file cannot be opened or read.
+        ValueError: If the file contents are not a valid ``.gpl`` palette.
+    """
+    path = Path(filepath)
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        text = handle.read()
+    return parse_gpl_palette(
+        text,
+        palette_id=palette_id,
+        default_name=path.stem,
+        source_path=str(path),
+    )
+
+
+def _load_builtin_palette(palette_id: str) -> ThreadPalette:
+    """Loads a built-in palette from ``BROTHER_PEC_THREADS`` or packaged JSON."""
+    if palette_id == DEFAULT_THREAD_PALETTE_ID:
+        info = _BUILTIN_PALETTE_INFO_BY_ID[DEFAULT_THREAD_PALETTE_ID]
+        return ThreadPalette(
+            palette_id=info.palette_id,
+            display_name=info.display_name,
+            brand=info.brand,
+            chart=info.chart,
+            threads=BROTHER_PEC_THREADS,
+            is_builtin=True,
+        )
+
+    info = _BUILTIN_PALETTE_INFO_BY_ID.get(palette_id)
+    if info is None:
+        raise ValueError(f"Unknown built-in thread palette: {palette_id!r}")
+
+    json_path = _PALETTES_DIR / f"{palette_id}.json"
+    with open(json_path, encoding="utf-8") as handle:
+        payload = json.load(handle)
+
+    brand = str(payload.get("brand") or info.brand)
+    chart_raw = payload.get("chart", info.chart)
+    chart = str(chart_raw) if chart_raw else None
+    display_name = str(payload.get("name") or info.display_name)
+    threads = tuple(
+        ThreadSpec(
+            hex_color=(norm := normalize_hex_color(str(entry[0]))),
+            rgb=hex_to_rgb(norm),
+            name=str(entry[1]),
+            catalog_number=str(entry[2]) if len(entry) > 2 and entry[2] is not None else None,
+            brand=brand,
+            chart=chart,
+        )
+        for entry in payload["threads"]
+    )
+    return ThreadPalette(
+        palette_id=info.palette_id,
+        display_name=display_name,
+        brand=brand,
+        chart=chart,
+        threads=threads,
+        is_builtin=True,
+    )
+
+
+def list_thread_palettes() -> tuple[ThreadPaletteInfo, ...]:
+    """Returns summary descriptors for all built-in and registered custom palettes."""
+    with _REGISTRY_LOCK:
+        custom_infos = tuple(palette.info for palette in _CUSTOM_PALETTES.values())
+        return (*BUILTIN_PALETTE_INFOS, *custom_infos)
+
+
+def has_thread_palette(palette_id: str) -> bool:
+    """Returns True if ``palette_id`` refers to a built-in or registered custom palette."""
+    if not isinstance(palette_id, str) or not palette_id:
+        return False
+    with _REGISTRY_LOCK:
+        return palette_id in _BUILTIN_PALETTE_INFO_BY_ID or palette_id in _CUSTOM_PALETTES
+
+
+def resolve_thread_palette_id(palette_id: str | None) -> str:
+    """Returns ``palette_id`` if registered, otherwise ``DEFAULT_THREAD_PALETTE_ID``."""
+    if isinstance(palette_id, str) and has_thread_palette(palette_id):
+        return palette_id
+    return DEFAULT_THREAD_PALETTE_ID
+
+
+def get_thread_palette(palette_id: str = DEFAULT_THREAD_PALETTE_ID) -> ThreadPalette:
+    """Returns the full ``ThreadPalette`` for ``palette_id``.
+
+    Args:
+        palette_id: Built-in or custom palette identifier.
+
+    Returns:
+        Loaded ``ThreadPalette``.
+
+    Raises:
+        ValueError: If ``palette_id`` is not registered.
+    """
+    with _REGISTRY_LOCK:
+        if palette_id in _CUSTOM_PALETTES:
+            return _CUSTOM_PALETTES[palette_id]
+        if palette_id in _BUILTIN_PALETTE_CACHE:
+            return _BUILTIN_PALETTE_CACHE[palette_id]
+        if palette_id not in _BUILTIN_PALETTE_INFO_BY_ID:
+            raise ValueError(f"Unknown thread palette: {palette_id!r}")
+        palette = _load_builtin_palette(palette_id)
+        _BUILTIN_PALETTE_CACHE[palette_id] = palette
+        return palette
+
+
+def get_thread_matcher(palette_id: str = DEFAULT_THREAD_PALETTE_ID) -> ThreadMatcher:
+    """Returns a cached ``ThreadMatcher`` for ``palette_id``.
+
+    Args:
+        palette_id: Built-in or custom palette identifier.
+
+    Returns:
+        Cached ``ThreadMatcher`` instance.
+
+    Raises:
+        ValueError: If ``palette_id`` is not registered.
+    """
+    with _REGISTRY_LOCK:
+        cached = _MATCHER_CACHE.get(palette_id)
+        if cached is not None:
+            return cached
+        palette = get_thread_palette(palette_id)
+        chart = BROTHER_PEC_THREADS if palette_id == DEFAULT_THREAD_PALETTE_ID else palette.threads
+        matcher = ThreadMatcher(chart=chart)
+        _MATCHER_CACHE[palette_id] = matcher
+        return matcher
+
+
+def register_custom_palette(palette: ThreadPalette) -> ThreadPalette:
+    """Registers or replaces a custom thread palette in the runtime registry.
+
+    Args:
+        palette: Custom ``ThreadPalette`` to register.
+
+    Returns:
+        Stored ``ThreadPalette`` guaranteed to carry ``is_builtin=False``.
+
+    Raises:
+        ValueError: If ``palette.palette_id`` collides with a built-in palette
+            or contains zero threads.
+    """
+    if not palette.threads:
+        raise ValueError("Custom palette must contain at least one thread.")
+    with _REGISTRY_LOCK:
+        if palette.palette_id in _BUILTIN_PALETTE_INFO_BY_ID:
+            raise ValueError(f"Cannot overwrite built-in thread palette {palette.palette_id!r}.")
+        stored = (
+            palette
+            if not palette.is_builtin
+            else ThreadPalette(
+                palette_id=palette.palette_id,
+                display_name=palette.display_name,
+                brand=palette.brand,
+                chart=palette.chart,
+                threads=palette.threads,
+                is_builtin=False,
+                source_path=palette.source_path,
+            )
+        )
+        _CUSTOM_PALETTES[stored.palette_id] = stored
+        _MATCHER_CACHE.pop(stored.palette_id, None)
+        return stored
+
+
+def unregister_custom_palette(palette_id: str) -> bool:
+    """Removes a custom palette from the runtime registry.
+
+    Args:
+        palette_id: Custom palette identifier to remove.
+
+    Returns:
+        True if a custom palette was removed, False if not found or built-in.
+    """
+    with _REGISTRY_LOCK:
+        if palette_id in _BUILTIN_PALETTE_INFO_BY_ID:
+            return False
+        removed = _CUSTOM_PALETTES.pop(palette_id, None)
+        _MATCHER_CACHE.pop(palette_id, None)
+        return removed is not None
+
+
+def clear_custom_palettes() -> None:
+    """Removes all custom palettes and evicts their cached matchers."""
+    with _REGISTRY_LOCK:
+        for pid in list(_CUSTOM_PALETTES):
+            _MATCHER_CACHE.pop(pid, None)
+        _CUSTOM_PALETTES.clear()

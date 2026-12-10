@@ -1689,6 +1689,7 @@ class MainWindow(QMainWindow):
             project_title=project_title,
             default_origin_mode=self.state.properties.embroidery_origin_mode,
             default_snap_to_pec=self.state.properties.embroidery_snap_to_pec,
+            default_thread_palette=self.state.properties.embroidery_thread_palette,
             default_pdf_path=default_pdf_path,
             preferences=get_global_preferences(),
             parent=self,
@@ -2540,9 +2541,11 @@ class MainWindow(QMainWindow):
 
         scope = " / ".join(part for part in (layer_name, part_name) if part)
         underlay_tag = " [Underlay]" if info.is_underlay else ""
+        catalog_tag = f" [{info.thread_catalog}]" if info.thread_catalog else ""
         stitch_text = (
             f"Stitch #{info.stitch_index:,}/{info.total_stitches:,} · "
-            f"{info.thread_name} ({info.color_hex.upper()}) · {info.length_mm:.1f} mm"
+            f"{info.thread_name}{catalog_tag} ({info.color_hex.upper()}) · "
+            f"{info.length_mm:.1f} mm"
         )
         if scope:
             stitch_text += f" · {scope}"
@@ -3350,12 +3353,30 @@ class MainWindow(QMainWindow):
         """Flushes digitization and returns stitch statistics, warnings, and color blocks."""
         self._mcp_controller.dispatch_future(future, self._mcp_controller.get_stitch_plan_summary)
 
+    @Slot(str, str, bool, object, Future)
     @Slot(str, str, bool, Future)
     def _on_mcp_export_embroidery(
-        self, filepath: str, origin_mode: str, snap_to_pec: bool, future: Future
+        self,
+        filepath: str,
+        origin_mode: str,
+        snap_to_pec: bool,
+        palette_or_future: object,
+        future: Future | None = None,
     ) -> None:
         """Validates MCP export arguments, flushes digitization, and writes a stitch file."""
-        self._mcp_controller.on_export_embroidery(filepath, origin_mode, snap_to_pec, future)
+        if future is None:
+            if isinstance(palette_or_future, Future):
+                self._mcp_controller.on_export_embroidery(
+                    filepath, origin_mode, snap_to_pec, palette_or_future
+                )
+            return
+        self._mcp_controller.on_export_embroidery(
+            filepath,
+            origin_mode,
+            snap_to_pec,
+            future,
+            thread_palette=palette_or_future,
+        )
 
     @Slot(str, object, bool, Future)
     def _on_mcp_render_stitch_preview(

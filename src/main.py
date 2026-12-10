@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QApplication
 
 from about_dialog import VERSION
 from main_window import MainWindow
+from preferences import get_global_preferences
 from res import rc_resources  # noqa: F401
 
 logger = logging.getLogger(__name__)
@@ -97,6 +98,7 @@ def main() -> None:
     app = QApplication(sys.argv)
     _install_translators(app)
     _configure_application(app)
+    get_global_preferences().load_custom_palettes()
 
     window = MainWindow(filename=args.file)
     if args.mcp:

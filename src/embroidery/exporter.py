@@ -37,7 +37,7 @@ from .model import (
     TooManyColorChangesError,
 )
 from .running import generate_lock_stitches
-from .threads import ThreadMatcher
+from .threads import ThreadMatcher, get_thread_matcher, has_thread_palette
 
 # Capture the process umask once on module import rather than mutating
 # process-wide umask per export.
@@ -407,7 +407,14 @@ class EmbroideryExporter:
                 ``snap_to_pec=True``, or None to use the default Brother PEC
                 matcher.
         """
+        self._has_custom_matcher = thread_matcher is not None
         self._thread_matcher = thread_matcher if thread_matcher is not None else ThreadMatcher()
+
+    def _resolve_matcher(self, thread_palette: str | None) -> ThreadMatcher:
+        """Return the ``ThreadMatcher`` for ``thread_palette`` or the default matcher."""
+        if thread_palette is not None:
+            return get_thread_matcher(thread_palette)
+        return self._thread_matcher
 
     def export(
         self,
@@ -416,6 +423,7 @@ class EmbroideryExporter:
         design_name: str = "Pixem Design",
         origin_mode: str = "design_center",
         snap_to_pec: bool = False,
+        thread_palette: str | None = None,
     ) -> Path:
         """Encode and write ``plan`` to ``filepath``.
 
@@ -424,8 +432,11 @@ class EmbroideryExporter:
             filepath: Destination file path whose extension selects the format.
             design_name: Pattern metadata title embedded where supported.
             origin_mode: Origin reference (``"design_center"`` or ``"hoop_center"``).
-            snap_to_pec: If True, quantize block thread colors to Brother PEC
-                palette threads; if False, preserve exact project thread RGBs.
+            snap_to_pec: If True, quantize block thread colors to the active
+                thread palette; if False, preserve exact project thread RGBs.
+            thread_palette: Optional thread palette identifier overriding the
+                exporter's default matcher, or None to keep existing block threads
+                (when ``snap_to_pec=False``) or use the default matcher.
 
         Returns:
             Resolved ``Path`` written on success.
@@ -440,6 +451,8 @@ class EmbroideryExporter:
             raise EmbroideryExportError(
                 f"Invalid origin_mode {origin_mode!r}; expected 'design_center' or 'hoop_center'."
             )
+        if thread_palette is not None and not has_thread_palette(thread_palette):
+            raise EmbroideryExportError(f"Unknown thread palette {thread_palette!r}.")
 
         stats = plan.compute_stats()
         if stats.total_stitches == 0 or stats.bounds_mm is None:
@@ -447,7 +460,11 @@ class EmbroideryExporter:
 
         origin_mm = resolve_origin_mm(plan, origin_mode, stats.bounds_mm)
 
-        export_blocks = self.resolve_export_blocks(plan, snap_to_pec=snap_to_pec)
+        export_blocks = self.resolve_export_blocks(
+            plan,
+            snap_to_pec=snap_to_pec,
+            thread_palette=thread_palette,
+        )
         if not export_blocks:
             raise EmptyStitchPlanError("Cannot export a stitch plan with zero stitch runs.")
         if ext in {"pes", "pec"} and len(export_blocks) > PES_MAX_ENCODER_COLOR_STOPS:
@@ -477,24 +494,43 @@ class EmbroideryExporter:
         self,
         plan: StitchPlan,
         snap_to_pec: bool = False,
+        thread_palette: str | None = None,
     ) -> list[ColorBlock]:
-        """Resolve and coalesce contiguous export blocks after optional PEC quantization."""
+        """Resolve and coalesce contiguous export blocks after optional palette matching."""
         base_blocks = [
             block
             for block in plan.coalesced_export_blocks()
             if any(run.stitches for run in block.runs)
         ]
-        if not snap_to_pec:
+        if not snap_to_pec and thread_palette is None:
             return base_blocks
+
+        matcher = self._resolve_matcher(thread_palette)
+        if not snap_to_pec:
+            return [
+                ColorBlock(
+                    color_hex=block.color_hex,
+                    thread=matcher.match(block.color_hex, preserve_color=True),
+                    runs=list(block.runs),
+                    layer_uuid=block.layer_uuid,
+                    partition_uuids=tuple(block.partition_uuids),
+                    jump_threshold_mm=block.jump_threshold_mm,
+                )
+                for block in base_blocks
+            ]
 
         merged: list[ColorBlock] = []
         for block in base_blocks:
             runs = [run for run in block.runs if run.stitches]
             if not runs:
                 continue
-            snapped_thread = self._thread_matcher.match(block.color_hex, preserve_color=False)
+            snapped_thread = matcher.match(block.color_hex, preserve_color=False)
             snapped_hex = snapped_thread.hex_color.lower()
-            if not merged or merged[-1].color_hex != snapped_hex:
+            if (
+                not merged
+                or merged[-1].color_hex != snapped_hex
+                or merged[-1].thread != snapped_thread
+            ):
                 merged.append(
                     ColorBlock(
                         color_hex=snapped_hex,
@@ -550,13 +586,18 @@ class EmbroideryExporter:
         self,
         plan: StitchPlan,
         snap_to_pec: bool = False,
+        thread_palette: str | None = None,
     ) -> StitchPlan:
         """Return ``StitchPlan`` matching effective exported color stops and stitch counts."""
-        if not snap_to_pec:
+        if not snap_to_pec and thread_palette is None:
             return plan
         return StitchPlan(
             hoop_size_mm=plan.hoop_size_mm,
-            blocks=self.resolve_export_blocks(plan, snap_to_pec=True),
+            blocks=self.resolve_export_blocks(
+                plan,
+                snap_to_pec=snap_to_pec,
+                thread_palette=thread_palette,
+            ),
             warnings=list(plan.warnings),
             default_spm=plan.default_spm,
         )

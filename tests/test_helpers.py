@@ -15,6 +15,17 @@ from unittest.mock import patch
 from PySide6.QtCore import QByteArray, QObject, QSettings, Signal
 
 import preferences
+from embroidery.threads import (
+    DEFAULT_THREAD_PALETTE_ID,
+    ThreadPalette,
+    clear_custom_palettes,
+    get_thread_palette,
+    has_thread_palette,
+    load_gpl_palette,
+    register_custom_palette,
+    resolve_thread_palette_id,
+    unregister_custom_palette,
+)
 
 _PREFERENCE_TARGET_MODULE_NAMES: tuple[str, ...] = (
     "preferences",
@@ -22,6 +33,7 @@ _PREFERENCE_TARGET_MODULE_NAMES: tuple[str, ...] = (
     "canvas",
     "canvas_transform_controller",
     "document",
+    "embroidery_export_dialog",
     "main_window",
     "partition_dialog",
     "pixel_editor_dialog",
@@ -51,6 +63,8 @@ class FakePreferences(QObject):
     snap_to_layers_changed = Signal(bool)
     rulers_visible_changed = Signal(bool)
     ruler_unit_changed = Signal(str)
+    thread_palette_changed = Signal(str)
+    custom_palettes_changed = Signal()
 
     def __init__(
         self,
@@ -73,6 +87,7 @@ class FakePreferences(QObject):
         delete_point_enabled: bool = False,
         open_file_on_startup: bool = False,
         crop_to_content_on_import: bool = False,
+        thread_palette: str = DEFAULT_THREAD_PALETTE_ID,
     ) -> None:
         super().__init__()
         self._hoop_size = hoop_size
@@ -93,6 +108,8 @@ class FakePreferences(QObject):
         self._delete_point_enabled = delete_point_enabled
         self._open_file_on_startup = open_file_on_startup
         self._crop_to_content_on_import = bool(crop_to_content_on_import)
+        self._thread_palette = resolve_thread_palette_id(thread_palette)
+        self._custom_palette_paths: list[str] = []
         self._recent_files: list[str] = []
         self._open_files: list[str] = []
         self._active_file: str | None = None
@@ -317,6 +334,50 @@ class FakePreferences(QObject):
 
     def set_crop_to_content_on_import(self, enabled: bool) -> None:
         self._crop_to_content_on_import = bool(enabled)
+
+    def get_thread_palette(self) -> str:
+        return resolve_thread_palette_id(self._thread_palette)
+
+    def set_thread_palette(self, palette_id: str) -> None:
+        if not has_thread_palette(palette_id):
+            raise ValueError(f"Unknown thread palette: {palette_id!r}")
+        if self._thread_palette != palette_id:
+            self._thread_palette = palette_id
+            self.thread_palette_changed.emit(palette_id)
+
+    def get_custom_palette_paths(self) -> list[str]:
+        return [p for p in self._custom_palette_paths if os.path.isfile(p)]
+
+    def import_custom_palette(self, filepath: str, *, custom_dir: object = None) -> ThreadPalette:
+        palette = register_custom_palette(load_gpl_palette(filepath))
+        if filepath not in self._custom_palette_paths:
+            self._custom_palette_paths.append(filepath)
+        self.custom_palettes_changed.emit()
+        return palette
+
+    def remove_custom_palette(self, palette_id: str, *, custom_dir: object = None) -> bool:
+        if not has_thread_palette(palette_id):
+            return False
+        palette = get_thread_palette(palette_id)
+        if palette.is_builtin:
+            return False
+        unregister_custom_palette(palette_id)
+        if palette.source_path in self._custom_palette_paths:
+            self._custom_palette_paths.remove(palette.source_path)
+        if self._thread_palette == palette_id:
+            self.set_thread_palette(DEFAULT_THREAD_PALETTE_ID)
+        self.custom_palettes_changed.emit()
+        return True
+
+    def load_custom_palettes(self) -> list[ThreadPalette]:
+        loaded: list[ThreadPalette] = []
+        for path in self.get_custom_palette_paths():
+            loaded.append(register_custom_palette(load_gpl_palette(path)))
+        return loaded
+
+    def clear_custom_palettes(self) -> None:
+        self._custom_palette_paths.clear()
+        clear_custom_palettes()
 
 
 def _collect_patch_targets(extra_modules: Iterable[object]) -> list[object]:

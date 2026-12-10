@@ -16,7 +16,15 @@ import toml
 from PySide6.QtCore import QByteArray, QFile, QIODevice, QObject, Signal
 from PySide6.QtGui import QColor, QImage, QImageWriter, QUndoStack
 
-from embroidery import EmbroideryExporter, StitchPlan, StitchPlanner
+from embroidery import (
+    DEFAULT_THREAD_PALETTE_ID,
+    EmbroideryExporter,
+    StitchPlan,
+    StitchPlanner,
+    get_thread_matcher,
+    has_thread_palette,
+    resolve_thread_palette_id,
+)
 from embroidery.exporter import atomic_temp_output
 from export_svg import ExportToSvg
 from layer import (
@@ -80,6 +88,9 @@ class State(QObject):
         super().__init__()
         self._project_filename: str | None = None
         prefs = get_global_preferences()
+        default_palette = resolve_thread_palette_id(
+            getattr(prefs, "get_thread_palette", lambda: DEFAULT_THREAD_PALETTE_ID)()
+        )
         self._properties = StateProperties(
             hoop_size=prefs.get_hoop_size(),
             zoom_factor=1.0,
@@ -93,6 +104,7 @@ class State(QObject):
             embroidery_export_filename=None,
             embroidery_origin_mode="design_center",
             embroidery_snap_to_pec=False,
+            embroidery_thread_palette=default_palette,
         )
         self._layers: dict[str, Layer] = {}
         self._undo_stack = QUndoStack()
@@ -145,8 +157,24 @@ class State(QObject):
                 state._properties.hoop_visible = bool(state._properties.hoop_visible)
             if state._properties.embroidery_origin_mode not in ("design_center", "hoop_center"):
                 state._properties.embroidery_origin_mode = "design_center"
+            if (
+                "embroidery_snap_to_pec" not in raw_props
+                and "embroidery_snap_to_palette" in raw_props
+            ):
+                state._properties.embroidery_snap_to_pec = bool(
+                    raw_props["embroidery_snap_to_palette"]
+                )
             if not isinstance(state._properties.embroidery_snap_to_pec, bool):
                 state._properties.embroidery_snap_to_pec = False
+            raw_palette = state._properties.embroidery_thread_palette
+            if not isinstance(raw_palette, str) or not has_thread_palette(raw_palette):
+                if raw_palette not in (None, "", DEFAULT_THREAD_PALETTE_ID):
+                    logger.warning(
+                        "Unknown thread palette %r in project; falling back to %s",
+                        raw_palette,
+                        DEFAULT_THREAD_PALETTE_ID,
+                    )
+                state._properties.embroidery_thread_palette = DEFAULT_THREAD_PALETTE_ID
         return state
 
     def to_dict(self) -> dict[str, Any]:
@@ -262,6 +290,7 @@ class State(QObject):
         origin_mode: str = "design_center",
         snap_to_pec: bool = False,
         remember_settings: bool = True,
+        thread_palette: str | None = None,
     ) -> StitchPlan:
         """Digitizes the project if needed and exports to a machine embroidery file.
 
@@ -270,15 +299,27 @@ class State(QObject):
             stitch_plan: Optional precomputed ``StitchPlan`` to avoid re-planning,
                 or None to compute a fresh plan from current layers.
             origin_mode: Coordinate origin (``"design_center"`` or ``"hoop_center"``).
-            snap_to_pec: If True, quantize thread colors to the Brother PEC palette.
+            snap_to_pec: If True, quantize thread colors to the selected palette.
             remember_settings: If True, push changed export defaults onto the undo stack.
+            thread_palette: Optional thread palette identifier overriding the
+                project's default palette, or None to use ``self.thread_palette``.
 
         Returns:
             The exported ``StitchPlan``.
         """
+        effective_palette = (
+            thread_palette
+            if thread_palette is not None
+            else self._properties.embroidery_thread_palette
+        )
         plan = stitch_plan
         if plan is None:
-            plan = StitchPlanner().plan_project(self.layers, self.hoop_size)
+            matcher = (
+                get_thread_matcher(effective_palette)
+                if has_thread_palette(effective_palette)
+                else get_thread_matcher(DEFAULT_THREAD_PALETTE_ID)
+            )
+            plan = StitchPlanner(thread_matcher=matcher).plan_project(self.layers, self.hoop_size)
         design_name = Path(filename).stem or "Pixem Design"
         EmbroideryExporter().export(
             plan=plan,
@@ -286,6 +327,7 @@ class State(QObject):
             design_name=design_name,
             origin_mode=origin_mode,
             snap_to_pec=snap_to_pec,
+            thread_palette=effective_palette,
         )
         new_filename = str(filename)
         new_snap_to_pec = bool(snap_to_pec)
@@ -293,6 +335,7 @@ class State(QObject):
             self._properties.embroidery_export_filename != new_filename
             or self._properties.embroidery_origin_mode != origin_mode
             or bool(self._properties.embroidery_snap_to_pec) != new_snap_to_pec
+            or self._properties.embroidery_thread_palette != effective_palette
         ):
             self._undo_stack.push(
                 UpdateStateEmbroideryExportSettingsCommand(
@@ -301,6 +344,7 @@ class State(QObject):
                     origin_mode,
                     new_snap_to_pec,
                     None,
+                    thread_palette=effective_palette,
                 )
             )
         return plan
@@ -707,6 +751,26 @@ class State(QObject):
         """Whether the hoop boundary overlay is visible."""
         return self._properties.hoop_visible
 
+    @property
+    def thread_palette(self) -> str:
+        """Active embroidery thread palette identifier for this project."""
+        return self._properties.embroidery_thread_palette
+
+    @thread_palette.setter
+    def thread_palette(self, palette_id: str) -> None:
+        if not has_thread_palette(palette_id):
+            raise ValueError(f"Unknown thread palette: {palette_id!r}")
+        if self._properties.embroidery_thread_palette != palette_id:
+            self._undo_stack.push(
+                UpdateStatePropertyCommand(
+                    self,
+                    f"Thread Palette: {palette_id}",
+                    self._properties.embroidery_thread_palette,
+                    palette_id,
+                    self._set_thread_palette,
+                )
+            )
+
     @hoop_visible.setter
     def hoop_visible(self, visible: bool) -> None:
         if self._properties.hoop_visible != visible:
@@ -903,15 +967,27 @@ class State(QObject):
         self._properties.zoom_factor = zoom_factor
         self.state_property_changed.emit(StatePropertyFlags.ZOOM_FACTOR, self.properties)
 
+    def _set_thread_palette(self, palette_id: str) -> None:
+        resolved = resolve_thread_palette_id(palette_id)
+        if self._properties.embroidery_thread_palette != resolved:
+            self._properties.embroidery_thread_palette = resolved
+            self.state_property_changed.emit(StatePropertyFlags.THREAD_PALETTE, self.properties)
+
     def _set_embroidery_export_settings(
         self,
         filename: str | None,
         origin_mode: str,
         snap_to_pec: bool,
+        thread_palette: str | None = None,
     ) -> None:
         self._properties.embroidery_export_filename = filename
         self._properties.embroidery_origin_mode = origin_mode
         self._properties.embroidery_snap_to_pec = bool(snap_to_pec)
+        if thread_palette is not None:
+            resolved = resolve_thread_palette_id(thread_palette)
+            if self._properties.embroidery_thread_palette != resolved:
+                self._properties.embroidery_thread_palette = resolved
+                self.state_property_changed.emit(StatePropertyFlags.THREAD_PALETTE, self.properties)
 
     #
     # Compatibility methods for PreferenceDialog
@@ -963,6 +1039,14 @@ class State(QObject):
     def set_partition_background_color_name(self, color: str) -> None:
         """Sets unselected partition hex color (``PreferenceDialog`` compatibility)."""
         self.partition_background_color = color
+
+    def get_thread_palette(self) -> str:
+        """Returns the project thread palette ID (``PreferenceDialog`` compatibility)."""
+        return self.thread_palette
+
+    def set_thread_palette(self, palette_id: str) -> None:
+        """Sets the project thread palette ID (``PreferenceDialog`` compatibility)."""
+        self.thread_palette = palette_id
 
     def _update_text_layer(self, new_layer: Layer) -> None:
         if new_layer.uuid not in self._layers:

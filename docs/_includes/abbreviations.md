@@ -8,7 +8,8 @@
 *[U01]: Barudan industrial embroidery stitch format.
 *[CSV]: Comma-Separated Values stitch export format for spreadsheets and inspection.
 *[SPM]: Stitches Per Minute, the sewing speed used for time estimates.
-*[CIEDE2000]: Perceptual color-difference metric that matches RGB pixels to Brother PEC threads.
+*[CIEDE2000]: Perceptual color-difference metric that matches RGB pixels to manufacturer thread palettes.
+*[GPL]: GIMP Palette format (`.gpl`) used by GIMP, Inkscape, and Ink/Stitch for custom thread charts.
 *[MCP]: Model Context Protocol, a localhost HTTP API for AI agents.
 *[PAR]: Pixel Aspect Ratio (`Square`, `VGA / NTSC`, `PAL-N`, or `Freeform`).
 *[DPI]: Dots Per Inch, the resolution used for PDF report export (`300 DPI`).

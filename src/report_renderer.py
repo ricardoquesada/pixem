@@ -46,6 +46,7 @@ from embroidery import (
     compute_template_bounds_mm,
     compute_template_tiles,
     format_duration_hms,
+    format_thread_catalog,
     resolve_hoop_rect_mm,
 )
 from embroidery.exporter import atomic_temp_output, validate_output_path
@@ -303,24 +304,7 @@ def _paint_mm_viewport(
 
 def _format_thread_catalog_line(block: ColorBlock) -> str:
     """Format thread brand, catalog number, and chart cleanly for Color Sequence rows."""
-    thread = block.thread
-    brand = (thread.brand or "").strip()
-    catalog = (thread.catalog_number or "").strip()
-    chart = (thread.chart or "").strip()
-
-    if brand and catalog:
-        base = f"{brand} #{catalog}"
-        if chart and chart.lower() not in brand.lower():
-            return f"{base} ({chart})"
-        return base
-    if catalog:
-        prefix = chart or "Thread"
-        return f"{prefix} #{catalog}"
-    if brand:
-        return brand
-    if chart:
-        return f"{chart} Thread"
-    return "Custom Thread"
+    return format_thread_catalog(block.thread)
 
 
 def _effective_overlap_mm(

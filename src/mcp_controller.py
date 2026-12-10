@@ -14,7 +14,13 @@ from typing import TYPE_CHECKING
 from PySide6.QtGui import QColor, QImageReader
 from PySide6.QtWidgets import QMessageBox
 
-from embroidery import SUPPORTED_FILL_METHODS, EmbroideryExporter, EmbroideryExportError
+from embroidery import (
+    SUPPORTED_FILL_METHODS,
+    EmbroideryExporter,
+    EmbroideryExportError,
+    has_thread_palette,
+    list_thread_palettes,
+)
 from embroidery.exporter import VALID_ORIGIN_MODES, _validate_output_path
 from embroidery.model import collect_stitch_plan_warnings
 from image_utils import crop_image_to_content, qimage_to_base64_string
@@ -285,6 +291,8 @@ class McpCommandController:
             "partition_background_color": state.partition_background_color,
             "zoom_factor": state.zoom_factor,
             "selected_layer_uuid": state.selected_layer_uuid,
+            "thread_palette": state.thread_palette,
+            "available_thread_palettes": [info.palette_id for info in list_thread_palettes()],
             "layers": layers,
         }
 
@@ -831,6 +839,12 @@ class McpCommandController:
             if not _is_finite_number(zf) or not (0.05 <= float(zf) <= 64.0):
                 return None, "zoom_factor must be a finite number in [0.05, 64.0]"
             validated["zoom_factor"] = float(zf)
+        if "thread_palette" in props:
+            tp = props["thread_palette"]
+            if not isinstance(tp, str) or not has_thread_palette(tp):
+                available = ", ".join(info.palette_id for info in list_thread_palettes())
+                return None, f"Unknown thread_palette {tp!r}; available palettes: {available}"
+            validated["thread_palette"] = tp
         return validated, None
 
     def on_set_project_properties(self, props: dict, future: Future) -> None:
@@ -886,12 +900,16 @@ class McpCommandController:
                 "index": idx,
                 "color_hex": blk.color_hex,
                 "thread_name": blk.thread.name,
+                "thread_brand": blk.thread.brand,
+                "thread_catalog_number": blk.thread.catalog_number,
+                "thread_chart": blk.thread.chart,
                 "stitch_count": blk.needle_stitch_count,
             }
             for idx, blk in enumerate(coalesced)
         ]
         return {
             "success": True,
+            "thread_palette": state.thread_palette,
             "total_stitches": stats.total_stitches,
             "total_trims": stats.total_trims,
             "total_jumps": stats.total_jumps,
@@ -907,7 +925,12 @@ class McpCommandController:
         }
 
     def on_export_embroidery(
-        self, filepath: str, origin_mode: str, snap_to_pec: bool, future: Future
+        self,
+        filepath: str,
+        origin_mode: str,
+        snap_to_pec: bool,
+        future: Future,
+        thread_palette: object = None,
     ) -> None:
         """Validates MCP export arguments, flushes digitization, and writes a stitch file."""
 
@@ -933,6 +956,19 @@ class McpCommandController:
                 }
             if not isinstance(snap_to_pec, bool):
                 return {"success": False, "error": "snap_to_pec must be a boolean"}
+            if thread_palette is not None:
+                if not isinstance(thread_palette, str) or not has_thread_palette(thread_palette):
+                    available = ", ".join(info.palette_id for info in list_thread_palettes())
+                    return {
+                        "success": False,
+                        "error": (
+                            f"Unknown thread_palette {thread_palette!r}; "
+                            f"available palettes: {available}"
+                        ),
+                    }
+                effective_palette = thread_palette
+            else:
+                effective_palette = state.thread_palette
 
             plan = self._window._flush_active_stitch_plan()
             if plan is None:
@@ -946,11 +982,16 @@ class McpCommandController:
                     origin_mode=origin_mode,
                     snap_to_pec=snap_to_pec,
                     remember_settings=False,
+                    thread_palette=effective_palette,
                 )
             except (EmbroideryExportError, OSError, ValueError) as exc:
                 return {"success": False, "error": str(exc)}
 
-            resolved_plan = EmbroideryExporter().resolve_export_plan(plan, snap_to_pec=snap_to_pec)
+            resolved_plan = EmbroideryExporter().resolve_export_plan(
+                plan,
+                snap_to_pec=snap_to_pec,
+                thread_palette=effective_palette,
+            )
             stats = resolved_plan.compute_stats()
             warnings = collect_stitch_plan_warnings(
                 resolved_plan,
@@ -963,6 +1004,7 @@ class McpCommandController:
                 "format": ext,
                 "origin_mode": origin_mode,
                 "snap_to_pec": snap_to_pec,
+                "thread_palette": effective_palette,
                 "total_stitches": stats.total_stitches,
                 "color_changes": stats.color_changes,
                 "exceeds_hoop": stats.exceeds_hoop,

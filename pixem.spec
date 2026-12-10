@@ -42,7 +42,7 @@ a = Analysis(
     ['src/main.py'],
     pathex=['src'],
     binaries=[],
-    datas=pystitch_datas + coloraide_datas,
+    datas=pystitch_datas + coloraide_datas + [("src/embroidery/palettes/*.json", "embroidery/palettes")],
     hiddenimports=pystitch_hiddenimports + coloraide_hiddenimports + uvicorn_hiddenimports,
     hookspath=[],
     hooksconfig={},

@@ -30,7 +30,15 @@ import shiboken6
 from PySide6.QtCore import QObject, QRectF, QRunnable, Qt, QThreadPool, Signal, Slot
 from PySide6.QtGui import QImage
 
-from embroidery import ColorBlock, FillParams, LocalLayerPlan, StitchPlan, StitchPlanner
+from embroidery import (
+    ColorBlock,
+    FillParams,
+    LocalLayerPlan,
+    StitchPlan,
+    StitchPlanner,
+    get_thread_matcher,
+    resolve_thread_palette_id,
+)
 from layer import EmbroideryParameters, Layer
 from partition import Partition
 from qt_gc_guard import acquire_main_thread_gc_guard, release_main_thread_gc_guard
@@ -451,6 +459,7 @@ class StitchPlanCache(QObject):
         """
         super().__init__(parent)
         self._state: State | None = None
+        self._uses_default_planner = planner is None
         self._planner: StitchPlanner = planner if planner is not None else StitchPlanner()
         self._async_pixel_threshold = int(async_pixel_threshold)
         self._thread_pool = thread_pool if thread_pool is not None else QThreadPool.globalInstance()
@@ -535,6 +544,7 @@ class StitchPlanCache(QObject):
 
         self._state = state
         if state is not None:
+            self._sync_planner_palette(state.properties.embroidery_thread_palette)
             self._sync_layer_world_sigs(state)
             state.layer_added.connect(self._on_layer_changed)
             state.layer_removed.connect(self._on_layer_removed)
@@ -794,9 +804,17 @@ class StitchPlanCache(QObject):
             round(float(props.pixel_size[1]), 6),
         )
 
+    def _sync_planner_palette(self, palette_id: str) -> None:
+        """Synchronizes the default planner's ``ThreadMatcher`` with ``palette_id``."""
+        if not self._uses_default_planner:
+            return
+        resolved = resolve_thread_palette_id(palette_id)
+        self._planner.set_thread_matcher(get_thread_matcher(resolved))
+
     def _compute_quick_header(self, state: State) -> tuple:
         """Returns an O(layers) header avoiding partition BLAKE2b hashing on clean reads."""
         hoop = (round(float(state.hoop_size[0]), 6), round(float(state.hoop_size[1]), 6))
+        palette_id = state.properties.embroidery_thread_palette
         entries = []
         for layer in state.layers:
             props = layer.properties
@@ -830,7 +848,7 @@ class StitchPlanCache(QObject):
                     int(layer.image.cacheKey()),
                 )
             )
-        return (hoop, tuple(entries))
+        return (hoop, palette_id, tuple(entries))
 
     def request_plan(self, state: State | None, allow_async: bool = True) -> StitchPlan | None:
         """Return the current ``StitchPlan``, computing dirty layers sync or async.
@@ -931,6 +949,7 @@ class StitchPlanCache(QObject):
         return (
             round(float(state.hoop_size[0]), 6),
             round(float(state.hoop_size[1]), 6),
+            state.properties.embroidery_thread_palette,
             tuple(layer_entries),
         )
 
@@ -1038,6 +1057,7 @@ class StitchPlanCache(QObject):
         emit_signal: bool,
     ) -> StitchPlan:
         """Assembles Tier-2 plan, updates cache state, and emits signals."""
+        self._sync_planner_palette(state.properties.embroidery_thread_palette)
         local_plans = {layer_uuid: entry[1] for layer_uuid, entry in self._tier1_cache.items()}
         plan = self._planner.assemble_project(
             layers=state.layers,
@@ -1190,11 +1210,13 @@ class StitchPlanCache(QObject):
         self._plan_dirty = True
 
     @Slot(object, object)
-    def _on_state_property_changed(
-        self, flags: StatePropertyFlags, _props: StateProperties
-    ) -> None:
+    def _on_state_property_changed(self, flags: StatePropertyFlags, props: StateProperties) -> None:
         if flags & StatePropertyFlags.CANVAS_BACKGROUND_COLOR:
             self._clear_tier2_storage()
         if flags & StatePropertyFlags.HOOP_SIZE:
+            self._last_world_fingerprint = None
+            self._plan_dirty = True
+        if flags & StatePropertyFlags.THREAD_PALETTE:
+            self._sync_planner_palette(props.embroidery_thread_palette)
             self._last_world_fingerprint = None
             self._plan_dirty = True

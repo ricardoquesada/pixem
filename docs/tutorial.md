@@ -97,7 +97,7 @@ Before exporting to an embroidery machine, inspect the generated stitch plan dir
 1. Press ++ctrl+e++ (`File -> Export Embroidery...`) to open **Embroidery Export Options**.
     - Check `Total Stitches:`, `Color Stops:`, `Trims / Jumps:`, `Dimensions:`, and `Estimated Time:`.
     - Keep `Origin Alignment:` on `Design Center (Recommended)` for most home machines. Or choose `Hoop / Canvas Center` to pin `(0, 0)` to the hoop center.
-    - Leave `Snap thread colors to Brother PEC palette` unchecked to keep project RGB colors. Check it to match threads to the Brother `PEC` catalog via `CIEDE2000`.
+    - Choose a **Thread Palette:** (`Brother PEC`, `Isacord Polyester`, `Floriani Polyester`, `Madeira Polyneon`, `DMC Cotton`, or import a custom `.gpl` palette). Leave `Snap thread colors to selected palette` unchecked to keep exact project RGB colors with matched catalog metadata, or check it to quantize threads via `CIEDE2000`.
     - Click **Export...** and save as `.pes`, `.dst`, `.exp`, `.jef`, `.vp3`, `.pec`, `.xxx`, `.u01`, or `.csv`.
 2. Press ++ctrl+p++ (`File -> Print / Report...`) to open **Embroidery Report & 1:1 Scale Print**.
     - Check that `Job Overview`, `Color Sequence`, and `1:1 Placement Template` have checkmarks. Then inspect the preview pages on the right.

@@ -6,6 +6,8 @@
 from dataclasses import dataclass
 from enum import IntFlag, auto
 
+from embroidery.threads import DEFAULT_THREAD_PALETTE_ID
+
 
 class StatePropertyFlags(IntFlag):
     """Bitmask flags identifying which fields on ``StateProperties`` changed."""
@@ -18,6 +20,7 @@ class StatePropertyFlags(IntFlag):
     CANVAS_BACKGROUND_COLOR = auto()
     PARTITION_FOREGROUND_COLOR = auto()
     PARTITION_BACKGROUND_COLOR = auto()
+    THREAD_PALETTE = auto()
 
 
 @dataclass
@@ -40,7 +43,9 @@ class StateProperties:
         embroidery_origin_mode: Coordinate origin mode for machine export
             (``"design_center"`` or ``"hoop_center"``).
         embroidery_snap_to_pec: Whether machine export quantizes colors to the
-            Brother PEC palette.
+            selected embroidery thread palette.
+        embroidery_thread_palette: Active thread palette identifier for matching
+            and optional color snapping.
     """
 
     hoop_size: tuple[float, float]
@@ -55,3 +60,13 @@ class StateProperties:
     embroidery_export_filename: str | None = None
     embroidery_origin_mode: str = "design_center"
     embroidery_snap_to_pec: bool = False
+    embroidery_thread_palette: str = DEFAULT_THREAD_PALETTE_ID
+
+    @property
+    def embroidery_snap_to_palette(self) -> bool:
+        """Whether machine export quantizes colors to the active thread palette."""
+        return self.embroidery_snap_to_pec
+
+    @embroidery_snap_to_palette.setter
+    def embroidery_snap_to_palette(self, value: bool) -> None:
+        self.embroidery_snap_to_pec = bool(value)

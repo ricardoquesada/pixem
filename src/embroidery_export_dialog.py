@@ -1,7 +1,8 @@
 """Pre-export confirmation and options dialog for machine embroidery export.
 
 Displays stitch telemetry, non-blocking hoop and color-stop warnings, coordinate
-origin selection, and Brother PEC palette snapping before writing machine files.
+origin selection, thread palette selection, and palette snapping before writing
+machine files.
 """
 
 from collections.abc import Sequence
@@ -14,7 +15,9 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
     QLabel,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
@@ -25,6 +28,9 @@ from embroidery.model import (
     StitchPlan,
     collect_stitch_plan_warnings,
 )
+from embroidery.threads import DEFAULT_THREAD_PALETTE_ID, resolve_thread_palette_id
+from preferences import Preferences, get_global_preferences
+from thread_palette_ui import populate_thread_palette_combo, prompt_import_gpl_palette
 
 __all__ = [
     "PES_MAX_COLOR_STOPS",
@@ -41,6 +47,8 @@ class EmbroideryExportOptionsDialog(QDialog):
         hoop_size_mm: tuple[float, float],
         default_origin_mode: str = "design_center",
         default_snap_to_pec: bool = False,
+        default_thread_palette: str = DEFAULT_THREAD_PALETTE_ID,
+        preferences: Preferences | None = None,
         parent: QWidget | None = None,
     ):
         """Initialize the pre-export options dialog.
@@ -50,22 +58,30 @@ class EmbroideryExportOptionsDialog(QDialog):
             hoop_size_mm: Active hoop dimensions ``(width_mm, height_mm)``.
             default_origin_mode: Initial origin mode (``"design_center"`` or
                 ``"hoop_center"``).
-            default_snap_to_pec: Initial state of the Brother PEC snapping checkbox.
+            default_snap_to_pec: Initial state of the palette snapping checkbox.
+            default_thread_palette: Initial embroidery thread palette identifier.
+            preferences: Optional ``Preferences`` instance for custom palette import.
             parent: Optional parent widget.
         """
         super().__init__(parent)
         self.setWindowTitle(self.tr("Embroidery Export Options"))
-        self.setMinimumWidth(420)
+        self.setMinimumWidth(460)
 
         self._plan = plan
         self._hoop_size_mm = hoop_size_mm
+        self._preferences = preferences if preferences is not None else get_global_preferences()
         self._exporter = EmbroideryExporter()
         self._stats = plan.compute_stats()
         self._warnings: list[str] = []
 
-        self._setup_ui(default_origin_mode, default_snap_to_pec)
+        self._setup_ui(default_origin_mode, default_snap_to_pec, default_thread_palette)
 
-    def _setup_ui(self, default_origin_mode: str, default_snap_to_pec: bool) -> None:
+    def _setup_ui(
+        self,
+        default_origin_mode: str,
+        default_snap_to_pec: bool,
+        default_thread_palette: str,
+    ) -> None:
         root = QVBoxLayout(self)
         root.setSpacing(10)
 
@@ -98,16 +114,27 @@ class EmbroideryExportOptionsDialog(QDialog):
             self._origin_combo.setCurrentIndex(origin_idx)
         options_layout.addRow(self.tr("Origin Alignment:"), self._origin_combo)
 
-        self._snap_pec_checkbox = QCheckBox(self.tr("Snap thread colors to Brother PEC palette"))
+        palette_row = QHBoxLayout()
+        self._palette_combo = QComboBox()
+        populate_thread_palette_combo(self._palette_combo, default_thread_palette)
+        self._palette_combo.currentIndexChanged.connect(lambda _idx=0: self._refresh_summary())
+        self._import_palette_btn = QPushButton(self.tr("Import .gpl..."))
+        self._import_palette_btn.clicked.connect(self._on_import_palette_clicked)
+        palette_row.addWidget(self._palette_combo, 1)
+        palette_row.addWidget(self._import_palette_btn)
+        options_layout.addRow(self.tr("Thread Palette:"), palette_row)
+
+        self._snap_pec_checkbox = QCheckBox(self.tr("Snap thread colors to selected palette"))
         self._snap_pec_checkbox.setChecked(bool(default_snap_to_pec))
         self._snap_pec_checkbox.setToolTip(
             self.tr(
-                "When unchecked, preserves exact partition RGB thread colors. "
-                "When checked, quantizes threads to the nearest Brother PEC catalog color."
+                "When unchecked, preserves exact partition RGB thread colors while tagging "
+                "nearest catalog metadata from the selected palette. When checked, quantizes "
+                "threads to the nearest palette catalog color and merges identical adjacent stops."
             )
         )
         self._snap_pec_checkbox.toggled.connect(lambda _checked=False: self._refresh_summary())
-        options_layout.addRow(self.tr("Thread Palette:"), self._snap_pec_checkbox)
+        options_layout.addRow(self.tr("Color Snapping:"), self._snap_pec_checkbox)
         root.addWidget(options_group)
 
         # 3. Non-blocking warning banner
@@ -133,11 +160,19 @@ class EmbroideryExportOptionsDialog(QDialog):
 
         self._refresh_summary()
 
+    def _on_import_palette_clicked(self) -> None:
+        imported = prompt_import_gpl_palette(self, self._preferences)
+        if imported is None:
+            return
+        populate_thread_palette_combo(self._palette_combo, imported.palette_id)
+        self._refresh_summary()
+
     def _refresh_summary(self) -> None:
-        """Recompute telemetry and warnings for the current PEC-snap setting."""
+        """Recompute telemetry and warnings for the current palette and snap settings."""
         resolved_plan = self._exporter.resolve_export_plan(
             self._plan,
             snap_to_pec=self.snap_to_pec,
+            thread_palette=self.thread_palette,
         )
         stats = resolved_plan.compute_stats()
         self._stats = stats
@@ -194,8 +229,13 @@ class EmbroideryExportOptionsDialog(QDialog):
 
     @property
     def snap_to_pec(self) -> bool:
-        """True if colors should be snapped to Brother PEC palette instead of exact hex."""
+        """True if colors should be snapped to the selected palette instead of exact hex."""
         return self._snap_pec_checkbox.isChecked()
+
+    @property
+    def thread_palette(self) -> str:
+        """Selected embroidery thread palette identifier."""
+        return resolve_thread_palette_id(self._palette_combo.currentData())
 
     @property
     def warnings(self) -> Sequence[str]:

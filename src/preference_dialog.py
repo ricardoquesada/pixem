@@ -28,8 +28,15 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from embroidery.threads import (
+    DEFAULT_THREAD_PALETTE_ID,
+    get_thread_palette,
+    has_thread_palette,
+    resolve_thread_palette_id,
+)
 from image_utils import contrast_text_color
 from preferences import Preferences, get_global_preferences
+from thread_palette_ui import populate_thread_palette_combo, prompt_import_gpl_palette
 
 if TYPE_CHECKING:
     from state import State
@@ -106,6 +113,7 @@ class PreferenceDialog(QDialog):
         hoop_group_box = self._build_hoop_group()
         canvas_color_group = self._build_canvas_color_group()
         partition_group = self._build_partition_group()
+        thread_palette_group = self._build_thread_palette_group()
 
         self._open_file_startup_checkbox = QCheckBox(self.tr("Open the latest file on startup"))
         if not self._is_global:
@@ -125,6 +133,7 @@ class PreferenceDialog(QDialog):
         main_layout.addWidget(hoop_group_box)
         main_layout.addWidget(canvas_color_group)
         main_layout.addWidget(partition_group)
+        main_layout.addWidget(thread_palette_group)
         if self._is_global:
             main_layout.addWidget(self._grid_group_box)
             main_layout.addWidget(self._open_file_startup_checkbox)
@@ -260,6 +269,25 @@ class PreferenceDialog(QDialog):
         partition_group.setLayout(partition_vlayout)
         return partition_group
 
+    def _build_thread_palette_group(self) -> QGroupBox:
+        palette_group = QGroupBox(self.tr("Embroidery Thread Palette"))
+        palette_layout = QHBoxLayout()
+
+        self._thread_palette_combo = QComboBox()
+        self._thread_palette_combo.currentIndexChanged.connect(
+            self._on_thread_palette_selection_changed
+        )
+        self._import_palette_btn = QPushButton(self.tr("Import .gpl..."))
+        self._import_palette_btn.clicked.connect(self._on_import_palette_clicked)
+        self._remove_palette_btn = QPushButton(self.tr("Remove"))
+        self._remove_palette_btn.clicked.connect(self._on_remove_palette_clicked)
+
+        palette_layout.addWidget(self._thread_palette_combo, 1)
+        palette_layout.addWidget(self._import_palette_btn)
+        palette_layout.addWidget(self._remove_palette_btn)
+        palette_group.setLayout(palette_layout)
+        return palette_group
+
     def _build_grid_group(self) -> QGroupBox:
         grid_group_box = QGroupBox(self.tr("Grid & Snapping"))
         grid_vlayout = QVBoxLayout()
@@ -322,6 +350,12 @@ class PreferenceDialog(QDialog):
         else:
             self._delete_point_checkbox.setVisible(False)
 
+        initial_palette = resolve_thread_palette_id(
+            getattr(self._settings, "get_thread_palette", lambda: DEFAULT_THREAD_PALETTE_ID)()
+        )
+        populate_thread_palette_combo(self._thread_palette_combo, initial_palette)
+        self._update_remove_palette_button_state()
+
     def _custom_hoop_size_inches(self) -> tuple[float, float]:
         val_x = self._custom_size_x_spinbox.value()
         val_y = self._custom_size_y_spinbox.value()
@@ -355,6 +389,10 @@ class PreferenceDialog(QDialog):
         self._settings.set_hoop_color_name(
             self._colors[ColorType.HOOP_FOREGROUND].color.name(QColor.HexArgb)
         )
+        if hasattr(self._settings, "set_thread_palette"):
+            selected_palette = self._thread_palette_combo.currentData()
+            if isinstance(selected_palette, str) and has_thread_palette(selected_palette):
+                self._settings.set_thread_palette(selected_palette)
         if self._is_global:
             self._settings.set_open_file_on_startup(self._open_file_startup_checkbox.isChecked())
             get_global_preferences().set_canvas_handle_color_name(
@@ -374,6 +412,34 @@ class PreferenceDialog(QDialog):
             f"background-color: {entry.color.name()}; color: {contrast_text_color(entry.color)};"
         )
         entry.button.setText(entry.color.name(QColor.HexArgb))
+
+    def _update_remove_palette_button_state(self) -> None:
+        palette_id = self._thread_palette_combo.currentData()
+        can_remove = False
+        if isinstance(palette_id, str) and has_thread_palette(palette_id):
+            can_remove = not get_thread_palette(palette_id).is_builtin
+        self._remove_palette_btn.setEnabled(can_remove)
+
+    @Slot(int)
+    def _on_thread_palette_selection_changed(self, _index: int) -> None:
+        self._update_remove_palette_button_state()
+
+    @Slot()
+    def _on_import_palette_clicked(self) -> None:
+        imported = prompt_import_gpl_palette(self, get_global_preferences())
+        if imported is None:
+            return
+        populate_thread_palette_combo(self._thread_palette_combo, imported.palette_id)
+        self._update_remove_palette_button_state()
+
+    @Slot()
+    def _on_remove_palette_clicked(self) -> None:
+        palette_id = self._thread_palette_combo.currentData()
+        if not isinstance(palette_id, str):
+            return
+        if get_global_preferences().remove_custom_palette(palette_id):
+            populate_thread_palette_combo(self._thread_palette_combo, DEFAULT_THREAD_PALETTE_ID)
+            self._update_remove_palette_button_state()
 
     @override
     def accept(self) -> None:

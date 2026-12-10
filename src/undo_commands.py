@@ -885,6 +885,8 @@ class UpdateStateEmbroideryExportSettingsCommand(QUndoCommand):
         origin_mode: str,
         snap_to_pec: bool,
         parent: QUndoCommand | None = None,
+        *,
+        thread_palette: str | None = None,
     ):
         """Initializes the instance.
 
@@ -892,17 +894,25 @@ class UpdateStateEmbroideryExportSettingsCommand(QUndoCommand):
             state: Owning project ``State``.
             filename: Export file path, or None if cleared.
             origin_mode: Coordinate origin mode string.
-            snap_to_pec: Whether colors quantize to Brother PEC threads.
+            snap_to_pec: Whether colors quantize to the active thread palette.
             parent: Optional parent ``QUndoCommand``, or None.
+            thread_palette: Optional thread palette identifier, or None to keep
+                the project's current palette.
         """
         super().__init__("Embroidery Export Settings", parent)
         self._state = state
         self._old_filename = state.properties.embroidery_export_filename
         self._old_origin_mode = state.properties.embroidery_origin_mode
         self._old_snap_to_pec = bool(state.properties.embroidery_snap_to_pec)
+        self._old_thread_palette = state.properties.embroidery_thread_palette
         self._new_filename = filename
         self._new_origin_mode = origin_mode
         self._new_snap_to_pec = bool(snap_to_pec)
+        self._new_thread_palette = (
+            thread_palette
+            if thread_palette is not None
+            else state.properties.embroidery_thread_palette
+        )
 
     @override
     def undo(self) -> None:
@@ -910,6 +920,7 @@ class UpdateStateEmbroideryExportSettingsCommand(QUndoCommand):
             self._old_filename,
             self._old_origin_mode,
             self._old_snap_to_pec,
+            self._old_thread_palette,
         )
 
     @override
@@ -918,4 +929,5 @@ class UpdateStateEmbroideryExportSettingsCommand(QUndoCommand):
             self._new_filename,
             self._new_origin_mode,
             self._new_snap_to_pec,
+            self._new_thread_palette,
         )

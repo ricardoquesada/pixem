@@ -546,6 +546,19 @@ class StitchPlanner:
         self._default_min_jump_mm = float(default_min_jump_mm)
         self._micro_move_min_mm = float(micro_move_min_mm)
 
+    @property
+    def thread_matcher(self) -> ThreadMatcher:
+        """Active ``ThreadMatcher`` used when assembling world color blocks."""
+        return self._thread_matcher
+
+    def set_thread_matcher(self, matcher: ThreadMatcher) -> None:
+        """Replaces the ``ThreadMatcher`` used during Tier-2 block assembly.
+
+        Args:
+            matcher: New ``ThreadMatcher`` instance.
+        """
+        self._thread_matcher = matcher
+
     def resolve_jump_threshold_mm(self, params: FillParams) -> float:
         """Returns effective Band 2 / Band 3 jump threshold in millimeters.
 

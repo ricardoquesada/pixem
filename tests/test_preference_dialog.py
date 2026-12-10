@@ -31,6 +31,7 @@ class MockSettings:
         self.hoop_color_name = "#c0c0c0ff"
         self.delete_point_enabled = False
         self.open_file_on_startup = True
+        self.thread_palette = "brother_pec"
 
     def get_hoop_size(self) -> tuple[float, float]:
         return self.hoop_size
@@ -79,6 +80,12 @@ class MockSettings:
 
     def set_open_file_on_startup(self, value: bool) -> None:
         self.open_file_on_startup = value
+
+    def get_thread_palette(self) -> str:
+        return self.thread_palette
+
+    def set_thread_palette(self, palette_id: str) -> None:
+        self.thread_palette = palette_id
 
 
 class TestPreferenceDialog(unittest.TestCase):
@@ -349,6 +356,15 @@ class TestPreferenceDialog(unittest.TestCase):
                 os.rmdir(img_dir)
                 self.assertEqual(prefs.get_last_project_dir(), "")
                 self.assertEqual(prefs.get_last_image_dir(), "")
+
+    def test_thread_palette_selection_and_remove_button_state(self):
+        idx_iso = self.dialog._thread_palette_combo.findData("isacord_polyester")
+        self.assertGreaterEqual(idx_iso, 0)
+        self.assertFalse(self.dialog._remove_palette_btn.isEnabled())
+
+        self.dialog._thread_palette_combo.setCurrentIndex(idx_iso)
+        self.dialog._apply()
+        self.assertEqual(self.settings.get_thread_palette(), "isacord_polyester")
 
 
 if __name__ == "__main__":
