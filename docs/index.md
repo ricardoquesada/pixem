@@ -32,7 +32,7 @@ Inspect pixels, shaded thread textures, vector needle penetrations, live stitch 
     ![Pixem Pixel View](assets/screenshot_pixel_view.png)
 
     /// caption
-    Main window in Pixel View (`Ctrl+1`) showing a `6x10 in` hoop, rulers, and layer/embroidery docks.
+    Main window in Pixel View (`Ctrl+1`) showing a `7x5 in` hoop, physical rulers, dock toolbars, and layer/embroidery panels.
     ///
 
 === "Realistic Stitch View"
@@ -82,7 +82,7 @@ Inspect pixels, shaded thread textures, vector needle penetrations, live stitch 
     ![Pixem Pixel Editor](assets/screenshot_pixel_editor.png){ loading=lazy }
 
     /// caption
-    Pixel Editor (`Layer -> Edit Layer Pixels`) with grid overlay and layer color palette.
+    Pixel Editor (`Layer -> Edit Layer Pixels`) with `Flood Fill`, `Replace Color`, grid overlay, and layer color palette.
     ///
 
 ---
@@ -91,12 +91,12 @@ Inspect pixels, shaded thread textures, vector needle penetrations, live stitch 
 
 | Capability | Details |
 | :--- | :--- |
-| :material-layers-outline: **Pixel & Text Layers** | Import raster sprites (`ImageLayer`) or generate 8-bit `PETSCII` and `ATASCII` bitmap text (`TextLayer`), with non-destructive `PAR`, rotation, flip, alignment, and `Fit to Hoop`. |
+| :material-layers-outline: **Pixel & Text Layers** | Import raster sprites (`ImageLayer`) with optional `Crop to content` or generate 8-bit `PETSCII` and `ATASCII` bitmap text (`TextLayer`), with non-destructive `PAR`, rotation, flip, alignment, and `Fit to Hoop`. |
 | :material-texture: **Five Embroidery Fill Modes** | Digitize pixels with `Contour Fill`, `Auto Fill`, `Legacy Fill`, `Circular Fill`, or `Cross Stitch (X)`, with pull compensation, underlay, row spacing, and custom jump thresholds. |
 | :material-eye-outline: **Three Canvas View Modes + Quick-Peek** | Switch between `Pixel View`, `Realistic Stitch View`, and `Technical Stitch View`, toggle jump lines and pixel underlay, or hold ++grave++ to quick-peek pixels. |
 | :material-play-circle-outline: **Interactive Stitch Simulator** | Scrub along proportional color-stop bands, step by `1` or `10` stitches, jump between color stops, and adjust playback speed (`0.25x`–`16x`). |
-| :material-vector-polyline-edit: **Partition & Pixel Editors** | Edit layer pixels directly and optimize per-color stitch routes (`Auto Path`, `Manual Path`, and `Optimize Route`) to hide travel under later-stitched colors. |
-| :material-export-variant: **9 Machine Export Formats** | Export directly to `.pes`, `.dst`, `.exp`, `.jef`, `.vp3`, `.pec`, `.xxx`, `.u01`, and `.csv` with `Design Center` / `Hoop Center` alignment and optional `CIEDE2000` Brother `PEC` snapping. |
+| :material-vector-polyline-edit: **Partition & Pixel Editors** | Edit layer pixels with `Pencil`, `Eraser`, `Eyedropper`, `Flood Fill`, and `Replace Color`, recolor partitions while keeping routes, and optimize routes (`Optimize All Partitions`) to hide travel under later-stitched colors. |
+| :material-export-variant: **9 Machine Export Formats & 11 Thread Palettes** | Export directly to `.pes`, `.dst`, `.exp`, `.jef`, `.vp3`, `.pec`, `.xxx`, `.u01`, and `.csv` with `Design Center` / `Hoop Center` alignment, `11` built-in manufacturer thread palettes (plus `.gpl` import), and optional `CIEDE2000` palette snapping. |
 | :material-printer: **1:1 Scale Report & PDF** | Preview, print, and export `300 DPI` PDF operator sheets with Job Overview, Color Sequence swatches, tiled `1:1` placement templates, crop marks, and `50 mm` / `2 in` calibration rulers. |
 | :material-undo-variant: **Undo / Redo & `.pixemproj`** | Full command-based undo/redo history and self-contained `.pixemproj` TOML project files preserving embedded artwork, partitions, routes, and embroidery settings. |
 | :material-robot-outline: **Optional MCP Server** | Start with `--mcp` to run a localhost Streamable HTTP `MCP` server so AI agents can inspect projects and optimize stitch routes. |
@@ -128,7 +128,7 @@ flowchart LR
     Realistic · Technical
     Stitch Simulator`"]
     Preview --> Export["`**4. Export & Print**
-    9 Formats · PEC Snap
+    9 Formats · 11 Palettes
     1:1 Scale PDF`"]
 ```
 

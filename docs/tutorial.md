@@ -22,8 +22,9 @@ This guide walks through an end-to-end workflow with `examples/pacman.pixemproj`
 
 === "Raw Raster Image (`guali_adidas.png`)"
 
-    1. Drag `examples/guali_adidas.png` onto the Pixem window (or open it via ++ctrl+o++).
-    2. Pixem creates a fresh project using your global preference defaults:
+    1. Drag `examples/guali_adidas.png` onto the Welcome Screen or Pixem window (or open it via ++ctrl+o++).
+    2. In **Import Image Options**, review the preview and toggle `Crop to content` if you want to trim outer borders, then click **Import**.
+    3. Pixem creates a fresh project using your global preference defaults:
         - **Hoop Size:** `4x4 in (100x100 mm)`
         - **Pixel Size:** `2.5 × 2.5 mm` (`Square` `PAR`)
         - **Fill Method:** `Contour Fill` with `0.0 mm` pull compensation.
@@ -51,12 +52,12 @@ Select the layer in the **Layers** dock (or click it directly on the canvas):
 
 Pixem parses each contiguous color in a layer into one or more **Partitions** in the **Partitions** dock. By default, Pixem stitches partitions from top to bottom in that list.
 
-1. Double-click a partition in the **Partitions** dock (or select it and press ++ctrl+alt+p++ / `Partition -> Edit Partition`) to open the **Partition Editor**.
+1. Double-click a partition in the **Partitions** dock (or select it and press ++ctrl+alt+p++ / `Partition -> Edit Partition`) to open the **Partition Editor**. (To optimize every partition in the active layer in one step instead, press ++ctrl+shift+o++ / `Partition -> Optimize All Partitions`.)
 
     ![Partition Editor](assets/screenshot_partition_editor.png)
 
     /// caption
-    Partition Editor inspecting pixel `Rect` items and connecting `Path` segments for a single color partition.
+    Partition Editor inspecting ordered pixel `Rect` cells and route optimization telemetry for a single color partition.
     ///
 
 2. Notice that the right-hand list shows every `Rect(x, y)` pixel and `Path(...)` segment in sewing order.

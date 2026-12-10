@@ -8,11 +8,11 @@
 
 ## Features
 
-- **Pixel-Art Digitizing**: Convert pixel-art layers and text into machine-embroidery stitches with five fill modes (`auto_fill`, `legacy_fill`, `contour_fill`, `circular_fill`, `cross_stitch`), pull compensation, underlay, and custom stitch routing.
-- **Interactive Canvas & Stitch Views**: Scale, rotate, and mirror layers on the canvas with snapping, and switch between Pixel View, Realistic Thread View, Technical Stitch View, and the interactive Stitch Player simulator.
-- **Layer Management**: Organize your design into multiple layers for better control.
+- **Pixel-Art Digitizing**: Convert pixel-art layers and text into machine-embroidery stitches with five fill modes (`auto_fill`, `legacy_fill`, `contour_fill`, `circular_fill`, `cross_stitch`), pull compensation, underlay, `Crop to Content`, and custom stitch routing.
+- **Interactive Canvas & Editors**: Scale (aspect-locked by default), rotate, and mirror layers on the canvas with snapping and live numeric feedback, edit pixels with `Pencil`, `Eraser`, `Eyedropper`, `Flood Fill`, and `Replace Color`, and switch between Pixel View, Realistic Thread View, Technical Stitch View, and the interactive Stitch Player simulator.
+- **Layer & Partition Management**: Organize your design across multiple layers, jump right in from the Welcome Screen, recolor partitions without losing routes, and run `Optimize All Partitions` (`Ctrl+Shift+O`).
 - **Undo/Redo Support**: Full command-based undo/redo system for all actions.
-- **Direct Machine Embroidery & Image Export**: Export directly to `.pes`, `.dst`, `.exp`, `.jef`, `.vp3`, `.pec`, `.xxx`, `.u01`, and `.csv` with optional Brother PEC thread matching, as well as PNG and legacy Ink/Stitch SVG.
+- **Direct Machine Embroidery & Image Export**: Export directly to `.pes`, `.dst`, `.exp`, `.jef`, `.vp3`, `.pec`, `.xxx`, `.u01`, and `.csv` with `11` built-in manufacturer thread palettes, custom `.gpl` palette import, and optional `CIEDE2000` palette color snapping, as well as PNG and legacy Ink/Stitch SVG.
 - **Embroidery Report & 1:1 Scale Printing**: Preview, print, and export 300 DPI PDF operator sheets with Job Overview, ordered Color Sequence, and multi-page `1:1` placement templates with origin crosshairs, crop marks, and calibration rulers.
 - **Machine Embroidery Focused**: Features like "Fit to Hoop" and live stitch telemetry ensure your designs are ready for production.
 - **Cross-Platform**: Built with Python and PySide6, designed to run on macOS, Windows, and Linux.

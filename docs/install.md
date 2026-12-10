@@ -70,12 +70,11 @@ Pixem opens both native project files and raster pixel-art images:
 | Format | Behavior on Open |
 | :--- | :--- |
 | `.pixemproj` | Native TOML project file storing hoop size, zoom factor, embedded Base64 layer images, layer transforms, embroidery parameters, and custom partition stitch routes. |
-| `.png`, `.jpg`, `.bmp` | Supported directly in the default **Open File** (`File -> Open Image or Project`) and **Open Image** (`Layer -> Add Image Layer`) dialog filters. |
-| `.jpeg`, `.webp`, `.gif` | Supported via **drag-and-drop**, **command-line file argument**, or by switching the file dialog filter dropdown to `All files (*)`. |
+| `.png`, `.jpg`, `.jpeg`, `.bmp`, `.webp`, `.gif` | Supported directly in the **Open File** (`File -> Open Image or Project`) and **Open Image** (`Layer -> Add Image Layer`) dialog filters, via drag-and-drop, and from the command line. |
 
-!!! note "File Dialog Filter vs. Drag-and-Drop"
+!!! note "Import Image Options & Drag-and-Drop"
 
-    By default, `File -> Open Image or Project` (++ctrl+o++) filters to `*.pixemproj *.png *.jpg *.bmp`, and `Layer -> Add Image Layer` (++ctrl+i++) filters to `*.png *.jpg *.bmp`. To open a `.jpeg`, `.webp`, or `.gif` via the file dialog, select `All files (*)` in the format filter. Or drop the image onto the Pixem window.
+    Opening or dropping a raster image interactively displays **Import Image Options** with a live checkerboard preview and a `Crop to content` toggle to trim transparent margins or matching solid outer borders.
 
     If you drop raster images onto an open project tab, Pixem imports them as new `ImageLayer` items at the drop point. When you drop multiple images together, Pixem staggers each layer by `5.0 mm`. Dropping a `.pixemproj` file opens it in a project tab.
 

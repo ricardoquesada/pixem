@@ -30,7 +30,7 @@ Before writing any machine file, Pixem flushes pending background digitization a
 ![Embroidery Export Options Dialog](assets/screenshot_export_dialog.png)
 
 /// caption
-Embroidery Export Options dialog showing stitch telemetry, origin alignment, and Brother `PEC` snapping.
+Embroidery Export Options dialog showing stitch telemetry, origin alignment, thread palette selection, and color snapping.
 ///
 
 - **Stitch Summary:** Live readouts for `Total Stitches:`, `Color Stops:` (plus color change count), `Trims / Jumps:`, `Dimensions:` alongside the active hoop dimensions, and `Estimated Time:`.
@@ -49,7 +49,7 @@ Embroidery Export Options dialog showing stitch telemetry, origin alignment, and
 | :--- | :--- | :--- |
 | **Design extends outside active hoop** | **Non-blocking warning** banner inside dialog. Pixem preserves all stitches without clipping. | Switch to a larger hoop in `Document Properties` (++ctrl+shift+d++), run `Fit to Hoop` (++ctrl+shift+h++), or center the design. |
 | **`128–256` color stops** | **Non-blocking warning** noting `.pes`/`.pec` header thread metadata may truncate above `127` stops. | Reduce color changes or export to a non-PEC format such as `.dst` to keep all thread metadata intact. |
-| **`≥ 257` color stops (`> 255` color changes)** | **Hard export failure** (`TooManyColorChangesError`) when exporting `.pes` or `.pec`. | Merge/reorder partitions, reduce colors, enable Brother `PEC` snapping, or export to `.dst` / `.exp` / `.jef` / `.vp3`. |
+| **`≥ 257` color stops (`> 255` color changes)** | **Hard export failure** (`TooManyColorChangesError`) when exporting `.pes` or `.pec`. | Merge/reorder partitions, reduce colors, enable palette color snapping, or export to `.dst` / `.exp` / `.jef` / `.vp3`. |
 
 ---
 

@@ -27,6 +27,7 @@ description: Complete verified keyboard and mouse shortcut reference across Pixe
 | ++ctrl+z++ | Undo | `Edit -> Undo` |
 | ++ctrl+shift+z++ | Redo | `Edit -> Redo` |
 | ++ctrl+shift+d++ | Document Properties | `Edit -> Document Properties` |
+| ++f1++ | Keyboard Shortcuts... | `Help -> Keyboard Shortcuts...` |
 | `Zoom In` (e.g., ++ctrl+plus++) | Zoom In | `View -> Zoom In` |
 | `Zoom Out` (e.g., ++ctrl+minus++) | Zoom Out | `View -> Zoom Out` |
 | ++ctrl+0++ | Reset Zoom (`1:1`) | `View -> Reset Zoom (1:1)` |
@@ -48,8 +49,10 @@ description: Complete verified keyboard and mouse shortcut reference across Pixe
 | ++ctrl+i++ | Add Image Layer | `Layer -> Add Image Layer` |
 | ++ctrl+t++ | Add Text Layer | `Layer -> Add Text Layer` |
 | ++ctrl+d++ | Duplicate Layer | `Layer -> Duplicate Layer` |
+| ++del++ / ++backspace++ | Delete Selected Layer or Partition | **Layers** / **Partitions** dock |
 | ++ctrl+shift+h++ | Fit to Hoop | `Layer -> Fit to Hoop` |
 | ++ctrl+alt+p++ | Edit Partition | `Partition -> Edit Partition` |
+| ++ctrl+shift+o++ | Optimize All Partitions | `Partition -> Optimize All Partitions` |
 
 ---
 
@@ -66,8 +69,9 @@ description: Complete verified keyboard and mouse shortcut reference across Pixe
 | ++v++ | Flip selected layer vertically |
 | ++left++ / ++right++ / ++up++ / ++down++ | Nudge selected layer by `0.5 mm` |
 | ++shift+left++ / ++shift+right++ / ++shift+up++ / ++shift+down++ | Nudge selected layer by `5.0 mm` |
-| ++shift++ + Drag corner handle | Lock aspect ratio while scaling layer |
+| ++shift++ + Drag corner handle | Toggle aspect-ratio lock while scaling layer |
 | ++shift++ + Drag rotation handle | Snap rotation to `15°` increments |
+| ++esc++ | Cancel active move, scale, or rotation drag on canvas |
 
 ---
 
@@ -97,7 +101,8 @@ description: Complete verified keyboard and mouse shortcut reference across Pixe
 | ++m++ | Activate **Add Manual Path** tool |
 | ++s++ | Activate **Select** tool |
 | ++o++ | Run **Optimize Route** (`Optimize Stitch Route`) |
-| ++0++ / ++1++ | Reset editor zoom to default scale |
+| ++0++ / ++1++ / ++ctrl+0++ | Reset editor zoom to default scale |
+| ++ctrl+9++ | Zoom to Fit |
 | ++plus++ / ++equal++ / ++minus++ | Zoom in / Zoom out |
 | `Zoom In` / `Zoom Out` | Toolbar zoom shortcuts (`QKeySequence.StandardKey.ZoomIn` / `ZoomOut`) |
 | ++enter++ or Left double-click | Finalize in-progress **Manual Path** |
@@ -119,7 +124,12 @@ description: Complete verified keyboard and mouse shortcut reference across Pixe
 | ++p++ | Activate **Pencil** tool |
 | ++e++ | Activate **Eraser** tool |
 | ++i++ | Activate **Eyedropper** tool |
+| ++g++ | Activate **Flood Fill** tool |
+| ++r++ | Activate **Replace Color** tool |
 | Right-click on canvas | Quick color pick (automatically activates **Eraser** if transparent) |
+| ++0++ / ++ctrl+0++ | Reset editor zoom to default scale |
+| ++ctrl+9++ | Zoom to Fit |
+| ++plus++ / ++equal++ / ++minus++ | Zoom in / Zoom out |
 | ++space++ + Left-drag / Middle-mouse drag | Pan editor canvas |
 | `Zoom In` / `Zoom Out` | Toolbar zoom shortcuts (`QKeySequence.StandardKey.ZoomIn` / `ZoomOut`) |
 | ++ctrl+z++ / ++ctrl+shift+z++ | Local Undo / Redo inside Pixel Editor |

@@ -20,7 +20,7 @@ Switch between pixel editing and live digitized stitch previews from the **View*
     ![Realistic Stitch View](assets/screenshot_realistic_view.png)
 
     /// caption
-    Realistic Stitch View (`Ctrl+2`) previewing shaded cross-stitch thread passes inside the hoop.
+    Realistic Stitch View (`Ctrl+2`) previewing shaded `Auto Fill` thread passes inside the `7x5 in` hoop.
     ///
 
 === "Technical Stitch View"
@@ -93,7 +93,7 @@ Open the **Stitch Simulator** bar below the canvas via `View -> Show Stitch Simu
 ![Stitch Simulator](assets/screenshot_stitch_simulator.png)
 
 /// caption
-Stitch Simulator showing proportional color-stop bands, active thread swatch (`Pumpkin`), needle crosshair, and stitch counter (`19,941 / 27,696`).
+Stitch Simulator showing proportional color-stop bands, active thread swatch (`Pumpkin`), needle crosshair, and stitch counter (`11,208 / 18,079`).
 ///
 
 - **Color-Segmented Scrubber:** The timeline groove paints proportional bands for every coalesced color stop—played bands stay saturated while upcoming bands remain dimmed.
