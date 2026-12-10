@@ -515,12 +515,17 @@ class McpCommandController:
                         {"success": False, "error": f"Failed to parse layer: {parse_err}"}
                     )
 
+            def on_parse_cancelled() -> None:
+                if not future.done():
+                    future.set_result({"success": False, "error": "Layer parsing cancelled"})
+
             self._window._parse_layer_asynchronously(
                 layer,
                 QColor(target_state.canvas_background_color),
                 on_added,
                 error_callback=on_parse_error,
                 target_state=target_state,
+                cancel_callback=on_parse_cancelled,
             )
             return None
 

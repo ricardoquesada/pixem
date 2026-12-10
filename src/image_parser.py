@@ -4,15 +4,18 @@
 """Image-to-partition parser that groups pixels by color and routes stitches."""
 
 import logging
+import threading
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 from coloraide import Color
 from PySide6.QtGui import QColor, QImage
 
 from partition import Partition
-from path_finder import PathFinder
+from path_finder import ParseCancelledError, PathFinder
 from shape import Rect
+
+__all__ = ["ImageParser", "ParseCancelledError"]
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +28,14 @@ class ImageParser:
     ``Rect`` pixels and ``Path`` bridges.
     """
 
-    def __init__(self, image: QImage, background_color: QColor | None = None):
+    def __init__(
+        self,
+        image: QImage,
+        background_color: QColor | None = None,
+        *,
+        cancel_event: threading.Event | None = None,
+        progress_callback: Callable[[int, int, int, int, str], None] | None = None,
+    ):
         """Initializes the instance and parses ``image`` into partitions.
 
         Args:
@@ -33,7 +43,19 @@ class ImageParser:
             background_color: Optional canvas background color used to sort
                 color partitions from furthest to closest, or None to sort by
                 OKLab lightness.
+            cancel_event: Optional cooperative cancellation event checked
+                between and during partition routing.
+            progress_callback: Optional callback invoked as
+                ``(done_pixels, total_pixels, color_index, total_colors, color_hex)``
+                before routing each color and once upon completion.
+
+        Raises:
+            ParseCancelledError: If ``cancel_event`` is set before or during
+                parsing.
         """
+        if cancel_event is not None and cancel_event.is_set():
+            raise ParseCancelledError("Image parsing cancelled")
+
         self._path_finder = PathFinder(image)
         self._partitions: dict[str, Partition] = {}
 
@@ -53,18 +75,42 @@ class ImageParser:
                 reverse=True,
             )
 
+        total_colors = len(sorted_colors)
+        total_pixels = sum(len(pixels) for pixels in color_pixels.values())
+        done_pixels = 0
+
         for idx, color in enumerate(sorted_colors):
+            if cancel_event is not None and cancel_event.is_set():
+                raise ParseCancelledError("Image parsing cancelled")
+            pixels = color_pixels[color]
+            if progress_callback is not None:
+                progress_callback(
+                    done_pixels,
+                    total_pixels,
+                    idx + 1,
+                    total_colors,
+                    f"#{color:06x}",
+                )
             # Pass later-stitched colors so travel paths can hide beneath future fills.
             covered_colors = frozenset(sorted_colors[idx + 1 :])
             self._create_single_partition_for_color(
-                color_pixels[color], color, covered_colors=covered_colors
+                pixels,
+                color,
+                covered_colors=covered_colors,
+                cancel_event=cancel_event,
             )
+            done_pixels += len(pixels)
+
+        if progress_callback is not None:
+            progress_callback(total_pixels, total_pixels, total_colors, total_colors, "")
 
     def _create_single_partition_for_color(
         self,
         pixels: Iterable[tuple[int, int]],
         color: int,
         covered_colors: frozenset[int] = frozenset(),
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> None:
         """Creates and stores one ``Partition`` for a single RGB color.
 
@@ -73,12 +119,15 @@ class ImageParser:
             color: Target 24-bit RGB integer (``0xRRGGBB``).
             covered_colors: 24-bit RGB integers of later-stitched partitions in
                 this layer beneath which travel bridges may safely hide.
+            cancel_event: Optional cooperative cancellation event.
         """
         name = f"#{color:06x}_0"
         color_str = f"#{color:06x}"
 
         rects = [Rect(x, y) for x, y in pixels]
-        shapes = self._path_finder.optimize_route(color, rects, covered_colors=covered_colors)
+        shapes = self._path_finder.optimize_route(
+            color, rects, covered_colors=covered_colors, cancel_event=cancel_event
+        )
         if not shapes:
             return
 

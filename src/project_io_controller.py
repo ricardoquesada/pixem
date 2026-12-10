@@ -4,15 +4,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import logging
 import os.path
 import re
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path as FilePath
 from typing import TYPE_CHECKING, override
 
+import shiboken6
 from PySide6.QtCore import (
     QCoreApplication,
     QMimeData,
@@ -21,10 +24,11 @@ from PySide6.QtCore import (
     QRunnable,
     Qt,
     QThreadPool,
+    QTimer,
     Signal,
 )
 from PySide6.QtGui import QColor, QDropEvent, QImage
-from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
+from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox, QProgressDialog
 
 import image_utils
 from document import Document
@@ -32,7 +36,7 @@ from embroidery import SUPPORTED_MACHINE_FORMATS, EmbroideryExportError
 from embroidery.exporter import SUPPORTED_EXTENSIONS
 from embroidery_export_dialog import EmbroideryExportOptionsDialog
 from image_import_dialog import ImageImportOptionsDialog
-from image_parser import ImageParser
+from image_parser import ImageParser, ParseCancelledError
 from layer import ImageLayer, Layer
 from partition import Partition
 from preferences import Preferences, get_global_preferences
@@ -51,6 +55,9 @@ DROPPABLE_IMAGE_EXTENSIONS: frozenset[str] = frozenset(
 )
 DROPPED_POSITION_MIN_MM = -5000.0
 DROPPED_POSITION_MAX_MM = 5000.0
+PROGRESS_DIALOG_DELAY_MS = 250
+PROGRESS_THROTTLE_S = 0.05
+PROGRESS_SCALE = 1000
 
 
 def default_image_layer_name(filename: str, fallback_index: int) -> str:
@@ -68,10 +75,12 @@ def default_image_layer_name(filename: str, fallback_index: int) -> str:
 
 
 class ParseImageWorkerSignals(QObject):
-    """Qt signals emitted when background image parsing succeeds or fails."""
+    """Qt signals emitted during and after background image parsing."""
 
     finished = Signal(dict)
     error = Signal(str)
+    progress = Signal(int, int, int, int, str)
+    cancelled = Signal()
 
 
 class ParseImageWorker(QRunnable):
@@ -91,18 +100,47 @@ class ParseImageWorker(QRunnable):
         self._cancelled = threading.Event()
 
     def cancel(self) -> None:
-        """Marks the worker cancelled so completion signals are suppressed."""
+        """Marks the worker cancelled so parsing stops cooperatively."""
         self._cancelled.set()
 
     @override
     def run(self) -> None:
+        last_emit_time = 0.0
+
+        def on_progress(
+            done_pixels: int,
+            total_pixels: int,
+            color_index: int,
+            total_colors: int,
+            color_hex: str,
+        ) -> None:
+            nonlocal last_emit_time
+            if self._cancelled.is_set():
+                return
+            now = time.monotonic()
+            is_boundary = color_index <= 1 or done_pixels >= total_pixels or not color_hex
+            if is_boundary or (now - last_emit_time) >= PROGRESS_THROTTLE_S:
+                last_emit_time = now
+                self.signals.progress.emit(
+                    done_pixels, total_pixels, color_index, total_colors, color_hex
+                )
+
         try:
             if self._cancelled.is_set():
+                self.signals.cancelled.emit()
                 return
-            parser = ImageParser(self.image, self.bg_color)
+            parser = ImageParser(
+                self.image,
+                self.bg_color,
+                cancel_event=self._cancelled,
+                progress_callback=on_progress,
+            )
             if self._cancelled.is_set():
+                self.signals.cancelled.emit()
                 return
             self.signals.finished.emit(parser.partitions)
+        except ParseCancelledError:
+            self.signals.cancelled.emit()
         except Exception as exc:  # noqa: BLE001
             # Worker runnable must emit errors across threads.
             if not self._cancelled.is_set():
@@ -121,6 +159,9 @@ class ProjectIOController:
         self._window = window
         self._prefs_getter = prefs_getter
         self.active_workers: set[ParseImageWorker] = set()
+        self._worker_cancel_callbacks: dict[ParseImageWorker, Callable[[], None]] = {}
+        self._progress_dialog: QProgressDialog | None = None
+        self._progress_timer: QTimer | None = None
 
     @staticmethod
     def extract_droppable_paths(mime_data: QMimeData | None) -> list[str]:
@@ -265,14 +306,18 @@ class ProjectIOController:
         )
         if layer is None:
             return
-        state = State()
-        doc = win._create_document(state, None)
-        layer.name = default_image_layer_name(filename, len(doc.state.layers) + 1)
+        bg_color = QColor(self._prefs_getter().get_canvas_background_color_name())
+        layer.name = default_image_layer_name(filename, 1)
+
+        def on_parsed(layer_obj: Layer) -> None:
+            state = State()
+            doc = win._create_document(state, None)
+            doc.state.add_layer(layer_obj)
+
         self.parse_layer_asynchronously(
             layer,
-            QColor(doc.state.canvas_background_color),
-            lambda layer_obj: doc.state.add_layer(layer_obj),
-            target_state=doc.state,
+            bg_color,
+            on_parsed,
         )
 
     def resolve_file_dialog_dir(self, *, prefer_image_dir: bool = False) -> str:
@@ -652,10 +697,95 @@ class ProjectIOController:
         )
         return True
 
+    def _ensure_progress_dialog(self) -> None:
+        """Creates and arms the delayed cancellable progress dialog if not active."""
+        win = self._window
+        if self._progress_dialog is None or not shiboken6.isValid(self._progress_dialog):
+            dialog = QProgressDialog(
+                QCoreApplication.translate("MainWindow", "Analyzing image..."),
+                QCoreApplication.translate("MainWindow", "Cancel"),
+                0,
+                0,
+                win,
+            )
+            dialog.setWindowTitle(QCoreApplication.translate("MainWindow", "Importing Image"))
+            dialog.setWindowModality(Qt.WindowModality.WindowModal)
+            dialog.setAutoClose(False)
+            dialog.setAutoReset(False)
+            # Prevent setValue() from popping up before the grace delay expires.
+            dialog.setMinimumDuration(60_000)
+            dialog.canceled.connect(self._on_progress_canceled)
+            self._progress_dialog = dialog
+
+        if self._progress_timer is None or not shiboken6.isValid(self._progress_timer):
+            timer = QTimer(win)
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._show_progress_dialog_if_active)
+            self._progress_timer = timer
+
+        if not self._progress_dialog.isVisible() and not self._progress_timer.isActive():
+            self._progress_timer.start(PROGRESS_DIALOG_DELAY_MS)
+
+    def _show_progress_dialog_if_active(self) -> None:
+        """Displays the progress dialog once the grace delay elapses if workers remain."""
+        if not self.active_workers:
+            return
+        if self._progress_dialog is not None and shiboken6.isValid(self._progress_dialog):
+            self._progress_dialog.show()
+
+    def _close_progress_dialog(self) -> None:
+        """Stops the delay timer and safely closes and disposes the progress dialog."""
+        if self._progress_timer is not None:
+            if shiboken6.isValid(self._progress_timer):
+                self._progress_timer.stop()
+                self._progress_timer.deleteLater()
+            self._progress_timer = None
+
+        if self._progress_dialog is not None:
+            dialog = self._progress_dialog
+            self._progress_dialog = None
+            if shiboken6.isValid(dialog):
+                with contextlib.suppress(RuntimeError, TypeError):
+                    dialog.canceled.disconnect(self._on_progress_canceled)
+                dialog.close()
+            dispose_dialog(dialog)
+
+    def _disconnect_worker_signals(self, worker: ParseImageWorker) -> None:
+        """Disconnects all signals on ``worker`` safely."""
+        for sig in (
+            worker.signals.finished,
+            worker.signals.error,
+            worker.signals.progress,
+            worker.signals.cancelled,
+        ):
+            with contextlib.suppress(RuntimeError, TypeError):
+                sig.disconnect()
+
+    def _on_progress_canceled(self) -> None:
+        """Cancels all active image-parsing workers when the user cancels the dialog."""
+        if not self.active_workers:
+            self._close_progress_dialog()
+            return
+        workers = list(self.active_workers)
+        callbacks = [self._worker_cancel_callbacks.pop(w, None) for w in workers]
+        for worker in workers:
+            worker.cancel()
+            self._disconnect_worker_signals(worker)
+        self.active_workers.clear()
+        self._worker_cancel_callbacks.clear()
+        self._close_progress_dialog()
+        self._window.statusBar().showMessage(
+            QCoreApplication.translate("MainWindow", "Image import cancelled."), 3000
+        )
+        for cancel_cb in callbacks:
+            if cancel_cb is not None:
+                cancel_cb()
+
     def _finish_worker(self, worker: ParseImageWorker) -> None:
         self.active_workers.discard(worker)
+        self._worker_cancel_callbacks.pop(worker, None)
         if not self.active_workers:
-            self._window.setEnabled(True)
+            self._close_progress_dialog()
 
     def parse_layer_asynchronously(
         self,
@@ -665,16 +795,47 @@ class ProjectIOController:
         error_callback: Callable[[str], None] | None = None,
         *,
         target_state: State | None = None,
+        cancel_callback: Callable[[], None] | None = None,
     ) -> None:
         """Segments ``layer`` partitions off the GUI thread and delivers ``callback`` on finish."""
         win = self._window
         win.statusBar().showMessage(QCoreApplication.translate("MainWindow", "Analyzing image..."))
-        win.setEnabled(False)
 
         worker = ParseImageWorker(layer.image, background_color)
         self.active_workers.add(worker)
+        if cancel_callback is not None:
+            self._worker_cancel_callbacks[worker] = cancel_callback
+        self._ensure_progress_dialog()
+
+        def on_progress(
+            done_pixels: int,
+            total_pixels: int,
+            color_index: int,
+            total_colors: int,
+            color_hex: str,
+        ) -> None:
+            if worker not in self.active_workers:
+                return
+            if total_colors > 0 and color_hex:
+                status_text = QCoreApplication.translate(
+                    "MainWindow", "Routing color {} of {} ({})..."
+                ).format(color_index, total_colors, color_hex)
+            else:
+                status_text = QCoreApplication.translate("MainWindow", "Finalizing partitions...")
+            win.statusBar().showMessage(status_text)
+            if self._progress_dialog is not None and shiboken6.isValid(self._progress_dialog):
+                if total_pixels > 0:
+                    if self._progress_dialog.maximum() != PROGRESS_SCALE:
+                        self._progress_dialog.setRange(0, PROGRESS_SCALE)
+                    value = min(
+                        PROGRESS_SCALE, max(0, round(done_pixels * PROGRESS_SCALE / total_pixels))
+                    )
+                    self._progress_dialog.setValue(value)
+                self._progress_dialog.setLabelText(status_text)
 
         def on_finished(partitions: dict[str, Partition]) -> None:
+            if worker not in self.active_workers:
+                return
             self._finish_worker(worker)
             win.statusBar().clearMessage()
             if target_state is not None and not win._is_state_open(target_state):
@@ -682,7 +843,20 @@ class ProjectIOController:
             layer._partitions = partitions
             callback(layer)
 
+        def on_cancelled() -> None:
+            if worker not in self.active_workers:
+                return
+            cancel_cb = self._worker_cancel_callbacks.pop(worker, None)
+            self._finish_worker(worker)
+            win.statusBar().showMessage(
+                QCoreApplication.translate("MainWindow", "Image import cancelled."), 3000
+            )
+            if cancel_cb is not None:
+                cancel_cb()
+
         def on_error(err: str) -> None:
+            if worker not in self.active_workers:
+                return
             self._finish_worker(worker)
             win.statusBar().showMessage(
                 QCoreApplication.translate("MainWindow", "Error analyzing image: ") + str(err), 5000
@@ -690,21 +864,26 @@ class ProjectIOController:
             if error_callback is not None:
                 error_callback(str(err))
 
+        worker.signals.progress.connect(on_progress, Qt.ConnectionType.QueuedConnection)
         worker.signals.finished.connect(on_finished, Qt.ConnectionType.QueuedConnection)
+        worker.signals.cancelled.connect(on_cancelled, Qt.ConnectionType.QueuedConnection)
         worker.signals.error.connect(on_error, Qt.ConnectionType.QueuedConnection)
         QThreadPool.globalInstance().start(worker)
 
     def cancel_active_workers(self, timeout_ms: int = 2000) -> None:
         """Cancels pending image-parsing workers and waits briefly for thread-pool completion."""
         if not self.active_workers:
+            self._close_progress_dialog()
             return
-        for worker in list(self.active_workers):
+        workers = list(self.active_workers)
+        callbacks = [self._worker_cancel_callbacks.pop(w, None) for w in workers]
+        for worker in workers:
             worker.cancel()
-            try:
-                worker.signals.finished.disconnect()
-                worker.signals.error.disconnect()
-            except (RuntimeError, TypeError):
-                pass
+            self._disconnect_worker_signals(worker)
         self.active_workers.clear()
-        self._window.setEnabled(True)
+        self._worker_cancel_callbacks.clear()
+        self._close_progress_dialog()
+        for cancel_cb in callbacks:
+            if cancel_cb is not None:
+                cancel_cb()
         QThreadPool.globalInstance().waitForDone(timeout_ms)

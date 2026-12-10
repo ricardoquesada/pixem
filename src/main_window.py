@@ -3060,6 +3060,7 @@ class MainWindow(QMainWindow):
         error_callback: Callable[[str], None] | None = None,
         *,
         target_state: State | None = None,
+        cancel_callback: Callable[[], None] | None = None,
     ) -> None:
         self._io_controller.parse_layer_asynchronously(
             layer,
@@ -3067,6 +3068,7 @@ class MainWindow(QMainWindow):
             callback,
             error_callback=error_callback,
             target_state=target_state,
+            cancel_callback=cancel_callback,
         )
 
     def _on_tab_close_requested(self, index: int):

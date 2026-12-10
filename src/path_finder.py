@@ -15,6 +15,7 @@ import heapq
 import logging
 import math
 import sys
+import threading
 from collections import deque
 from collections.abc import Collection, Iterable, Sequence
 
@@ -45,6 +46,16 @@ _EXACT_TSP_MAX_COMPONENTS: int = 64
 _MULTI_START_TSP_MAX_COMPONENTS: int = 32
 _PORTAL_EXACT_PAIR_PRODUCT_LIMIT: int = 50_000
 _VERTEX_GRAPH_CACHE_LIMIT: int = 4
+
+
+class ParseCancelledError(Exception):
+    """Raised when background image parsing or route optimization is cancelled."""
+
+
+def _check_cancelled(cancel_event: threading.Event | None) -> None:
+    """Raises ``ParseCancelledError`` when ``cancel_event`` is set."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise ParseCancelledError("Image parsing cancelled")
 
 
 def _pixel_corners(pixel: tuple[int, int]) -> tuple[tuple[int, int], ...]:
@@ -468,6 +479,8 @@ def _run_2opt_pass(
     bfs_cache: dict[tuple[tuple[int, int], tuple[int, int]], int | None],
     fixed_start: bool,
     fixed_end: bool,
+    *,
+    cancel_event: threading.Event | None = None,
 ) -> bool:
     """Runs one 8-neighbor-guided Open 2-Opt and endpoint-flip pass in-place.
 
@@ -478,6 +491,7 @@ def _run_2opt_pass(
         bfs_cache: Memoized BFS distance cache.
         fixed_start: When True, ``work[0]`` remains pinned.
         fixed_end: When True, ``work[-1]`` remains pinned.
+        cancel_event: Optional cooperative cancellation event.
 
     Returns:
         True if at least one reversal reduced tour cost.
@@ -485,6 +499,8 @@ def _run_2opt_pass(
     n = len(work)
     improved = False
     for i in range(n - 1):
+        if i % 64 == 0:
+            _check_cancelled(cancel_event)
         edge_cost = _transition_cost(work[i], work[i + 1], vadj, bfs_cache)
         if edge_cost == 0.0:
             continue
@@ -669,6 +685,8 @@ def _run_or_opt_pass(
     bfs_cache: dict[tuple[tuple[int, int], tuple[int, int]], int | None],
     fixed_start: bool,
     fixed_end: bool,
+    *,
+    cancel_event: threading.Event | None = None,
 ) -> bool:
     """Relocates one disconnected chain next to an 8-neighbor in-place if cost drops.
 
@@ -684,16 +702,19 @@ def _run_or_opt_pass(
             may insert at index ``0``.
         fixed_end: When True, chains ending at ``len(work)`` cannot move and no
             chain may insert at the end.
+        cancel_event: Optional cooperative cancellation event.
 
     Returns:
         True if a chain was relocated.
     """
+    _check_cancelled(cancel_event)
     chains = _split_or_opt_chains(work, vadj, bfs_cache)
     if len(chains) <= 1:
         return False
 
     n = len(work)
     for s, e in chains:
+        _check_cancelled(cancel_event)
         if (fixed_start and s == 0) or (fixed_end and e == n):
             continue
         reordered = _find_best_or_opt_move(work, pos, s, e, vadj, bfs_cache, fixed_start, fixed_end)
@@ -1208,6 +1229,8 @@ class PathFinder:
         color: int,
         covered_colors: Collection[int] | None = None,
         allow_foreign_bridges: bool = False,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> dict[tuple[int, int], list[tuple[tuple[int, int], float]]]:
         """Builds and caches the stitch-order-aware weighted vertex adjacency map.
 
@@ -1222,10 +1245,12 @@ class PathFinder:
             covered_colors: Optional later-stitched 24-bit RGB integers.
             allow_foreign_bridges: When True, allow bridges over already-stitched
                 colors weighted by CIEDE2000 delta-E.
+            cancel_event: Optional cooperative cancellation event.
 
         Returns:
             Cached adjacency dict mapping each vertex to ``(neighbor, weight)`` pairs.
         """
+        _check_cancelled(cancel_event)
         covered_set = frozenset(covered_colors or ())
         cache_key = (color, covered_set, allow_foreign_bridges)
         cached = self._weighted_vertex_adj.get(cache_key)
@@ -1238,7 +1263,9 @@ class PathFinder:
         color_weight_cache: dict[int, float | None] = {}
         edge_weights: dict[tuple[tuple[int, int], tuple[int, int]], float] = {}
 
-        for px, py, pixel_color in self._opaque_pixels:
+        for idx, (px, py, pixel_color) in enumerate(self._opaque_pixels):
+            if idx % 2048 == 0:
+                _check_cancelled(cancel_event)
             weight = color_weight_cache.get(pixel_color, -1.0)
             if weight == -1.0:
                 if pixel_color == color:
@@ -1320,6 +1347,8 @@ class PathFinder:
         centroids: list[tuple[float, float]],
         vadj_w: dict[tuple[int, int], list[tuple[tuple[int, int], float]]],
         block_ccs: list[set[int]] | None = None,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> list[list[float]]:
         """Builds a symmetric ``K x K`` inter-component transition cost matrix.
 
@@ -1334,6 +1363,8 @@ class PathFinder:
             blocks: Connected component pixel sets.
             centroids: Precomputed ``(cx, cy)`` centroids aligned with ``blocks``.
             vadj_w: Weighted vertex adjacency map.
+            block_ccs: Optional precomputed component connectivity sets.
+            cancel_event: Optional cooperative cancellation event.
 
         Returns:
             Symmetric ``K x K`` float matrix of pairwise transition costs.
@@ -1342,6 +1373,7 @@ class PathFinder:
         if k > _EXACT_TSP_MAX_COMPONENTS:
             fallback: list[list[float]] = []
             for i in range(k):
+                _check_cancelled(cancel_event)
                 row: list[float] = []
                 for j in range(k):
                     if i == j:
@@ -1368,6 +1400,7 @@ class PathFinder:
 
         walk_cost: list[list[float | None]] = [[None] * k for _ in range(k)]
         for i in range(k):
+            _check_cancelled(cancel_event)
             target_count = sum(1 for j in range(k) if j != i and (block_ccs[i] & block_ccs[j]))
             if target_count <= 0:
                 continue
@@ -1433,6 +1466,8 @@ class PathFinder:
         blocks: list[set[tuple[int, int]]],
         vadj_w: dict[tuple[int, int], list[tuple[tuple[int, int], float]]],
         block_ccs: list[set[int]] | None = None,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> list[int]:
         """Globally orders disconnected islands via Open-TSP (multi-start NN + Open 2-Opt).
 
@@ -1444,17 +1479,20 @@ class PathFinder:
         Args:
             blocks: Disconnected same-color pixel components.
             vadj_w: Weighted vertex adjacency map for inter-component bridge costs.
+            block_ccs: Optional precomputed component connectivity sets.
+            cancel_event: Optional cooperative cancellation event.
 
         Returns:
             Ordered list of component indices into ``blocks``.
         """
+        _check_cancelled(cancel_event)
         k = len(blocks)
         if k <= 1:
             return list(range(k))
 
         centroids = _component_centroids(blocks)
         cost_matrix = cls._build_component_cost_matrix(
-            blocks, centroids, vadj_w, block_ccs=block_ccs
+            blocks, centroids, vadj_w, block_ccs=block_ccs, cancel_event=cancel_event
         )
 
         if k <= _MULTI_START_TSP_MAX_COMPONENTS:
@@ -1474,6 +1512,7 @@ class PathFinder:
         best_tour: list[int] = []
         best_cost = float("inf")
         for start in starts:
+            _check_cancelled(cancel_event)
             tour = [start]
             unvisited = set(range(k))
             unvisited.remove(start)
@@ -1495,6 +1534,7 @@ class PathFinder:
         # Full Open 2-Opt refinement (prefix, suffix, and interior reversals).
         max_tsp_iters = 50
         for _ in range(max_tsp_iters):
+            _check_cancelled(cancel_event)
             improved = False
             for b in range(1, k - 1):
                 gain = (
@@ -1549,6 +1589,8 @@ class PathFinder:
         comp_order: list[int],
         vadj_w: dict[tuple[int, int], list[tuple[tuple[int, int], float]]],
         block_ccs: list[set[int]] | None = None,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> list[tuple[int, int] | None]:
         """Plans initial exit portal hints between consecutive ordered components.
 
@@ -1562,6 +1604,8 @@ class PathFinder:
             blocks: Connected component pixel sets.
             comp_order: Component visitation order from ``_order_components_open_tsp``.
             vadj_w: Weighted vertex adjacency map.
+            block_ccs: Optional precomputed component connectivity sets.
+            cancel_event: Optional cooperative cancellation event.
 
         Returns:
             List aligned with ``comp_order`` giving each component's exit hint
@@ -1571,6 +1615,7 @@ class PathFinder:
         portals_exit: list[tuple[int, int] | None] = [None] * n_comps
 
         for idx in range(n_comps - 1):
+            _check_cancelled(cancel_event)
             curr_idx = comp_order[idx]
             next_idx = comp_order[idx + 1]
             b_curr = blocks[curr_idx]
@@ -1627,6 +1672,8 @@ class PathFinder:
         fixed_start: bool = False,
         fixed_end: bool = False,
         max_iters: int = 30,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> list[tuple[int, int]]:
         """Refines an intra-component pixel order via Open 2-Opt and Or-Opt chain splicing.
 
@@ -1640,10 +1687,12 @@ class PathFinder:
                 entry pixel from the preceding component).
             fixed_end: When True, pin ``order[-1]``.
             max_iters: Maximum alternating 2-Opt / Or-Opt refinement passes.
+            cancel_event: Optional cooperative cancellation event.
 
         Returns:
             Refined pixel visitation order.
         """
+        _check_cancelled(cancel_event)
         if len(order) <= 2:
             return list(order)
 
@@ -1652,8 +1701,13 @@ class PathFinder:
         bfs_cache: dict[tuple[tuple[int, int], tuple[int, int]], int | None] = {}
 
         for _ in range(max_iters):
-            improved_2opt = _run_2opt_pass(work, pos, vadj, bfs_cache, fixed_start, fixed_end)
-            improved_or = _run_or_opt_pass(work, pos, vadj, bfs_cache, fixed_start, fixed_end)
+            _check_cancelled(cancel_event)
+            improved_2opt = _run_2opt_pass(
+                work, pos, vadj, bfs_cache, fixed_start, fixed_end, cancel_event=cancel_event
+            )
+            improved_or = _run_or_opt_pass(
+                work, pos, vadj, bfs_cache, fixed_start, fixed_end, cancel_event=cancel_event
+            )
             if not (improved_2opt or improved_or):
                 break
 
@@ -1665,6 +1719,8 @@ class PathFinder:
         rects: Sequence[Rect],
         covered_colors: Collection[int] | None = None,
         allow_foreign_bridges: bool = False,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> list[Shape]:
         """Orders pixel ``Rect`` shapes into a low-jump route with connecting ``Path``s.
 
@@ -1684,10 +1740,15 @@ class PathFinder:
                 which travel stitches can be safely buried.
             allow_foreign_bridges: When True, allow bridges over already-stitched
                 opaque pixels weighted by CIEDE2000 delta-E. Defaults to False.
+            cancel_event: Optional cooperative cancellation event.
 
         Returns:
             Ordered sequence of ``Rect`` and ``Path`` shapes.
+
+        Raises:
+            ParseCancelledError: If ``cancel_event`` is set during routing.
         """
+        _check_cancelled(cancel_event)
         if not rects:
             return []
 
@@ -1695,6 +1756,7 @@ class PathFinder:
         unvisited = set(pixel_coords)
         raw_blocks: list[set[tuple[int, int]]] = []
         while unvisited:
+            _check_cancelled(cancel_event)
             seed = unvisited.pop()
             comp = {seed}
             queue: deque[tuple[int, int]] = deque([seed])
@@ -1720,13 +1782,18 @@ class PathFinder:
             block_ccs: list[set[int]] | None = None
         else:
             vadj_w = self._build_weighted_vertex_adj(
-                color, covered_colors=covered_colors, allow_foreign_bridges=allow_foreign_bridges
+                color,
+                covered_colors=covered_colors,
+                allow_foreign_bridges=allow_foreign_bridges,
+                cancel_event=cancel_event,
             )
             vertex_cc = self._vertex_connected_components(vadj_w)
             block_ccs = self._block_component_ids(blocks, vertex_cc)
-            comp_order = self._order_components_open_tsp(blocks, vadj_w, block_ccs=block_ccs)
+            comp_order = self._order_components_open_tsp(
+                blocks, vadj_w, block_ccs=block_ccs, cancel_event=cancel_event
+            )
             portals_exit = self._plan_component_portals(
-                blocks, comp_order, vadj_w, block_ccs=block_ccs
+                blocks, comp_order, vadj_w, block_ccs=block_ccs, cancel_event=cancel_event
             )
 
         shapes: list[Shape] = []
@@ -1734,6 +1801,7 @@ class PathFinder:
         prev_last_px: tuple[int, int] | None = None
 
         for idx, comp_idx in enumerate(comp_order):
+            _check_cancelled(cancel_event)
             blk = blocks[comp_idx]
 
             if idx > 0 and prev_last_px is not None:
@@ -1777,6 +1845,7 @@ class PathFinder:
                 vadj_same,
                 fixed_start=(idx > 0),
                 fixed_end=False,
+                cancel_event=cancel_event,
             )
 
             for step_idx, px in enumerate(opt_order):
