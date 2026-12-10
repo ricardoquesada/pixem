@@ -92,7 +92,7 @@ pixem [OPTIONS] [file]
 : Optional path to a `.pixemproj` project file or raster image to open immediately on startup.
 
 `--mcp`
-: Start the localhost Streamable HTTP `MCP` server on `127.0.0.1` alongside the GUI.
+: Start the experimental, optional localhost Streamable HTTP `MCP` server on `127.0.0.1` alongside the GUI (disabled by default).
 
 `--mcp-port <PORT>`
 : Set the `MCP` server port when `--mcp` is active (default `8123`).
@@ -110,6 +110,10 @@ python src/main.py examples/pacman.pixemproj
 # Start Pixem with the MCP server listening on a custom port
 python src/main.py --mcp --mcp-port 9000
 ```
+
+!!! note "Optional Experimental MCP Server"
+
+    The `MCP` server is experimental, disabled by default, and totally optional. Pixem is a standalone desktop application and works completely without any AI agent.
 
 ---
 

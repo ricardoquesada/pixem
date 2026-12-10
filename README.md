@@ -63,12 +63,14 @@ You can pass arguments to the startup script to open files or enable developer f
 # Open a specific project or image on startup
 python src/main.py path/to/file.pixemproj
 
-# Start the application with the Model Context Protocol (MCP) Server enabled (default port 8123)
+# Start the application with the experimental Model Context Protocol (MCP) Server enabled (default port 8123)
 python src/main.py --mcp
 
-# Start the MCP Server on a custom port
+# Start the experimental MCP Server on a custom port
 python src/main.py --mcp --mcp-port 9000
 ```
+
+> **Note:** The MCP server is experimental, disabled by default, and totally optional. Pixem works completely without any AI agent.
 
 ## Development
 

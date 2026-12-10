@@ -99,7 +99,7 @@ Inspect pixels, shaded thread textures, vector needle penetrations, live stitch 
 | :material-export-variant: **9 Machine Export Formats & 11 Thread Palettes** | Export directly to `.pes`, `.dst`, `.exp`, `.jef`, `.vp3`, `.pec`, `.xxx`, `.u01`, and `.csv` with `Design Center` / `Hoop Center` alignment, `11` built-in manufacturer thread palettes (plus `.gpl` import), and optional `CIEDE2000` palette snapping. |
 | :material-printer: **1:1 Scale Report & PDF** | Preview, print, and export `300 DPI` PDF operator sheets with Job Overview, Color Sequence swatches, tiled `1:1` placement templates, crop marks, and `50 mm` / `2 in` calibration rulers. |
 | :material-undo-variant: **Undo / Redo & `.pixemproj`** | Full command-based undo/redo history and self-contained `.pixemproj` TOML project files preserving embedded artwork, partitions, routes, and embroidery settings. |
-| :material-robot-outline: **Optional MCP Server** | Start with `--mcp` to run a localhost Streamable HTTP `MCP` server so AI agents can inspect projects and optimize stitch routes. |
+| :material-robot-outline: **Optional MCP Server (Experimental)** | Disabled by default and totally optional—Pixem works completely without any AI agent. Start with `--mcp` to try the experimental localhost Streamable HTTP `MCP` server with an AI agent. |
 
 ---
 
