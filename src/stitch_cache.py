@@ -814,7 +814,7 @@ class StitchPlanCache(QObject):
     def _compute_quick_header(self, state: State) -> tuple:
         """Returns an O(layers) header avoiding partition BLAKE2b hashing on clean reads."""
         hoop = (round(float(state.hoop_size[0]), 6), round(float(state.hoop_size[1]), 6))
-        palette_id = state.properties.embroidery_thread_palette
+        palette_id = resolve_thread_palette_id(state.properties.embroidery_thread_palette)
         entries = []
         for layer in state.layers:
             props = layer.properties
@@ -949,7 +949,7 @@ class StitchPlanCache(QObject):
         return (
             round(float(state.hoop_size[0]), 6),
             round(float(state.hoop_size[1]), 6),
-            state.properties.embroidery_thread_palette,
+            resolve_thread_palette_id(state.properties.embroidery_thread_palette),
             tuple(layer_entries),
         )
 

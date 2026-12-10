@@ -60,8 +60,9 @@ class EmbroideryExportOptionsDialog(QDialog):
                 ``"hoop_center"``).
             default_snap_to_pec: Initial state of the palette snapping checkbox.
             default_thread_palette: Initial embroidery thread palette identifier.
-            preferences: Optional ``Preferences`` instance for custom palette import.
-            parent: Optional parent widget.
+            preferences: Optional ``Preferences`` instance for custom palette import,
+                or ``None`` to use ``get_global_preferences()``.
+            parent: Optional parent widget, or ``None``.
         """
         super().__init__(parent)
         self.setWindowTitle(self.tr("Embroidery Export Options"))

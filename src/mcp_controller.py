@@ -20,6 +20,7 @@ from embroidery import (
     EmbroideryExportError,
     has_thread_palette,
     list_thread_palettes,
+    resolve_thread_palette_id,
 )
 from embroidery.exporter import VALID_ORIGIN_MODES, _validate_output_path
 from embroidery.model import collect_stitch_plan_warnings
@@ -968,7 +969,7 @@ class McpCommandController:
                     }
                 effective_palette = thread_palette
             else:
-                effective_palette = state.thread_palette
+                effective_palette = resolve_thread_palette_id(state.thread_palette)
 
             plan = self._window._flush_active_stitch_plan()
             if plan is None:

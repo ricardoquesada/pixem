@@ -374,6 +374,7 @@ class ProjectIOController:
             default_origin_mode=state.properties.embroidery_origin_mode,
             default_snap_to_pec=state.properties.embroidery_snap_to_pec,
             default_thread_palette=state.properties.embroidery_thread_palette,
+            preferences=self._prefs_getter(),
             parent=win,
         )
         try:

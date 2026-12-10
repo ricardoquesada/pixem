@@ -350,9 +350,7 @@ class PreferenceDialog(QDialog):
         else:
             self._delete_point_checkbox.setVisible(False)
 
-        initial_palette = resolve_thread_palette_id(
-            getattr(self._settings, "get_thread_palette", lambda: DEFAULT_THREAD_PALETTE_ID)()
-        )
+        initial_palette = resolve_thread_palette_id(self._settings.get_thread_palette())
         populate_thread_palette_combo(self._thread_palette_combo, initial_palette)
         self._update_remove_palette_button_state()
 
@@ -389,10 +387,9 @@ class PreferenceDialog(QDialog):
         self._settings.set_hoop_color_name(
             self._colors[ColorType.HOOP_FOREGROUND].color.name(QColor.HexArgb)
         )
-        if hasattr(self._settings, "set_thread_palette"):
-            selected_palette = self._thread_palette_combo.currentData()
-            if isinstance(selected_palette, str) and has_thread_palette(selected_palette):
-                self._settings.set_thread_palette(selected_palette)
+        selected_palette = self._thread_palette_combo.currentData()
+        if isinstance(selected_palette, str) and has_thread_palette(selected_palette):
+            self._settings.set_thread_palette(selected_palette)
         if self._is_global:
             self._settings.set_open_file_on_startup(self._open_file_startup_checkbox.isChecked())
             get_global_preferences().set_canvas_handle_color_name(

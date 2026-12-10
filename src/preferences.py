@@ -11,6 +11,7 @@ import re
 import shutil
 import unicodedata
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -551,10 +552,10 @@ class Preferences(QObject):
         root = Path(base) if base else Path.home() / ".pixem"
         return root / "palettes"
 
-    def get_custom_palette_paths(self) -> list[str]:
+    def get_custom_palette_paths(self) -> Sequence[str]:
         """Returns existing filesystem paths for persisted custom ``.gpl`` palettes."""
         raw = self._settings.value("embroidery/custom_palettes", [])
-        if raw is None:
+        if raw is None or raw == "":
             return []
         candidates = [raw] if isinstance(raw, str) else list(raw)
         return [path for path in candidates if isinstance(path, str) and os.path.isfile(path)]
@@ -624,9 +625,11 @@ class Preferences(QObject):
 
         dest_resolved = dest_path.resolve()
         palette_id = self._allocate_custom_palette_id(parsed.palette_id, dest_resolved)
-        stored_palette = register_custom_palette(load_gpl_palette(dest_path, palette_id=palette_id))
+        stored_palette = register_custom_palette(
+            replace(parsed, palette_id=palette_id, source_path=str(dest_path))
+        )
 
-        paths = self.get_custom_palette_paths()
+        paths = list(self.get_custom_palette_paths())
         dest_str = str(dest_path)
         if not any(Path(existing).resolve() == dest_resolved for existing in paths):
             paths.append(dest_str)
@@ -651,6 +654,13 @@ class Preferences(QObject):
         if palette.is_builtin:
             return False
 
+        raw_default = self._settings.value(
+            "embroidery/thread_palette",
+            defaultValue=DEFAULT_THREAD_PALETTE_ID,
+            type=str,
+        )
+        was_default = raw_default == palette_id
+
         unregister_custom_palette(palette_id)
 
         target_dir = (
@@ -669,22 +679,24 @@ class Preferences(QObject):
                 if source_resolved.is_relative_to(target_dir):
                     source_resolved.unlink()
 
-        if self.get_thread_palette() == palette_id:
-            self.set_thread_palette(DEFAULT_THREAD_PALETTE_ID)
+        if was_default:
+            self._settings.setValue("embroidery/thread_palette", DEFAULT_THREAD_PALETTE_ID)
+            self.thread_palette_changed.emit(DEFAULT_THREAD_PALETTE_ID)
 
         self.custom_palettes_changed.emit()
         return True
 
-    def load_custom_palettes(self) -> list[ThreadPalette]:
+    def load_custom_palettes(self) -> Sequence[ThreadPalette]:
         """Loads and registers all valid persisted custom ``.gpl`` palettes."""
         loaded: list[ThreadPalette] = []
         valid_paths: list[str] = []
         raw_paths = self._settings.value("embroidery/custom_palettes", [])
-        candidates = (
-            [raw_paths]
-            if isinstance(raw_paths, str)
-            else list(raw_paths) if raw_paths is not None else []
-        )
+        if raw_paths is None or raw_paths == "":
+            candidates: list[object] = []
+        elif isinstance(raw_paths, str):
+            candidates = [raw_paths]
+        else:
+            candidates = list(raw_paths)
 
         for path_str in candidates:
             if not isinstance(path_str, str) or not os.path.isfile(path_str):
@@ -695,9 +707,7 @@ class Preferences(QObject):
                 palette_id = self._allocate_custom_palette_id(
                     parsed.palette_id, Path(path_str).resolve()
                 )
-                registered = register_custom_palette(
-                    load_gpl_palette(path_str, palette_id=palette_id)
-                )
+                registered = register_custom_palette(replace(parsed, palette_id=palette_id))
             except (OSError, ValueError) as exc:
                 logger.warning("Failed to load custom thread palette %s: %s", path_str, exc)
                 continue

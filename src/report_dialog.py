@@ -136,9 +136,7 @@ class EmbroideryReportDialog(QDialog):
         resolved_palette = resolve_thread_palette_id(
             default_thread_palette
             if default_thread_palette is not None
-            else getattr(
-                self._preferences, "get_thread_palette", lambda: DEFAULT_THREAD_PALETTE_ID
-            )()
+            else self._preferences.get_thread_palette()
         )
         self._setup_ui(saved_settings, default_origin_mode, default_snap_to_pec, resolved_palette)
         self._feedback_timer.timeout.connect(self._feedback_label.clear)

@@ -7,7 +7,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from embroidery.model import Stitch, StitchCommand, StitchPlan, ThreadSpec
+from embroidery.model import Stitch, StitchCommand, StitchPlan
 from embroidery.threads import format_thread_catalog
 
 _GRID_CELL_SIZE_MM = 2.0
@@ -43,13 +43,6 @@ class StitchInspectionResult:
     is_underlay: bool
     distance_mm: float
     thread_catalog: str = ""
-
-
-def _resolve_thread_catalog_label(thread: ThreadSpec) -> str:
-    """Return a non-empty formatted catalog string when ``catalog_number`` is present."""
-    if not (thread.catalog_number or "").strip():
-        return ""
-    return format_thread_catalog(thread)
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,7 +116,7 @@ class _StitchSpatialIndex:
                 continue
             color_idx += 1
             thread_name = block.thread.name or block.color_hex.upper()
-            thread_catalog = _resolve_thread_catalog_label(block.thread)
+            thread_catalog = format_thread_catalog(block.thread, require_catalog_number=True)
             b_bounds = block.bounds_mm
             if b_bounds is not None:
                 min_x = min(min_x, b_bounds[0])
@@ -384,7 +377,7 @@ def _inspect_block_aabb_fallback(
             continue
 
         thread_name = block.thread.name or block.color_hex.upper()
-        thread_catalog = _resolve_thread_catalog_label(block.thread)
+        thread_catalog = format_thread_catalog(block.thread, require_catalog_number=True)
         for run in block.runs:
             prev_stitch: Stitch | None = None
             first_stitch: Stitch | None = None

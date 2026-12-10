@@ -407,7 +407,6 @@ class EmbroideryExporter:
                 ``snap_to_pec=True``, or None to use the default Brother PEC
                 matcher.
         """
-        self._has_custom_matcher = thread_matcher is not None
         self._thread_matcher = thread_matcher if thread_matcher is not None else ThreadMatcher()
 
     def _resolve_matcher(self, thread_palette: str | None) -> ThreadMatcher:
@@ -496,7 +495,20 @@ class EmbroideryExporter:
         snap_to_pec: bool = False,
         thread_palette: str | None = None,
     ) -> list[ColorBlock]:
-        """Resolve and coalesce contiguous export blocks after optional palette matching."""
+        """Resolve and coalesce contiguous export blocks after optional palette matching.
+
+        Args:
+            plan: Complete domain ``StitchPlan`` in world millimetres.
+            snap_to_pec: If True, quantize block colors to the active thread
+                palette and coalesce adjacent matching stops.
+            thread_palette: Optional thread palette identifier overriding the
+                exporter's default matcher, or ``None`` to keep existing block
+                threads when ``snap_to_pec=False`` or use the default matcher
+                when ``snap_to_pec=True``.
+
+        Returns:
+            Coalesced list of non-empty ``ColorBlock`` entries for export.
+        """
         base_blocks = [
             block
             for block in plan.coalesced_export_blocks()
@@ -588,7 +600,21 @@ class EmbroideryExporter:
         snap_to_pec: bool = False,
         thread_palette: str | None = None,
     ) -> StitchPlan:
-        """Return ``StitchPlan`` matching effective exported color stops and stitch counts."""
+        """Return ``StitchPlan`` matching effective exported color stops and stitch counts.
+
+        Args:
+            plan: Complete domain ``StitchPlan`` in world millimetres.
+            snap_to_pec: If True, quantize block colors to the active thread
+                palette and coalesce adjacent matching stops.
+            thread_palette: Optional thread palette identifier overriding the
+                exporter's default matcher, or ``None`` to return ``plan``
+                unchanged when ``snap_to_pec=False`` or use the default matcher
+                when ``snap_to_pec=True``.
+
+        Returns:
+            Original ``plan`` when neither snapping nor a palette override is
+            requested; otherwise a new ``StitchPlan`` with resolved blocks.
+        """
         if not snap_to_pec and thread_palette is None:
             return plan
         return StitchPlan(

@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
+from concurrent.futures import Future
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,7 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../src"))
 import pystitch
 from PySide6.QtCore import QSettings
 from PySide6.QtGui import QColor, QImage
-from PySide6.QtWidgets import QApplication, QFileDialog
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QWidget
 from test_helpers import isolated_preferences
 
 import preferences
@@ -52,6 +53,8 @@ from preference_dialog import PreferenceDialog
 from report_dialog import EmbroideryReportDialog
 from state import State
 from stitch_cache import StitchPlanCache
+from stitch_inspector import inspect_stitch_at
+from stitch_player_widget import StitchPlayerWidget
 
 
 class TestBuiltinThreadPalettes(unittest.TestCase):
@@ -131,9 +134,9 @@ class TestBuiltinThreadPalettes(unittest.TestCase):
         self.assertEqual(floriani_spec.brand, "Floriani")
         self.assertEqual(floriani_spec.catalog_number, "101")
 
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "Unknown thread palette"):
             get_thread_palette("nonexistent_palette")
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "Unknown thread palette"):
             ThreadMatcher.from_palette("nonexistent_palette")
 
 
@@ -182,6 +185,23 @@ class TestGplPaletteParserAndRegistry(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "0..255"):
             parse_gpl_palette("GIMP Palette\nName: Bad RGB\n300 0 0 TooBright\n")
 
+    def test_parse_and_load_gpl_with_utf8_bom(self):
+        bom_text = "\ufeffGIMP Palette\nName: BOM Palette\n255 0 0\tCrimson\tB-1\n"
+        parsed = parse_gpl_palette(bom_text)
+        self.assertEqual(parsed.display_name, "BOM Palette")
+        self.assertEqual(parsed.threads[0].catalog_number, "B-1")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bom_path = Path(tmpdir) / "bom_palette.gpl"
+            bom_path.write_bytes(bom_text.encode("utf-8"))
+            loaded = parse_gpl_palette(bom_path.read_text(encoding="utf-8-sig"))
+            self.assertEqual(loaded.threads[0].name, "Crimson")
+            from embroidery import load_gpl_palette
+
+            disk_loaded = load_gpl_palette(bom_path)
+            self.assertEqual(disk_loaded.display_name, "BOM Palette")
+            self.assertEqual(disk_loaded.threads[0].catalog_number, "B-1")
+
     def test_custom_registry_protects_builtins_and_hermetic_preferences_roundtrip(self):
         builtin_collision = ThreadPalette(
             palette_id="isacord_polyester",
@@ -218,15 +238,20 @@ class TestGplPaletteParserAndRegistry(unittest.TestCase):
                 prefs.set_thread_palette(imported.palette_id)
                 self.assertEqual(prefs.get_thread_palette(), imported.palette_id)
 
+                palette_changes: list[str] = []
+                prefs.thread_palette_changed.connect(palette_changes.append)
+
                 clear_custom_palettes()
                 self.assertFalse(has_thread_palette(imported.palette_id))
 
                 reloaded_prefs = preferences.Preferences()
+                reloaded_prefs.thread_palette_changed.connect(palette_changes.append)
                 loaded = reloaded_prefs.load_custom_palettes()
                 self.assertEqual(len(loaded), 1)
                 self.assertEqual(loaded[0].palette_id, imported.palette_id)
                 self.assertEqual(reloaded_prefs.get_thread_palette(), imported.palette_id)
 
+                # Removing the currently active custom palette resets QSettings and emits signal.
                 self.assertTrue(
                     reloaded_prefs.remove_custom_palette(
                         imported.palette_id, custom_dir=managed_dir
@@ -234,7 +259,54 @@ class TestGplPaletteParserAndRegistry(unittest.TestCase):
                 )
                 self.assertFalse(has_thread_palette(imported.palette_id))
                 self.assertEqual(reloaded_prefs.get_thread_palette(), DEFAULT_THREAD_PALETTE_ID)
+                self.assertEqual(palette_changes, [DEFAULT_THREAD_PALETTE_ID])
+                raw = QSettings(ini_path, QSettings.Format.IniFormat)
+                self.assertEqual(raw.value("embroidery/thread_palette"), DEFAULT_THREAD_PALETTE_ID)
                 self.assertFalse(Path(imported.source_path).exists())
+
+    def test_custom_palette_collisions_empty_qsettings_and_missing_files(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ini_path = os.path.join(tmpdir, "prefs_edge.ini")
+            managed_dir = Path(tmpdir) / "managed"
+            gpl_a = Path(tmpdir) / "dup_a" / "shared.gpl"
+            gpl_b = Path(tmpdir) / "dup_b" / "shared.gpl"
+            gpl_a.parent.mkdir()
+            gpl_b.parent.mkdir()
+            gpl_a.write_text(
+                "GIMP Palette\nName: Shared Name\n10 20 30 First A-1\n", encoding="utf-8"
+            )
+            gpl_b.write_text(
+                "GIMP Palette\nName: Shared Name\n40 50 60 Second B-2\n", encoding="utf-8"
+            )
+
+            raw = QSettings(ini_path, QSettings.Format.IniFormat)
+            raw.setValue("embroidery/custom_palettes", "")
+            raw.sync()
+
+            with patch.object(
+                preferences,
+                "QSettings",
+                autospec=True,
+                side_effect=lambda *args, **kwargs: QSettings(ini_path, QSettings.Format.IniFormat),
+            ):
+                prefs = preferences.Preferences()
+                with self.assertNoLogs("preferences", level="WARNING"):
+                    self.assertEqual(list(prefs.load_custom_palettes()), [])
+
+                p1 = prefs.import_custom_palette(str(gpl_a), custom_dir=managed_dir)
+                p2 = prefs.import_custom_palette(str(gpl_b), custom_dir=managed_dir)
+                self.assertEqual(p1.palette_id, "custom:shared_name")
+                self.assertEqual(p2.palette_id, "custom:shared_name_2")
+                self.assertEqual(len(prefs.get_custom_palette_paths()), 2)
+
+                # Missing or corrupt files are pruned cleanly on load.
+                Path(p2.source_path).unlink()
+                Path(p1.source_path).write_text("NOT A PALETTE", encoding="utf-8")
+                clear_custom_palettes()
+                with self.assertLogs("preferences", level="WARNING"):
+                    reloaded = prefs.load_custom_palettes()
+                self.assertEqual(list(reloaded), [])
+                self.assertEqual(list(prefs.get_custom_palette_paths()), [])
 
 
 class TestStateCacheExporterReportAndMcp(unittest.TestCase):
@@ -315,10 +387,54 @@ class TestStateCacheExporterReportAndMcp(unittest.TestCase):
             reloaded = State.from_dict(data)
             self.assertEqual(reloaded.thread_palette, "floriani_polyester")
 
-            # Legacy project without embroidery_thread_palette falls back to brother_pec.
-            legacy_data = state.to_dict()
-            legacy_data["properties"].pop("embroidery_thread_palette", None)
-            self.assertEqual(State.from_dict(legacy_data).thread_palette, DEFAULT_THREAD_PALETTE_ID)
+            # Legacy project without embroidery_thread_palette falls back to brother_pec,
+            # even when the user's global preference is set to a different palette.
+            with isolated_preferences() as custom_global:
+                custom_global.set_thread_palette("isacord_polyester")
+                legacy_data = state.to_dict()
+                legacy_data["properties"].pop("embroidery_thread_palette", None)
+                self.assertEqual(
+                    State.from_dict(legacy_data).thread_palette, DEFAULT_THREAD_PALETTE_ID
+                )
+
+            # Removing a custom palette while a project references it falls back cleanly
+            # during StitchPlanCache planning and State.export_to_embroidery.
+            with tempfile.TemporaryDirectory() as tmpdir:
+                gpl_path = Path(tmpdir) / "temp_custom.gpl"
+                gpl_path.write_text(
+                    "GIMP Palette\nName: Temp Studio\n255 255 255 Pure White TS-1\n",
+                    encoding="utf-8",
+                )
+                with isolated_preferences() as fake_prefs:
+                    custom = fake_prefs.import_custom_palette(str(gpl_path))
+                    proj_state = State()
+                    img_c = QImage(2, 2, QImage.Format.Format_ARGB32)
+                    img_c.fill(QColor("#ffffff"))
+                    layer_c = Layer(img_c)
+                    layer_c.properties = LayerProperties(
+                        position=(10.0, 10.0), pixel_size=(2.5, 2.5)
+                    )
+                    layer_c.create_partitions(QColor(0, 0, 0, 0))
+                    proj_state.add_layer(layer_c)
+                    proj_state.thread_palette = custom.palette_id
+
+                    cache_c = StitchPlanCache(proj_state)
+                    try:
+                        custom_plan = cache_c.ensure_up_to_date(proj_state)
+                        self.assertEqual(custom_plan.blocks[0].thread.brand, "Temp Studio")
+
+                        fake_prefs.remove_custom_palette(custom.palette_id)
+                        fallback_plan = cache_c.request_plan(proj_state, allow_async=False)
+                        self.assertIsNotNone(fallback_plan)
+                        self.assertEqual(fallback_plan.blocks[0].thread.brand, "Brother")
+
+                        out_pes = os.path.join(tmpdir, "fallback.pes")
+                        exported_plan = proj_state.export_to_embroidery(
+                            out_pes, snap_to_pec=True, remember_settings=False
+                        )
+                        self.assertEqual(exported_plan.blocks[0].thread.brand, "Brother")
+                    finally:
+                        cache_c.cleanup()
 
             # Missing custom palette in project degrades gracefully to brother_pec.
             broken_data = state.to_dict()
@@ -452,8 +568,6 @@ class TestStateCacheExporterReportAndMcp(unittest.TestCase):
                 self.assertEqual(summary["blocks"][0]["thread_brand"], "Isacord")
                 self.assertEqual(summary["blocks"][0]["thread_catalog_number"], "0015")
 
-                from concurrent.futures import Future
-
                 fut: Future = Future()
                 out_pes = os.path.join(tmpdir, "mcp_floriani.pes")
                 win._on_mcp_export_embroidery(
@@ -463,13 +577,106 @@ class TestStateCacheExporterReportAndMcp(unittest.TestCase):
                 self.assertTrue(result["success"])
                 self.assertEqual(result["thread_palette"], "floriani_polyester")
                 self.assertEqual(pystitch.read(out_pes).threadlist[0].brand, "Floriani")
+
+                # Removing an active custom palette falls back cleanly in MCP export too.
+                custom_pal = fake_prefs.import_custom_palette(str(gpl_path))
+                win.state.thread_palette = custom_pal.palette_id
+                fake_prefs.remove_custom_palette(custom_pal.palette_id)
+                fut_fb: Future = Future()
+                out_fb = os.path.join(tmpdir, "mcp_fallback.pes")
+                win._on_mcp_export_embroidery(out_fb, "design_center", True, fut_fb)
+                res_fb = fut_fb.result(timeout=5)
+                self.assertTrue(res_fb["success"])
+                self.assertEqual(res_fb["thread_palette"], DEFAULT_THREAD_PALETTE_ID)
+                self.assertEqual(pystitch.read(out_fb).threadlist[0].brand, "Brother")
             finally:
                 if win.state is not None:
                     win.state.undo_stack.setClean()
                 win.close()
 
-        # Verify thread_palette_ui helper rejects bad .gpl cleanly without crashing.
-        self.assertTrue(hasattr(thread_palette_ui, "prompt_import_gpl_palette"))
+        # Verify thread_palette_ui helper handles cancel and rejects invalid .gpl cleanly.
+        with isolated_preferences() as fake_prefs, tempfile.TemporaryDirectory() as tmpdir:
+            parent = QWidget()
+            try:
+                with patch.object(
+                    QFileDialog,
+                    "getOpenFileName",
+                    autospec=True,
+                    return_value=("", ""),
+                ):
+                    self.assertIsNone(
+                        thread_palette_ui.prompt_import_gpl_palette(parent, fake_prefs)
+                    )
+
+                bad_gpl = Path(tmpdir) / "bad.gpl"
+                bad_gpl.write_text("Not a palette\n", encoding="utf-8")
+                with (
+                    patch.object(
+                        QFileDialog,
+                        "getOpenFileName",
+                        autospec=True,
+                        return_value=(str(bad_gpl), ""),
+                    ),
+                    patch.object(QMessageBox, "warning", autospec=True) as mock_warn,
+                ):
+                    self.assertIsNone(
+                        thread_palette_ui.prompt_import_gpl_palette(parent, fake_prefs)
+                    )
+                mock_warn.assert_called_once()
+            finally:
+                parent.close()
+
+    def test_inspector_and_player_format_catalog_labels(self):
+        with_catalog = ThreadSpec(
+            "#ffffff", (255, 255, 255), "White", "0015", "Isacord", "Polyester"
+        )
+        without_catalog = ThreadSpec("#112233", (17, 34, 51), "Custom Blue", None, None, None)
+        plan = StitchPlan(
+            hoop_size_mm=(100.0, 100.0),
+            blocks=[
+                ColorBlock(
+                    color_hex="#ffffff",
+                    thread=with_catalog,
+                    runs=[
+                        StitchRun(
+                            stitches=[
+                                Stitch(0.0, 0.0, StitchCommand.STITCH),
+                                Stitch(5.0, 0.0, StitchCommand.STITCH),
+                            ]
+                        )
+                    ],
+                ),
+                ColorBlock(
+                    color_hex="#112233",
+                    thread=without_catalog,
+                    runs=[
+                        StitchRun(
+                            stitches=[
+                                Stitch(10.0, 0.0, StitchCommand.STITCH),
+                                Stitch(15.0, 0.0, StitchCommand.STITCH),
+                            ]
+                        )
+                    ],
+                ),
+            ],
+        )
+
+        hit_with = inspect_stitch_at(plan, 2.5, 0.0, max_distance_mm=1.0)
+        self.assertIsNotNone(hit_with)
+        self.assertEqual(hit_with.thread_catalog, "Isacord #0015 (Polyester)")
+
+        hit_without = inspect_stitch_at(plan, 12.5, 0.0, max_distance_mm=1.0)
+        self.assertIsNotNone(hit_without)
+        self.assertEqual(hit_without.thread_catalog, "")
+
+        player = StitchPlayerWidget()
+        try:
+            player.set_plan(plan)
+            self.assertIn("Isacord #0015 (Polyester)", player._swatch_label.toolTip())
+            player.seek(3)
+            self.assertEqual(player._swatch_label.toolTip(), "Custom Blue (#112233)")
+        finally:
+            player.close()
 
 
 if __name__ == "__main__":

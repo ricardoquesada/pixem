@@ -302,11 +302,6 @@ def _paint_mm_viewport(
     painter.restore()
 
 
-def _format_thread_catalog_line(block: ColorBlock) -> str:
-    """Format thread brand, catalog number, and chart cleanly for Color Sequence rows."""
-    return format_thread_catalog(block.thread)
-
-
 def _effective_overlap_mm(
     requested_overlap_mm: float, usable_size_mm: tuple[float, float]
 ) -> float:
@@ -1313,7 +1308,7 @@ class EmbroideryReportRenderer:
         _draw_text_box(
             painter,
             geom.rect_px(info_x, row_y_mm + 8.5, info_w, 5.5),
-            _format_thread_catalog_line(entry.block),
+            format_thread_catalog(entry.block.thread),
             point_size=7.8,
             color=QColor("#374151"),
         )

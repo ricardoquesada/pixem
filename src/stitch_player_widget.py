@@ -396,10 +396,9 @@ class StitchPlayerWidget(QFrame):
                 if count <= 0:
                     continue
                 thread_name = block.thread.name if block.thread.name else block.color_hex.upper()
-                thread_catalog = (
-                    format_thread_catalog(block.thread)
-                    if (block.thread.catalog_number or "").strip()
-                    else ""
+                thread_catalog = format_thread_catalog(
+                    block.thread,
+                    require_catalog_number=True,
                 )
                 segments.append(
                     _ColorBlockSegment(

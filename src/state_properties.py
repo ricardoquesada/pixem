@@ -61,12 +61,3 @@ class StateProperties:
     embroidery_origin_mode: str = "design_center"
     embroidery_snap_to_pec: bool = False
     embroidery_thread_palette: str = DEFAULT_THREAD_PALETTE_ID
-
-    @property
-    def embroidery_snap_to_palette(self) -> bool:
-        """Whether machine export quantizes colors to the active thread palette."""
-        return self.embroidery_snap_to_pec
-
-    @embroidery_snap_to_palette.setter
-    def embroidery_snap_to_palette(self, value: bool) -> None:
-        self.embroidery_snap_to_pec = bool(value)

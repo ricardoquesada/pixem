@@ -88,9 +88,7 @@ class State(QObject):
         super().__init__()
         self._project_filename: str | None = None
         prefs = get_global_preferences()
-        default_palette = resolve_thread_palette_id(
-            getattr(prefs, "get_thread_palette", lambda: DEFAULT_THREAD_PALETTE_ID)()
-        )
+        default_palette = resolve_thread_palette_id(prefs.get_thread_palette())
         self._properties = StateProperties(
             hoop_size=prefs.get_hoop_size(),
             zoom_factor=1.0,
@@ -127,6 +125,7 @@ class State(QObject):
             raise TypeError(f"Expected layers mapping, got {type(dict_layers).__name__}")
 
         state = cls()
+        state._properties.embroidery_thread_palette = DEFAULT_THREAD_PALETTE_ID
         for key, value in dict_layers.items():
             layer = Layer.from_dict(value)
             state._layers[layer.uuid] = layer
@@ -310,7 +309,7 @@ class State(QObject):
         effective_palette = (
             thread_palette
             if thread_palette is not None
-            else self._properties.embroidery_thread_palette
+            else resolve_thread_palette_id(self._properties.embroidery_thread_palette)
         )
         plan = stitch_plan
         if plan is None:

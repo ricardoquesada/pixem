@@ -19,7 +19,6 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from types import MappingProxyType
-from typing import Self
 
 from coloraide import Color
 
@@ -211,7 +210,7 @@ class ThreadMatcher:
         return self._chart
 
     @classmethod
-    def from_palette(cls, palette_id: str) -> Self:
+    def from_palette(cls, palette_id: str) -> "ThreadMatcher":
         """Returns a cached ``ThreadMatcher`` for a registered thread palette.
 
         Args:
@@ -223,7 +222,7 @@ class ThreadMatcher:
         Raises:
             ValueError: If ``palette_id`` is not registered.
         """
-        return get_thread_matcher(palette_id)  # type: ignore[return-value]
+        return get_thread_matcher(palette_id)
 
     def _lookup_cached(self, norm_hex: str) -> ThreadSpec:
         """Return the closest chart ``ThreadSpec`` for a normalized hex string."""
@@ -359,18 +358,29 @@ _CUSTOM_PALETTES: dict[str, ThreadPalette] = {}
 _MATCHER_CACHE: dict[str, ThreadMatcher] = {}
 
 
-def format_thread_catalog(thread: ThreadSpec) -> str:
+def format_thread_catalog(
+    thread: ThreadSpec,
+    *,
+    require_catalog_number: bool = False,
+) -> str:
     """Formats thread brand, catalog number, and chart cleanly for UI and reports.
 
     Args:
         thread: Source ``ThreadSpec`` metadata.
+        require_catalog_number: When True, return an empty string if
+            ``thread.catalog_number`` is missing or blank.
 
     Returns:
-        Compact human-readable catalog string (e.g., ``"Isacord #0015 (Polyester)"``).
+        Compact human-readable catalog string (e.g., ``"Isacord #0015 (Polyester)"``),
+        or ``""`` when ``require_catalog_number`` is True and no catalog number
+        is set.
     """
     brand = (thread.brand or "").strip()
     catalog = (thread.catalog_number or "").strip()
     chart = (thread.chart or "").strip()
+
+    if require_catalog_number and not catalog:
+        return ""
 
     if brand and catalog:
         base = f"{brand} #{catalog}"
@@ -444,7 +454,7 @@ def parse_gpl_palette(
         ValueError: If the file lacks a valid ``GIMP Palette`` header, contains
             invalid RGB channels, or yields zero color entries.
     """
-    lines = text.splitlines()
+    lines = text.lstrip("\ufeff").splitlines()
     first_non_empty = next((line.strip() for line in lines if line.strip()), "")
     if not first_non_empty.lower().startswith("gimp palette"):
         raise ValueError("Invalid .gpl palette: missing 'GIMP Palette' header.")
@@ -547,7 +557,7 @@ def load_gpl_palette(
         ValueError: If the file contents are not a valid ``.gpl`` palette.
     """
     path = Path(filepath)
-    with open(path, encoding="utf-8", errors="replace") as handle:
+    with open(path, encoding="utf-8-sig", errors="replace") as handle:
         text = handle.read()
     return parse_gpl_palette(
         text,
@@ -619,7 +629,15 @@ def has_thread_palette(palette_id: str) -> bool:
 
 
 def resolve_thread_palette_id(palette_id: str | None) -> str:
-    """Returns ``palette_id`` if registered, otherwise ``DEFAULT_THREAD_PALETTE_ID``."""
+    """Resolves a thread palette identifier against the active registry.
+
+    Args:
+        palette_id: Candidate palette identifier, or ``None``.
+
+    Returns:
+        ``palette_id`` if registered; otherwise ``DEFAULT_THREAD_PALETTE_ID``
+        (including when ``palette_id`` is ``None`` or unknown).
+    """
     if isinstance(palette_id, str) and has_thread_palette(palette_id):
         return palette_id
     return DEFAULT_THREAD_PALETTE_ID
@@ -638,10 +656,12 @@ def get_thread_palette(palette_id: str = DEFAULT_THREAD_PALETTE_ID) -> ThreadPal
         ValueError: If ``palette_id`` is not registered.
     """
     with _REGISTRY_LOCK:
-        if palette_id in _CUSTOM_PALETTES:
-            return _CUSTOM_PALETTES[palette_id]
-        if palette_id in _BUILTIN_PALETTE_CACHE:
-            return _BUILTIN_PALETTE_CACHE[palette_id]
+        custom_palette = _CUSTOM_PALETTES.get(palette_id)
+        if custom_palette is not None:
+            return custom_palette
+        cached_builtin = _BUILTIN_PALETTE_CACHE.get(palette_id)
+        if cached_builtin is not None:
+            return cached_builtin
         if palette_id not in _BUILTIN_PALETTE_INFO_BY_ID:
             raise ValueError(f"Unknown thread palette: {palette_id!r}")
         palette = _load_builtin_palette(palette_id)
