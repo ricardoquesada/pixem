@@ -520,7 +520,7 @@ class TestUxWorkflowsIntegration(unittest.TestCase):
             good_mime = QMimeData()
             good_mime.setUrls([QUrl.fromLocalFile(png_path)])
             drag_ev = QDragEnterEvent(
-                QPoint(200, 200),
+                QPointF(200, 200),
                 Qt.DropAction.CopyAction,
                 good_mime,
                 Qt.MouseButton.LeftButton,

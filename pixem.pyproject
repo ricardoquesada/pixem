@@ -18,6 +18,7 @@
         "src/embroidery_export_dialog.py",
         "src/export_svg.py",
         "src/font_dialog.py",
+        "src/image_import_dialog.py",
         "src/image_parser.py",
         "src/image_utils.py",
         "src/layer.py",
@@ -49,6 +50,7 @@
         "src/stitch_inspector.py",
         "src/stitch_player_widget.py",
         "src/stitch_rendering.py",
+        "src/thread_palette_ui.py",
         "src/undo_commands.py",
         "src/viewport_zoom.py",
         "src/welcome_widget.py"
