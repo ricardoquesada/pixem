@@ -13,7 +13,16 @@ from collections.abc import Callable
 from pathlib import Path as FilePath
 from typing import TYPE_CHECKING, override
 
-from PySide6.QtCore import QMimeData, QObject, QPointF, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtCore import (
+    QCoreApplication,
+    QMimeData,
+    QObject,
+    QPointF,
+    QRunnable,
+    Qt,
+    QThreadPool,
+    Signal,
+)
 from PySide6.QtGui import QColor, QDropEvent, QImage
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
@@ -150,7 +159,9 @@ class ProjectIOController:
         if existing_idx is not None:
             win._tab_widget.setCurrentIndex(existing_idx)
             win.statusBar().showMessage(
-                win.tr("Switched to already open project {}").format(os.path.basename(filename)),
+                QCoreApplication.translate(
+                    "MainWindow", "Switched to already open project {}"
+                ).format(os.path.basename(filename)),
                 3000,
             )
             return
@@ -161,8 +172,10 @@ class ProjectIOController:
                 logger.warning("Failed to load state from filename %s", filename)
                 QMessageBox.warning(
                     win,
-                    win.tr("Error loading project"),
-                    win.tr("Failed to load project from {}").format(filename),
+                    QCoreApplication.translate("MainWindow", "Error loading project"),
+                    QCoreApplication.translate(
+                        "MainWindow", "Failed to load project from {}"
+                    ).format(filename),
                 )
                 return
             win._create_document(state, filename)
@@ -171,8 +184,10 @@ class ProjectIOController:
             logger.exception("Failed to load project from %s", filename)
             QMessageBox.warning(
                 win,
-                win.tr("Error loading project"),
-                win.tr("Failed to load project from {}").format(filename),
+                QCoreApplication.translate("MainWindow", "Error loading project"),
+                QCoreApplication.translate("MainWindow", "Failed to load project from {}").format(
+                    filename
+                ),
             )
             return
 
@@ -193,8 +208,10 @@ class ProjectIOController:
             logger.warning("Could not open image file: %s", filename)
             QMessageBox.warning(
                 win,
-                win.tr("Error"),
-                win.tr("Could not open image file: {}").format(filename),
+                QCoreApplication.translate("MainWindow", "Error"),
+                QCoreApplication.translate("MainWindow", "Could not open image file: {}").format(
+                    filename
+                ),
             )
             return None
 
@@ -282,11 +299,12 @@ class ProjectIOController:
         start_dir = self.resolve_file_dialog_dir()
         filename, _ = QFileDialog.getOpenFileName(
             win,
-            win.tr("Open File"),
+            QCoreApplication.translate("MainWindow", "Open File"),
             start_dir,
-            win.tr(
+            QCoreApplication.translate(
+                "MainWindow",
                 "All Supported Files (*.pixemproj *.png *.jpg *.jpeg *.bmp *.webp *.gif);;"
-                "Pixem project (*.pixemproj);;All files (*)"
+                "Pixem project (*.pixemproj);;All files (*)",
             ),
             options=options,
         )
@@ -310,8 +328,10 @@ class ProjectIOController:
             win = self._window
             QMessageBox.critical(
                 win,
-                win.tr("Error"),
-                win.tr("Could not save project to {}").format(filename),
+                QCoreApplication.translate("MainWindow", "Error"),
+                QCoreApplication.translate("MainWindow", "Could not save project to {}").format(
+                    filename
+                ),
             )
             return False
         return True
@@ -325,9 +345,9 @@ class ProjectIOController:
         )
         filename, _ = QFileDialog.getSaveFileName(
             win,
-            win.tr("Save Project"),
+            QCoreApplication.translate("MainWindow", "Save Project"),
             start_dir,
-            win.tr("Pixem files (*.pixemproj);;All files (*)"),
+            QCoreApplication.translate("MainWindow", "Pixem files (*.pixemproj);;All files (*)"),
         )
         if not filename:
             return False
@@ -338,8 +358,10 @@ class ProjectIOController:
         if not doc.state.save_to_filename(filename):
             QMessageBox.critical(
                 win,
-                win.tr("Error"),
-                win.tr("Could not save project to {}").format(filename),
+                QCoreApplication.translate("MainWindow", "Error"),
+                QCoreApplication.translate("MainWindow", "Could not save project to {}").format(
+                    filename
+                ),
             )
             return False
 
@@ -400,18 +422,25 @@ class ProjectIOController:
                 snap_to_pec=snap_to_pec,
                 thread_palette=thread_palette,
             )
-            win.statusBar().showMessage(win.tr("Exported embroidery to {}").format(filename), 5000)
+            win.statusBar().showMessage(
+                QCoreApplication.translate("MainWindow", "Exported embroidery to {}").format(
+                    filename
+                ),
+                5000,
+            )
         except (EmbroideryExportError, ValueError) as exc:
             QMessageBox.warning(
                 win,
-                win.tr("Embroidery Export Failed"),
+                QCoreApplication.translate("MainWindow", "Embroidery Export Failed"),
                 str(exc),
             )
         except OSError as exc:
             QMessageBox.critical(
                 win,
-                win.tr("Embroidery Export Error"),
-                win.tr("Could not write embroidery file:\n{}").format(exc),
+                QCoreApplication.translate("MainWindow", "Embroidery Export Error"),
+                QCoreApplication.translate(
+                    "MainWindow", "Could not write embroidery file:\n{}"
+                ).format(exc),
             )
 
     def prompt_embroidery_export_filename(self, current_path: str | None) -> str:
@@ -444,12 +473,12 @@ class ProjectIOController:
         format_filters.extend(
             f"{label} ({glob})" for _ext, label, glob in SUPPORTED_MACHINE_FORMATS
         )
-        format_filters.append(win.tr("All files (*)"))
+        format_filters.append(QCoreApplication.translate("MainWindow", "All files (*)"))
         filter_str = ";;".join(format_filters)
 
         filename, selected_filter = QFileDialog.getSaveFileName(
             win,
-            win.tr("Export Embroidery"),
+            QCoreApplication.translate("MainWindow", "Export Embroidery"),
             suggested,
             filter_str,
             format_filters[0],
@@ -479,9 +508,9 @@ class ProjectIOController:
                 fullpath_svg = "export.svg"
         filename, _ = QFileDialog.getSaveFileName(
             win,
-            win.tr("Export Legacy Ink/Stitch SVG (Temporary)"),
+            QCoreApplication.translate("MainWindow", "Export Legacy Ink/Stitch SVG (Temporary)"),
             fullpath_svg,
-            win.tr("SVG (*.svg);;All files (*)"),
+            QCoreApplication.translate("MainWindow", "SVG (*.svg);;All files (*)"),
             "SVG (*.svg)",
         )
         if filename:
@@ -491,8 +520,10 @@ class ProjectIOController:
             if not state.export_to_svg(filename):
                 QMessageBox.critical(
                     win,
-                    win.tr("Export Error"),
-                    win.tr("Could not write SVG file:\n{}").format(filename),
+                    QCoreApplication.translate("MainWindow", "Export Error"),
+                    QCoreApplication.translate(
+                        "MainWindow", "Could not write SVG file:\n{}"
+                    ).format(filename),
                 )
 
     def export_to_png_as(self) -> None:
@@ -513,9 +544,9 @@ class ProjectIOController:
         fullpath_png = f"{base}.png"
         filename, _ = QFileDialog.getSaveFileName(
             win,
-            win.tr("Export Project"),
+            QCoreApplication.translate("MainWindow", "Export Project"),
             fullpath_png,
-            win.tr("PNG (*.png);;All files (*)"),
+            QCoreApplication.translate("MainWindow", "PNG (*.png);;All files (*)"),
             "PNG (*.png)",
         )
         if not filename:
@@ -524,8 +555,8 @@ class ProjectIOController:
         if image is None or image.isNull():
             QMessageBox.warning(
                 win,
-                win.tr("Export Error"),
-                win.tr("Failed to render canvas to PNG image."),
+                QCoreApplication.translate("MainWindow", "Export Error"),
+                QCoreApplication.translate("MainWindow", "Failed to render canvas to PNG image."),
             )
             return
         _, ext = os.path.splitext(filename)
@@ -534,11 +565,15 @@ class ProjectIOController:
         if not state.export_to_png(filename, image):
             QMessageBox.critical(
                 win,
-                win.tr("Export Error"),
-                win.tr("Could not write PNG file:\n{}").format(filename),
+                QCoreApplication.translate("MainWindow", "Export Error"),
+                QCoreApplication.translate("MainWindow", "Could not write PNG file:\n{}").format(
+                    filename
+                ),
             )
             return
-        win.statusBar().showMessage(win.tr("Exported PNG to {}").format(filename), 5000)
+        win.statusBar().showMessage(
+            QCoreApplication.translate("MainWindow", "Exported PNG to {}").format(filename), 5000
+        )
 
     def handle_drop_event(self, event: QDropEvent) -> None:
         """Handles dropped project and image files onto ``MainWindow``."""
@@ -633,7 +668,7 @@ class ProjectIOController:
     ) -> None:
         """Segments ``layer`` partitions off the GUI thread and delivers ``callback`` on finish."""
         win = self._window
-        win.statusBar().showMessage(win.tr("Analyzing image..."))
+        win.statusBar().showMessage(QCoreApplication.translate("MainWindow", "Analyzing image..."))
         win.setEnabled(False)
 
         worker = ParseImageWorker(layer.image, background_color)
@@ -649,7 +684,9 @@ class ProjectIOController:
 
         def on_error(err: str) -> None:
             self._finish_worker(worker)
-            win.statusBar().showMessage(win.tr("Error analyzing image: ") + str(err), 5000)
+            win.statusBar().showMessage(
+                QCoreApplication.translate("MainWindow", "Error analyzing image: ") + str(err), 5000
+            )
             if error_callback is not None:
                 error_callback(str(err))
 

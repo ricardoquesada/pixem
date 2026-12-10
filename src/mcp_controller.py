@@ -11,6 +11,7 @@ from concurrent.futures import Future
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 
+from PySide6.QtCore import QCoreApplication
 from PySide6.QtGui import QColor, QImageReader
 from PySide6.QtWidgets import QMessageBox
 
@@ -193,7 +194,11 @@ class McpCommandController:
     def on_server_error(self, message: str) -> None:
         """Clears thread handle and displays an error dialog when MCP server startup fails."""
         self.server_thread = None
-        QMessageBox.warning(self._window, self._window.tr("MCP Server Error"), message)
+        QMessageBox.warning(
+            self._window,
+            QCoreApplication.translate("MainWindow", "MCP Server Error"),
+            message,
+        )
 
     def setup_bridge(self, bridge: McpBridge) -> None:
         """Connects ``MainWindow`` MCP slots to signals emitted by ``bridge``."""

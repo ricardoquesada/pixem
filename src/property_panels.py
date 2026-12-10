@@ -9,7 +9,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QObject, Qt
+from PySide6.QtCore import QCoreApplication, QObject, Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -74,26 +74,33 @@ class LayerPropertyPanel:
 
         self.name_edit = QLineEdit()
         self.name_edit.editingFinished.connect(self._on_name_edited)
-        self.layout.addRow(window.tr("Name:"), self.name_edit)
+        self.layout.addRow(QCoreApplication.translate("MainWindow", "Name:"), self.name_edit)
 
         self.position_x_spinbox = QDoubleSpinBox()
         self.position_x_spinbox.setRange(-5000.0, 5000.0)
         self.position_x_spinbox.setKeyboardTracking(False)
         self.position_x_spinbox.valueChanged.connect(self._on_position_edited)
-        self.layout.addRow(window.tr("Position X (mm):"), self.position_x_spinbox)
+        self.layout.addRow(
+            QCoreApplication.translate("MainWindow", "Position X (mm):"), self.position_x_spinbox
+        )
 
         self.position_y_spinbox = QDoubleSpinBox()
         self.position_y_spinbox.setRange(-5000.0, 5000.0)
         self.position_y_spinbox.setKeyboardTracking(False)
         self.position_y_spinbox.valueChanged.connect(self._on_position_edited)
-        self.layout.addRow(window.tr("Position Y (mm):"), self.position_y_spinbox)
+        self.layout.addRow(
+            QCoreApplication.translate("MainWindow", "Position Y (mm):"), self.position_y_spinbox
+        )
 
         self.pixel_aspect_ratio_combo = QComboBox()
         self.pixel_aspect_ratio_combo.addItems(["Square", "VGA / NTSC", "PAL-N", "Freeform"])
         self.pixel_aspect_ratio_combo.currentIndexChanged.connect(
             self.on_pixel_aspect_ratio_changed
         )
-        self.layout.addRow(window.tr("Pixel Aspect Ratio:"), self.pixel_aspect_ratio_combo)
+        self.layout.addRow(
+            QCoreApplication.translate("MainWindow", "Pixel Aspect Ratio:"),
+            self.pixel_aspect_ratio_combo,
+        )
 
         self.pixel_width_spinbox = QDoubleSpinBox()
         self.pixel_width_spinbox.setDecimals(2)
@@ -101,7 +108,9 @@ class LayerPropertyPanel:
         self.pixel_width_spinbox.setRange(0.1, 100.0)
         self.pixel_width_spinbox.setKeyboardTracking(False)
         self.pixel_width_spinbox.valueChanged.connect(self.on_pixel_width_changed)
-        self.layout.addRow(window.tr("Pixel Width (mm):"), self.pixel_width_spinbox)
+        self.layout.addRow(
+            QCoreApplication.translate("MainWindow", "Pixel Width (mm):"), self.pixel_width_spinbox
+        )
 
         self.pixel_height_spinbox = QDoubleSpinBox()
         self.pixel_height_spinbox.setDecimals(2)
@@ -109,7 +118,10 @@ class LayerPropertyPanel:
         self.pixel_height_spinbox.setRange(0.1, 100.0)
         self.pixel_height_spinbox.setKeyboardTracking(False)
         self.pixel_height_spinbox.valueChanged.connect(self._on_pixel_size_edited)
-        self.layout.addRow(window.tr("Pixel Height (mm):"), self.pixel_height_spinbox)
+        self.layout.addRow(
+            QCoreApplication.translate("MainWindow", "Pixel Height (mm):"),
+            self.pixel_height_spinbox,
+        )
 
         self.layer_width_spinbox = QDoubleSpinBox()
         self.layer_width_spinbox.setDecimals(1)
@@ -129,7 +141,7 @@ class LayerPropertyPanel:
         size_hbox.addWidget(self.layer_width_spinbox)
         size_hbox.addWidget(QLabel("×"))
         size_hbox.addWidget(self.layer_height_spinbox)
-        self.layout.addRow(window.tr("Size (mm):"), size_hbox)
+        self.layout.addRow(QCoreApplication.translate("MainWindow", "Size (mm):"), size_hbox)
 
         self.rotation_slider = QSlider(Qt.Orientation.Horizontal)
         self.rotation_slider.setRange(0, 360)
@@ -145,11 +157,13 @@ class LayerPropertyPanel:
         rot_hbox = QHBoxLayout()
         rot_hbox.addWidget(self.rotation_spinbox)
         rot_hbox.addWidget(self.rotation_slider)
-        self.layout.addRow(window.tr("Rotation:"), rot_hbox)
+        self.layout.addRow(QCoreApplication.translate("MainWindow", "Rotation:"), rot_hbox)
 
         self.visible_checkbox = QCheckBox()
         self.visible_checkbox.stateChanged.connect(self._on_visible_edited)
-        self.layout.addRow(window.tr("Visible:"), self.visible_checkbox)
+        self.layout.addRow(
+            QCoreApplication.translate("MainWindow", "Visible:"), self.visible_checkbox
+        )
 
         self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
         self.opacity_slider.setRange(0, 100)
@@ -166,9 +180,11 @@ class LayerPropertyPanel:
         opacity_hbox = QHBoxLayout()
         opacity_hbox.addWidget(self.opacity_spinbox)
         opacity_hbox.addWidget(self.opacity_slider)
-        self.layout.addRow(window.tr("Opacity:"), opacity_hbox)
+        self.layout.addRow(QCoreApplication.translate("MainWindow", "Opacity:"), opacity_hbox)
 
-        self.dock = QDockWidget(window.tr("Layer Properties"), window)
+        self.dock = QDockWidget(
+            QCoreApplication.translate("MainWindow", "Layer Properties"), window
+        )
         self.dock.setObjectName("property_dock")
         self.dock.setWidget(self.editor)
         window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock)
@@ -364,33 +380,41 @@ class EmbroideryParamsPanel:
         self.layout = QFormLayout(self.editor)
 
         self.pull_compensation_spinbox = QDoubleSpinBox()
-        self.layout.addRow(window.tr("Pull Compensation (mm):"), self.pull_compensation_spinbox)
+        self.layout.addRow(
+            QCoreApplication.translate("MainWindow", "Pull Compensation (mm):"),
+            self.pull_compensation_spinbox,
+        )
 
         self.max_stitch_length_spinbox = QDoubleSpinBox()
-        self.layout.addRow(window.tr("Max Stitch Length (mm):"), self.max_stitch_length_spinbox)
+        self.layout.addRow(
+            QCoreApplication.translate("MainWindow", "Max Stitch Length (mm):"),
+            self.max_stitch_length_spinbox,
+        )
 
         self.min_jump_stitch_length_spinbox = QDoubleSpinBox()
         self.min_jump_stitch_length_spinbox.setSingleStep(0.5)
         self.min_jump_stitch_length_spinbox.setSpecialValueText(
-            window.tr("Auto ({:.1f} mm)").format(DEFAULT_MIN_JUMP_MM)
+            QCoreApplication.translate("MainWindow", "Auto ({:.1f} mm)").format(DEFAULT_MIN_JUMP_MM)
         )
         self.min_jump_stitch_length_spinbox.setToolTip(
-            window.tr(
+            QCoreApplication.translate(
+                "MainWindow",
                 "Maximum gap (mm) sewn as a trimless jump. Gaps longer than this "
-                "add lock stitches and a thread trim. Set to 0.0 to use the default ({:.1f} mm)."
+                "add lock stitches and a thread trim. Set to 0.0 to use the default ({:.1f} mm).",
             ).format(DEFAULT_MIN_JUMP_MM)
         )
         self.layout.addRow(
-            window.tr("Min Jump Stitch Length (mm):"), self.min_jump_stitch_length_spinbox
+            QCoreApplication.translate("MainWindow", "Min Jump Stitch Length (mm):"),
+            self.min_jump_stitch_length_spinbox,
         )
 
         self.fill_method_combo = QComboBox()
         fill_items = {
-            "auto_fill": window.tr("Auto Fill"),
-            "circular_fill": window.tr("Circular Fill"),
-            "contour_fill": window.tr("Contour Fill"),
-            "legacy_fill": window.tr("Legacy Fill"),
-            "cross_stitch": window.tr("Cross Stitch (X)"),
+            "auto_fill": QCoreApplication.translate("MainWindow", "Auto Fill"),
+            "circular_fill": QCoreApplication.translate("MainWindow", "Circular Fill"),
+            "contour_fill": QCoreApplication.translate("MainWindow", "Contour Fill"),
+            "legacy_fill": QCoreApplication.translate("MainWindow", "Legacy Fill"),
+            "cross_stitch": QCoreApplication.translate("MainWindow", "Cross Stitch (X)"),
         }
         for key, label in fill_items.items():
             self.fill_method_combo.addItem(label, key)
@@ -399,31 +423,48 @@ class EmbroideryParamsPanel:
             self.fill_method_combo.setCurrentIndex(default_fill_idx)
         self.fill_method_combo.currentIndexChanged.connect(self.on_update_embroidery_property)
         self.fill_method_combo.currentIndexChanged.connect(self.update_ui_state)
-        self.layout.addRow(window.tr("Fill Method:"), self.fill_method_combo)
+        self.layout.addRow(
+            QCoreApplication.translate("MainWindow", "Fill Method:"), self.fill_method_combo
+        )
 
         self.row_spacing_spinbox = QDoubleSpinBox()
         self.row_spacing_spinbox.setSingleStep(0.05)
         self.row_spacing_spinbox.setDecimals(2)
-        self.layout.addRow(window.tr("Row Spacing (mm):"), self.row_spacing_spinbox)
+        self.layout.addRow(
+            QCoreApplication.translate("MainWindow", "Row Spacing (mm):"), self.row_spacing_spinbox
+        )
 
         self.cross_stitch_passes_spinbox = QSpinBox()
         self.cross_stitch_passes_spinbox.setSingleStep(1)
-        self.layout.addRow(window.tr("Cross-Stitch Passes:"), self.cross_stitch_passes_spinbox)
+        self.layout.addRow(
+            QCoreApplication.translate("MainWindow", "Cross-Stitch Passes:"),
+            self.cross_stitch_passes_spinbox,
+        )
 
         self.odd_angle_spinbox = QSpinBox()
-        self.layout.addRow(window.tr("Odd-Pixel Angle (degrees):"), self.odd_angle_spinbox)
+        self.layout.addRow(
+            QCoreApplication.translate("MainWindow", "Odd-Pixel Angle (degrees):"),
+            self.odd_angle_spinbox,
+        )
 
         self.even_angle_spinbox = QSpinBox()
-        self.layout.addRow(window.tr("Even-Pixel Angle (degrees):"), self.even_angle_spinbox)
+        self.layout.addRow(
+            QCoreApplication.translate("MainWindow", "Even-Pixel Angle (degrees):"),
+            self.even_angle_spinbox,
+        )
 
         self._configure_spinboxes()
 
         self.fill_underlay_checkbox = QCheckBox()
         self.fill_underlay_checkbox.setChecked(DEFAULT_FILL_PARAMS.fill_underlay)
         self.fill_underlay_checkbox.stateChanged.connect(self.on_update_embroidery_property)
-        self.layout.addRow(window.tr("Fill Underlay:"), self.fill_underlay_checkbox)
+        self.layout.addRow(
+            QCoreApplication.translate("MainWindow", "Fill Underlay:"), self.fill_underlay_checkbox
+        )
 
-        self.dock = QDockWidget(window.tr("Layer Embroidery Properties"), window)
+        self.dock = QDockWidget(
+            QCoreApplication.translate("MainWindow", "Layer Embroidery Properties"), window
+        )
         self.dock.setObjectName("layer_embroidery_dock")
         self.dock.setWidget(self.editor)
         window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock)

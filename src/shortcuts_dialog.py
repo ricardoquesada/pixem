@@ -4,7 +4,7 @@
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt, Slot
+from PySide6.QtCore import QT_TRANSLATE_NOOP, QCoreApplication, Qt, Slot
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QDialog,
@@ -46,83 +46,148 @@ class ShortcutSection:
 
 SHORTCUT_SECTIONS: tuple[ShortcutSection, ...] = (
     ShortcutSection(
-        title="File & Project",
+        title=QT_TRANSLATE_NOOP("ShortcutsDialog", "File & Project"),
         entries=(
-            ShortcutEntry("Ctrl+N", "New Project"),
-            ShortcutEntry("Ctrl+O", "Open Image or Project"),
-            ShortcutEntry("Ctrl+S", "Save Project"),
-            ShortcutEntry("Ctrl+Shift+S", "Save Project As..."),
-            ShortcutEntry("Ctrl+W", "Close Project"),
-            ShortcutEntry("Ctrl+E", "Export Embroidery..."),
-            ShortcutEntry("Ctrl+Shift+E", "Export Embroidery As..."),
-            ShortcutEntry("Ctrl+P", "Print / Report..."),
-            ShortcutEntry("Ctrl+Shift+D", "Document Properties"),
-            ShortcutEntry("Ctrl+Q", "Exit"),
+            ShortcutEntry("Ctrl+N", QT_TRANSLATE_NOOP("ShortcutsDialog", "New Project")),
+            ShortcutEntry("Ctrl+O", QT_TRANSLATE_NOOP("ShortcutsDialog", "Open Image or Project")),
+            ShortcutEntry("Ctrl+S", QT_TRANSLATE_NOOP("ShortcutsDialog", "Save Project")),
+            ShortcutEntry(
+                "Ctrl+Shift+S", QT_TRANSLATE_NOOP("ShortcutsDialog", "Save Project As...")
+            ),
+            ShortcutEntry("Ctrl+W", QT_TRANSLATE_NOOP("ShortcutsDialog", "Close Project")),
+            ShortcutEntry("Ctrl+E", QT_TRANSLATE_NOOP("ShortcutsDialog", "Export Embroidery...")),
+            ShortcutEntry(
+                "Ctrl+Shift+E", QT_TRANSLATE_NOOP("ShortcutsDialog", "Export Embroidery As...")
+            ),
+            ShortcutEntry("Ctrl+P", QT_TRANSLATE_NOOP("ShortcutsDialog", "Print / Report...")),
+            ShortcutEntry(
+                "Ctrl+Shift+D", QT_TRANSLATE_NOOP("ShortcutsDialog", "Document Properties")
+            ),
+            ShortcutEntry("Ctrl+Z", QT_TRANSLATE_NOOP("ShortcutsDialog", "Undo")),
+            ShortcutEntry("Ctrl+Shift+Z", QT_TRANSLATE_NOOP("ShortcutsDialog", "Redo")),
+            ShortcutEntry("F1", QT_TRANSLATE_NOOP("ShortcutsDialog", "Keyboard Shortcuts")),
+            ShortcutEntry("Ctrl+Q", QT_TRANSLATE_NOOP("ShortcutsDialog", "Exit")),
         ),
     ),
     ShortcutSection(
-        title="View & Navigation",
+        title=QT_TRANSLATE_NOOP("ShortcutsDialog", "View & Navigation"),
         entries=(
-            ShortcutEntry("Ctrl+1", "Pixel View"),
-            ShortcutEntry("Ctrl+2", "Realistic Stitch View"),
-            ShortcutEntry("Ctrl+3", "Technical Stitch View"),
-            ShortcutEntry("`", "Hold Quick Peek Pixel View"),
-            ShortcutEntry("Ctrl+J", "Show Jump Stitches"),
-            ShortcutEntry("Ctrl+U", "Show Faint Pixel Underlay"),
-            ShortcutEntry("Ctrl+G", "Show Grid"),
-            ShortcutEntry("Ctrl+R", "Show Rulers"),
-            ShortcutEntry("Ctrl+0", "Reset Zoom (1:1)"),
-            ShortcutEntry("Ctrl+9", "Zoom to Fit"),
-            ShortcutEntry("+ / -", "Zoom In / Zoom Out"),
-            ShortcutEntry("Space+Drag / Middle-Drag", "Pan Canvas"),
+            ShortcutEntry("Ctrl+1", QT_TRANSLATE_NOOP("ShortcutsDialog", "Pixel View")),
+            ShortcutEntry("Ctrl+2", QT_TRANSLATE_NOOP("ShortcutsDialog", "Realistic Stitch View")),
+            ShortcutEntry("Ctrl+3", QT_TRANSLATE_NOOP("ShortcutsDialog", "Technical Stitch View")),
+            ShortcutEntry("`", QT_TRANSLATE_NOOP("ShortcutsDialog", "Hold Quick Peek Pixel View")),
+            ShortcutEntry("Ctrl+J", QT_TRANSLATE_NOOP("ShortcutsDialog", "Show Jump Stitches")),
+            ShortcutEntry(
+                "Ctrl+U", QT_TRANSLATE_NOOP("ShortcutsDialog", "Show Faint Pixel Underlay")
+            ),
+            ShortcutEntry("Ctrl+G", QT_TRANSLATE_NOOP("ShortcutsDialog", "Show Grid")),
+            ShortcutEntry("Ctrl+R", QT_TRANSLATE_NOOP("ShortcutsDialog", "Show Rulers")),
+            ShortcutEntry("Ctrl+0", QT_TRANSLATE_NOOP("ShortcutsDialog", "Reset Zoom (1:1)")),
+            ShortcutEntry("Ctrl+9", QT_TRANSLATE_NOOP("ShortcutsDialog", "Zoom to Fit")),
+            ShortcutEntry("+ / -", QT_TRANSLATE_NOOP("ShortcutsDialog", "Zoom In / Zoom Out")),
+            ShortcutEntry(
+                "Space+Drag / Middle-Drag", QT_TRANSLATE_NOOP("ShortcutsDialog", "Pan Canvas")
+            ),
         ),
     ),
     ShortcutSection(
-        title="Layers & Partitions",
+        title=QT_TRANSLATE_NOOP("ShortcutsDialog", "Layers & Partitions"),
         entries=(
-            ShortcutEntry("Ctrl+I", "Add Image Layer"),
-            ShortcutEntry("Ctrl+T", "Add Text Layer"),
-            ShortcutEntry("Ctrl+D", "Duplicate Layer"),
-            ShortcutEntry("Delete / Backspace", "Delete Selected Layer or Partition"),
-            ShortcutEntry("Arrows", "Nudge Selected Layer 0.5 mm"),
-            ShortcutEntry("Shift+Arrows", "Nudge Selected Layer 5 mm"),
-            ShortcutEntry("H", "Flip Layer Horizontal"),
-            ShortcutEntry("V", "Flip Layer Vertical"),
-            ShortcutEntry("Shift+Drag", "Snap Rotation 15° / Toggle Aspect Lock"),
-            ShortcutEntry("Esc", "Cancel Active Drag / Scale / Rotate"),
-            ShortcutEntry("Ctrl+Shift+H", "Fit Layer to Hoop"),
-            ShortcutEntry("Ctrl+Alt+P", "Edit Selected Partition"),
-            ShortcutEntry("Ctrl+Shift+O", "Optimize All Partitions"),
+            ShortcutEntry("Ctrl+I", QT_TRANSLATE_NOOP("ShortcutsDialog", "Add Image Layer")),
+            ShortcutEntry("Ctrl+T", QT_TRANSLATE_NOOP("ShortcutsDialog", "Add Text Layer")),
+            ShortcutEntry("Ctrl+D", QT_TRANSLATE_NOOP("ShortcutsDialog", "Duplicate Layer")),
+            ShortcutEntry(
+                "Delete / Backspace",
+                QT_TRANSLATE_NOOP("ShortcutsDialog", "Delete Selected Layer or Partition"),
+            ),
+            ShortcutEntry(
+                "Arrows", QT_TRANSLATE_NOOP("ShortcutsDialog", "Nudge Selected Layer 0.5 mm")
+            ),
+            ShortcutEntry(
+                "Shift+Arrows", QT_TRANSLATE_NOOP("ShortcutsDialog", "Nudge Selected Layer 5 mm")
+            ),
+            ShortcutEntry("H", QT_TRANSLATE_NOOP("ShortcutsDialog", "Flip Layer Horizontal")),
+            ShortcutEntry("V", QT_TRANSLATE_NOOP("ShortcutsDialog", "Flip Layer Vertical")),
+            ShortcutEntry(
+                "Shift+Drag",
+                QT_TRANSLATE_NOOP("ShortcutsDialog", "Snap Rotation 15° / Toggle Aspect Lock"),
+            ),
+            ShortcutEntry(
+                "Esc", QT_TRANSLATE_NOOP("ShortcutsDialog", "Cancel Active Drag / Scale / Rotate")
+            ),
+            ShortcutEntry(
+                "Ctrl+Shift+H", QT_TRANSLATE_NOOP("ShortcutsDialog", "Fit Layer to Hoop")
+            ),
+            ShortcutEntry(
+                "Ctrl+Alt+P", QT_TRANSLATE_NOOP("ShortcutsDialog", "Edit Selected Partition")
+            ),
+            ShortcutEntry(
+                "Ctrl+Shift+O", QT_TRANSLATE_NOOP("ShortcutsDialog", "Optimize All Partitions")
+            ),
         ),
     ),
     ShortcutSection(
-        title="Stitch Simulator",
+        title=QT_TRANSLATE_NOOP("ShortcutsDialog", "Stitch Simulator"),
         entries=(
-            ShortcutEntry("Ctrl+Shift+P", "Toggle Stitch Simulator"),
-            ShortcutEntry("K", "Play / Pause Stitch Simulation"),
-            ShortcutEntry("J", "Slower Playback"),
-            ShortcutEntry("L", "Faster Playback"),
-            ShortcutEntry(", / .", "Step Backward / Forward 1 Stitch"),
-            ShortcutEntry("< / >", "Step Backward / Forward 10 Stitches"),
-            ShortcutEntry("[ / ]", "Previous / Next Color Stop"),
+            ShortcutEntry(
+                "Ctrl+Shift+P", QT_TRANSLATE_NOOP("ShortcutsDialog", "Toggle Stitch Simulator")
+            ),
+            ShortcutEntry(
+                "K", QT_TRANSLATE_NOOP("ShortcutsDialog", "Play / Pause Stitch Simulation")
+            ),
+            ShortcutEntry("J", QT_TRANSLATE_NOOP("ShortcutsDialog", "Slower Playback")),
+            ShortcutEntry("L", QT_TRANSLATE_NOOP("ShortcutsDialog", "Faster Playback")),
+            ShortcutEntry(
+                ", / .",
+                QT_TRANSLATE_NOOP("ShortcutsDialog", "Step Backward / Forward 1 Stitch"),
+            ),
+            ShortcutEntry(
+                "< / >",
+                QT_TRANSLATE_NOOP("ShortcutsDialog", "Step Backward / Forward 10 Stitches"),
+            ),
+            ShortcutEntry(
+                "[ / ]", QT_TRANSLATE_NOOP("ShortcutsDialog", "Previous / Next Color Stop")
+            ),
         ),
     ),
     ShortcutSection(
-        title="Pixel & Partition Editors",
+        title=QT_TRANSLATE_NOOP("ShortcutsDialog", "Pixel & Partition Editors"),
         entries=(
-            ShortcutEntry("P", "Pencil / Paint Pixels"),
-            ShortcutEntry("E", "Eraser"),
-            ShortcutEntry("I", "Eyedropper"),
-            ShortcutEntry("G", "Flood Fill"),
-            ShortcutEntry("R", "Replace Color"),
-            ShortcutEntry("A", "Auto Path"),
-            ShortcutEntry("M", "Manual Path"),
-            ShortcutEntry("S", "Select"),
-            ShortcutEntry("O", "Optimize Route"),
-            ShortcutEntry("0 / Ctrl+0", "Reset Zoom"),
-            ShortcutEntry("Ctrl+9", "Zoom to Fit"),
-            ShortcutEntry("Enter / Double-Click", "Finish Manual Path"),
-            ShortcutEntry("Right-Click", "Eyedropper / Undo Vertex / Remove"),
+            ShortcutEntry("P", QT_TRANSLATE_NOOP("ShortcutsDialog", "Pencil / Paint Pixels")),
+            ShortcutEntry("E", QT_TRANSLATE_NOOP("ShortcutsDialog", "Eraser")),
+            ShortcutEntry("I", QT_TRANSLATE_NOOP("ShortcutsDialog", "Eyedropper")),
+            ShortcutEntry("G", QT_TRANSLATE_NOOP("ShortcutsDialog", "Flood Fill")),
+            ShortcutEntry("R", QT_TRANSLATE_NOOP("ShortcutsDialog", "Replace Color")),
+            ShortcutEntry("A", QT_TRANSLATE_NOOP("ShortcutsDialog", "Auto Path")),
+            ShortcutEntry("M", QT_TRANSLATE_NOOP("ShortcutsDialog", "Manual Path")),
+            ShortcutEntry("S", QT_TRANSLATE_NOOP("ShortcutsDialog", "Select")),
+            ShortcutEntry("O", QT_TRANSLATE_NOOP("ShortcutsDialog", "Optimize Route")),
+            ShortcutEntry("0 / Ctrl+0", QT_TRANSLATE_NOOP("ShortcutsDialog", "Reset Zoom")),
+            ShortcutEntry("Ctrl+9", QT_TRANSLATE_NOOP("ShortcutsDialog", "Zoom to Fit")),
+            ShortcutEntry(
+                "Ctrl+Z / Ctrl+Shift+Z",
+                QT_TRANSLATE_NOOP("ShortcutsDialog", "Local Undo / Redo"),
+            ),
+            ShortcutEntry(
+                "Shift+Arrows",
+                QT_TRANSLATE_NOOP("ShortcutsDialog", "Adjust & Reorder Route Selection"),
+            ),
+            ShortcutEntry(
+                "Delete / Backspace",
+                QT_TRANSLATE_NOOP("ShortcutsDialog", "Delete Selected Route Shapes"),
+            ),
+            ShortcutEntry(
+                "Esc",
+                QT_TRANSLATE_NOOP("ShortcutsDialog", "Cancel Manual Path / Clear Selection"),
+            ),
+            ShortcutEntry(
+                "Enter / Double-Click",
+                QT_TRANSLATE_NOOP("ShortcutsDialog", "Finish Manual Path"),
+            ),
+            ShortcutEntry(
+                "Right-Click",
+                QT_TRANSLATE_NOOP("ShortcutsDialog", "Eyedropper / Undo Vertex / Remove"),
+            ),
         ),
     ),
 )
@@ -174,7 +239,9 @@ class ShortcutsDialog(QDialog):
         shortcut_font.setBold(True)
 
         for section in SHORTCUT_SECTIONS:
-            section_item = QTreeWidgetItem(self._tree, [self.tr(section.title), ""])
+            section_item = QTreeWidgetItem(
+                self._tree, [QCoreApplication.translate("ShortcutsDialog", section.title), ""]
+            )
             section_item.setFont(0, section_font)
             section_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
             section_item.setFirstColumnSpanned(True)
@@ -182,7 +249,10 @@ class ShortcutsDialog(QDialog):
             for entry in section.entries:
                 child = QTreeWidgetItem(
                     section_item,
-                    [entry.shortcut, self.tr(entry.action)],
+                    [
+                        entry.shortcut,
+                        QCoreApplication.translate("ShortcutsDialog", entry.action),
+                    ],
                 )
                 child.setFont(0, shortcut_font)
                 child.setFlags(Qt.ItemFlag.ItemIsEnabled)

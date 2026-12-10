@@ -11,13 +11,13 @@ from unittest.mock import patch
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "../src"))
 
-from PySide6.QtCore import QEvent, QPointF, QSizeF, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPointF, QSizeF, Qt, QTranslator
 from PySide6.QtGui import QColor, QFocusEvent, QImage, QKeyEvent, QKeySequence, QMouseEvent, QPixmap
-from PySide6.QtWidgets import QApplication, QMenu
+from PySide6.QtWidgets import QApplication, QMenu, QToolBar
 
 from canvas import Canvas, _format_transform_hud_text
 from document import Document
-from image_utils import create_toolbar_glyph_icon
+from image_utils import TOOLBAR_GLYPH_KINDS, create_toolbar_glyph_icon
 from layer import Layer, LayerProperties
 from main_window import (
     MainWindow,
@@ -25,6 +25,8 @@ from main_window import (
     _format_partition_tooltip,
 )
 from partition import Partition
+from partition_dialog import PartitionDialog
+from pixel_editor_dialog import PixelEditorDialog
 from res import rc_resources  # noqa: F401
 from shape import Path, Point, Rect
 from shortcuts_dialog import SHORTCUT_SECTIONS, ShortcutsDialog
@@ -106,24 +108,58 @@ class TestTier2UxUnits(unittest.TestCase):
         self.assertEqual(_format_partition_label(p_multi_paths), "Sky · 3 px, 2 paths")
 
     def test_toolbar_glyph_icons_and_unknown_kind(self) -> None:
-        kinds = (
-            "export",
-            "pixel_view",
-            "realistic_stitch",
-            "technical_stitch",
-            "jump_stitches",
-            "stitch_player",
-            "reorder",
-            "edit_partition",
-            "delete",
+        expected_new_kinds = frozenset(
+            {"open", "save", "add_image", "add_text", "duplicate", "undo", "redo", "zoom_reset"}
         )
-        for kind in kinds:
+        self.assertLessEqual(expected_new_kinds, TOOLBAR_GLYPH_KINDS)
+
+        for kind in sorted(TOOLBAR_GLYPH_KINDS):
             icon = create_toolbar_glyph_icon(kind)
             self.assertFalse(icon.isNull(), f"Expected non-null icon for {kind}")
             self.assertFalse(icon.pixmap(16, 16).isNull())
 
         with self.assertRaisesRegex(ValueError, "Unsupported toolbar glyph kind"):
             create_toolbar_glyph_icon("nonexistent_glyph")
+
+    def test_spanish_translations_apply_to_controllers_and_shortcuts_dialog(self) -> None:
+        app = QApplication.instance()
+        if app is None:
+            self.fail("QApplication not initialized")
+
+        translator = QTranslator()
+        self.assertTrue(translator.load(":/translations/es/pixem_es.qm"))
+        app.installTranslator(translator)
+        self.addCleanup(app.removeTranslator, translator)
+
+        self.assertEqual(
+            QCoreApplication.translate("MainWindow", "Layer Properties"),
+            "Propiedades de capa",
+        )
+        self.assertEqual(
+            QCoreApplication.translate("MainWindow", "Open File"),
+            "Abrir archivo",
+        )
+        self.assertEqual(
+            QCoreApplication.translate("MainWindow", "MCP Server Error"),
+            "Error del servidor MCP",
+        )
+
+        dialog = ShortcutsDialog()
+        self.addCleanup(dialog.close)
+        self.assertEqual(dialog._tree.topLevelItem(0).text(0), "Archivo y proyecto")
+
+        dialog._search_edit.setText("particiones")
+        visible_entries: list[tuple[str, str]] = []
+        for idx in range(dialog._tree.topLevelItemCount()):
+            section_item = dialog._tree.topLevelItem(idx)
+            if section_item.isHidden():
+                continue
+            for child_idx in range(section_item.childCount()):
+                child = section_item.child(child_idx)
+                if not child.isHidden():
+                    visible_entries.append((child.text(0), child.text(1)))
+
+        self.assertIn(("Ctrl+Shift+O", "Optimizar todas las particiones"), visible_entries)
 
     def test_shortcuts_dialog_sections_and_live_filter(self) -> None:
         self.assertEqual(len(SHORTCUT_SECTIONS), 5)
@@ -515,6 +551,30 @@ class TestTier2UxIntegration(unittest.TestCase):
         ):
             self.assertFalse(action.icon().isNull())
             self.assertTrue(bool(action.toolTip()))
+
+        sample_img = QImage(4, 4, QImage.Format.Format_ARGB32)
+        sample_img.fill(QColor("#ff0000"))
+        px_dlg = PixelEditorDialog(sample_img)
+        self.addCleanup(px_dlg.close)
+        part_dlg = PartitionDialog(sample_img, Partition([Rect(0, 0)], color="#ff0000"))
+        self.addCleanup(part_dlg.close)
+
+        toolbars: tuple[tuple[str, QToolBar | None], ...] = (
+            (win._toolbar.objectName(), win._toolbar),
+            (win._layers_dock_toolbar.objectName(), win._layers_dock_toolbar),
+            (win._partitions_dock_toolbar.objectName(), win._partitions_dock_toolbar),
+            ("PixelEditorDialog", px_dlg.findChild(QToolBar)),
+            ("PartitionDialog", part_dlg.findChild(QToolBar)),
+        )
+        for label, tb in toolbars:
+            if tb is None:
+                self.fail(f"Expected QToolBar for {label}")
+            for action in tb.actions():
+                if not action.isSeparator():
+                    self.assertFalse(
+                        action.icon().isNull(),
+                        f"Expected non-null icon for {action.text()!r} in {label}",
+                    )
 
         # Help menu contains Keyboard Shortcuts... (F1) before About.
         help_menu = None
