@@ -1,5 +1,7 @@
 # Pixem
 
+[![discord](https://img.shields.io/discord/775177861665521725.svg)](https://discord.gg/r5aMn6Cw5q)
+
 **Pixem** is a pixel-art to machine-embroidery application. It allows you to transform pixel-based designs into embroidery patterns, bridging the gap between digital art and physical textiles.
 
 📖 **User Guide & Documentation:** [https://retro.moe/pixem/](https://retro.moe/pixem/) (Installation, Guided Tutorial, Embroidery Fills, `1:1` Scale Printing, and Keyboard Shortcuts)
@@ -91,6 +93,13 @@ pre-commit autoupdate
 ```shell
 make tests
 ```
+
+## Support and Documentation
+
+- [Documentation](https://retro.moe/pixem/): Installation, Guided Tutorial, Embroidery Fills, `1:1` Scale Printing, and Keyboard Shortcuts.
+- [Support in Discord][discord]: Join the `#pixem` channel under **"Misc Projects"**.
+
+[discord]: https://discord.gg/r5aMn6Cw5q
 
 ## License
 

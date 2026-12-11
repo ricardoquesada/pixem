@@ -139,3 +139,6 @@ extra:
     - icon: fontawesome/brands/github
       link: https://github.com/ricardoquesada/pixem
       name: Pixem on GitHub
+    - icon: fontawesome/brands/discord
+      link: https://discord.gg/r5aMn6Cw5q
+      name: Pixem on Discord

@@ -133,3 +133,10 @@ flowchart LR
 ```
 
 Follow the [Guided Tutorial](tutorial.md) for a step-by-step walkthrough.
+
+---
+
+## Support
+
+- **Discord:** Join the `#pixem` channel under **Misc Projects** on [Discord](https://discord.gg/r5aMn6Cw5q) for questions, showcase, and discussion.
+- **GitHub Issues:** Report bugs or request features on [GitHub Issues](https://github.com/ricardoquesada/pixem/issues).
