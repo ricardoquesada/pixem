@@ -8,6 +8,12 @@
 
 ![Pixem Logo](src/res/logo512.png)
 
+## Screenshot
+
+![Pixem Realistic Stitch View](docs/assets/screenshot_realistic_view.png)
+
+*Realistic Stitch View showing a pixel-art design digitized into machine-embroidery stitches with hoop bounds, layer/partition panels, and live stitch telemetry. See more views in the [User Guide](https://retro.moe/pixem/#workspace-views).*
+
 ## Features
 
 - **Pixel-Art Digitizing**: Convert pixel-art layers and text into machine-embroidery stitches with five fill modes (`auto_fill`, `legacy_fill`, `contour_fill`, `circular_fill`, `cross_stitch`), pull compensation, underlay, `Crop to Content`, and custom stitch routing.
