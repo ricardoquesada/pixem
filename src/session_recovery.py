@@ -198,7 +198,7 @@ class SessionRecoveryManager:
             rec_name = f"recovery_{idx}.pixemproj"
             rec_path = self._dir / rec_name
             try:
-                saved = state.save_to_filename(str(rec_path))
+                saved = state.write_snapshot_to_filename(str(rec_path))
                 if not saved:
                     continue
             except Exception:

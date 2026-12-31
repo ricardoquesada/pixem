@@ -150,6 +150,47 @@ class TestTaskbarRecoveryAndPolishUx(unittest.TestCase):
             mgr.clear_session()
             self.assertFalse((Path(tmpdir) / "session.lock").exists())
 
+    def test_recovery_snapshot_preserves_project_filename_and_dirty_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            project_path = os.path.join(tmpdir, "pokemon-shiny-kyogre.pixemproj")
+            recovery_dir = os.path.join(tmpdir, "recovery")
+
+            state = State()
+            state.hoop_size = (5.0, 7.0)
+            state.add_layer(_make_sample_layer("Kyogre"))
+            self.assertTrue(state.save_to_filename(project_path))
+            self.assertTrue(state.undo_stack.isClean())
+
+            win = MainWindow()
+            self.addCleanup(_close_window_cleanly, win)
+            win._recovery_manager = SessionRecoveryManager(recovery_dir)
+            win._create_document(state, project_path)
+            QApplication.processEvents()
+
+            # Mutate hoop size via undoable setter, then trigger recovery snapshot.
+            state.hoop_size = (6.0, 10.0)
+            self.assertFalse(state.undo_stack.isClean())
+            win._save_recovery_snapshot()
+            QApplication.processEvents()
+
+            # Recovery snapshot must NOT overwrite project_filename, clean state, or titles.
+            self.assertEqual(state.project_filename, project_path)
+            self.assertFalse(state.undo_stack.isClean())
+            self.assertEqual(win._tab_widget.tabText(0), "pokemon-shiny-kyogre.pixemproj*")
+            self.assertEqual(win.windowTitle(), "pokemon-shiny-kyogre.pixemproj* - Pixem")
+
+            # Recovery metadata still records the real original_filename and new hoop size.
+            snap = win._recovery_manager.inspect_startup()
+            self.assertEqual(len(snap.entries), 1)
+            self.assertEqual(snap.entries[0].original_filename, project_path)
+            self.assertEqual(snap.entries[0].display_name, "pokemon-shiny-kyogre.pixemproj")
+            restored = win._recovery_manager.load_recovered_states(snap)
+            self.assertEqual(len(restored), 1)
+            restored_state, orig_name = restored[0]
+            self.assertEqual(orig_name, project_path)
+            self.assertEqual(restored_state.project_filename, project_path)
+            self.assertEqual(restored_state.hoop_size, (6.0, 10.0))
+
     def test_all_menus_and_submenus_have_no_duplicates_or_redundant_separators(self) -> None:
         win = MainWindow()
         self.addCleanup(_close_window_cleanly, win)

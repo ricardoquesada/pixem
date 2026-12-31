@@ -259,8 +259,12 @@ class State(QObject):
             logger.error("Could not load file from %s, error: %s", filename, exc)
             return None
 
-    def save_to_filename(self, filename: str | None) -> bool:
-        """Atomically serializes and writes the project to ``filename`` and marks clean.
+    def write_snapshot_to_filename(self, filename: str | None) -> bool:
+        """Atomically serializes the project to ``filename`` without mutating state.
+
+        Unlike ``save_to_filename()``, this leaves ``project_filename`` and the undo
+        stack's clean state untouched, making it safe for background crash-recovery
+        snapshots.
 
         Args:
             filename: Destination file path, or None (no-op).
@@ -268,7 +272,6 @@ class State(QObject):
         Returns:
             True if the project was written successfully, False otherwise.
         """
-        logger.info("Saving project to filename %s", filename)
         if filename is None:
             return False
 
@@ -287,6 +290,20 @@ class State(QObject):
         except Exception:
             # Boundary catch so unexpected TOML/Qt serialization errors never crash the UI.
             logger.exception("Unexpected error saving project to %s", filename)
+            return False
+        return True
+
+    def save_to_filename(self, filename: str | None) -> bool:
+        """Atomically serializes and writes the project to ``filename`` and marks clean.
+
+        Args:
+            filename: Destination file path, or None (no-op).
+
+        Returns:
+            True if the project was written successfully, False otherwise.
+        """
+        logger.info("Saving project to filename %s", filename)
+        if not self.write_snapshot_to_filename(filename):
             return False
 
         # Set project_filename before setClean() so cleanChanged slots see the new path.
