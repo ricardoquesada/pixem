@@ -34,10 +34,12 @@ from embroidery import (
     ColorBlock,
     FillParams,
     LocalLayerPlan,
+    PreFlightReport,
     StitchPlan,
     StitchPlanner,
     get_thread_matcher,
     resolve_thread_palette_id,
+    run_preflight_checks,
 )
 from layer import EmbroideryParameters, Layer
 from partition import Partition
@@ -154,6 +156,7 @@ type _ShapeSnapshot = _RectSnapshot | _PathSnapshot
 class _PartitionSnapshot:
     color: str
     route: tuple[_ShapeSnapshot, ...]
+    stop_after: bool = False
 
 
 @dataclass(frozen=True)
@@ -251,7 +254,7 @@ def _hash_partitions(partitions: Mapping[str, Partition | _PartitionSnapshot]) -
         raw_color = getattr(partition, "color", "") or ""
         color_str = raw_color.name() if hasattr(raw_color, "name") else str(raw_color)
         hasher.update(color_str.encode("utf-8"))
-        hasher.update(b"\x00")
+        hasher.update(b"\x01" if bool(getattr(partition, "stop_after", False)) else b"\x00")
         for shape in getattr(partition, "route", ()) or ():
             if hasattr(shape, "path"):
                 hasher.update(b"P")
@@ -311,6 +314,7 @@ def _snapshot_layer(layer: Layer) -> _LayerSnapshot:
         partitions_snap[str(partition_uuid)] = _PartitionSnapshot(
             color=color_str,
             route=tuple(route_snaps),
+            stop_after=bool(getattr(partition, "stop_after", False)),
         )
 
     props = layer.properties
@@ -471,6 +475,8 @@ class StitchPlanCache(QObject):
         self._tier2_total_bytes: int = 0
         self._tier2_by_layer_mode: dict[tuple[str, int], set[tuple]] = {}
         self._current_plan: StitchPlan | None = None
+        self._cached_preflight_plan: StitchPlan | None = None
+        self._cached_preflight_report: PreFlightReport | None = None
         self._layer_stitch_digests: dict[str, bytes] = {}
         self._last_world_fingerprint: tuple | None = None
         self._last_quick_header: tuple | None = None
@@ -536,6 +542,8 @@ class StitchPlanCache(QObject):
         self._tier1_cache.clear()
         self._clear_tier2_storage()
         self._current_plan = None
+        self._cached_preflight_plan = None
+        self._cached_preflight_report = None
         self._layer_stitch_digests.clear()
         self._last_world_fingerprint = None
         self._last_quick_header = None
@@ -605,12 +613,25 @@ class StitchPlanCache(QObject):
         self._tier1_cache.clear()
         self._clear_tier2_storage()
         self._current_plan = None
+        self._cached_preflight_plan = None
+        self._cached_preflight_report = None
         self._layer_stitch_digests.clear()
         self._last_world_fingerprint = None
         self._last_quick_header = None
         self._layer_world_sigs.clear()
         self._plan_dirty = True
         self._is_digitizing = False
+
+    @property
+    def preflight_report(self) -> PreFlightReport:
+        """Cached ``PreFlightReport`` for the current ``StitchPlan`` (computed lazily)."""
+        plan = self._current_plan
+        if self._cached_preflight_report is not None and self._cached_preflight_plan is plan:
+            return self._cached_preflight_report
+        report = run_preflight_checks(plan)
+        self._cached_preflight_plan = plan
+        self._cached_preflight_report = report
+        return report
 
     def get_layer_block_hash(
         self,
@@ -815,6 +836,15 @@ class StitchPlanCache(QObject):
         """Returns an O(layers) header avoiding partition BLAKE2b hashing on clean reads."""
         hoop = (round(float(state.hoop_size[0]), 6), round(float(state.hoop_size[1]), 6))
         palette_id = resolve_thread_palette_id(state.properties.embroidery_thread_palette)
+        basting = state.basting_box_config
+        basting_sig = (
+            basting.enabled,
+            round(basting.margin_mm, 4),
+            round(basting.stitch_length_mm, 4),
+            basting.color_hex,
+            bool(state.remove_overlaps),
+            round(float(state.remove_overlaps_bleed_mm), 4),
+        )
         entries = []
         for layer in state.layers:
             props = layer.properties
@@ -831,6 +861,9 @@ class StitchPlanCache(QObject):
                 ep.cross_stitch_passes,
             )
             route_len_sum = sum(len(part.route) for part in layer.partitions.values())
+            stop_flags = tuple(
+                bool(getattr(part, "stop_after", False)) for part in layer.partitions.values()
+            )
             entries.append(
                 (
                     layer.uuid,
@@ -845,10 +878,11 @@ class StitchPlanCache(QObject):
                     id(layer.partitions),
                     len(layer.partitions),
                     route_len_sum,
+                    stop_flags,
                     int(layer.image.cacheKey()),
                 )
             )
-        return (hoop, palette_id, tuple(entries))
+        return (hoop, palette_id, basting_sig, tuple(entries))
 
     def request_plan(self, state: State | None, allow_async: bool = True) -> StitchPlan | None:
         """Return the current ``StitchPlan``, computing dirty layers sync or async.
@@ -946,10 +980,19 @@ class StitchPlanCache(QObject):
                     active_fps.get(layer.uuid),
                 )
             )
+        basting = state.basting_box_config
         return (
             round(float(state.hoop_size[0]), 6),
             round(float(state.hoop_size[1]), 6),
             resolve_thread_palette_id(state.properties.embroidery_thread_palette),
+            (
+                basting.enabled,
+                round(basting.margin_mm, 4),
+                round(basting.stitch_length_mm, 4),
+                basting.color_hex,
+                bool(state.remove_overlaps),
+                round(float(state.remove_overlaps_bleed_mm), 4),
+            ),
             tuple(layer_entries),
         )
 
@@ -1063,8 +1106,13 @@ class StitchPlanCache(QObject):
             layers=state.layers,
             local_plans=local_plans,
             hoop_size_inches=state.hoop_size,
+            basting_box=state.basting_box_config,
+            remove_overlaps=state.remove_overlaps,
+            remove_overlaps_bleed_mm=state.remove_overlaps_bleed_mm,
         )
         self._current_plan = plan
+        self._cached_preflight_plan = None
+        self._cached_preflight_report = None
         self._layer_stitch_digests = compute_plan_layer_stitch_digests(plan)
         self._last_world_fingerprint = world_fp
         self._last_quick_header = self._compute_quick_header(state)
@@ -1218,5 +1266,8 @@ class StitchPlanCache(QObject):
             self._plan_dirty = True
         if flags & StatePropertyFlags.THREAD_PALETTE:
             self._sync_planner_palette(props.embroidery_thread_palette)
+            self._last_world_fingerprint = None
+            self._plan_dirty = True
+        if flags & (StatePropertyFlags.BASTING_BOX | StatePropertyFlags.REMOVE_OVERLAPS):
             self._last_world_fingerprint = None
             self._plan_dirty = True

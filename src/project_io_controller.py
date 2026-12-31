@@ -32,7 +32,12 @@ from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox, QProgressDialog
 
 import image_utils
 from document import Document
-from embroidery import SUPPORTED_MACHINE_FORMATS, EmbroideryExportError
+from embroidery import (
+    CUSTOM_FABRIC_PRESET_ID,
+    SUPPORTED_MACHINE_FORMATS,
+    EmbroideryExportError,
+    apply_fabric_preset,
+)
 from embroidery.exporter import SUPPORTED_EXTENSIONS
 from embroidery_export_dialog import EmbroideryExportOptionsDialog
 from image_import_dialog import ImageImportOptionsDialog
@@ -258,10 +263,17 @@ class ProjectIOController:
 
         prefs = self._prefs_getter()
         if interactive:
+            default_palette = (
+                win.state.thread_palette if win.state is not None else prefs.get_thread_palette()
+            )
+            default_palette = (
+                win.state.thread_palette if win.state is not None else prefs.get_thread_palette()
+            )
             dialog = ImageImportOptionsDialog(
                 raw_image,
                 filename=filename,
                 default_crop_to_content=prefs.get_crop_to_content_on_import(),
+                default_palette_id=default_palette,
                 parent=win,
             )
             try:
@@ -673,6 +685,10 @@ class ProjectIOController:
             return False
 
         layer.name = default_image_layer_name(filename, len(doc.state.layers) + 1)
+        if doc.state.fabric_preset != CUSTOM_FABRIC_PRESET_ID:
+            layer.embroidery_params = apply_fabric_preset(
+                layer.embroidery_params, doc.state.fabric_preset
+            )
         if center_pos_mm is not None:
             orig_w = layer.image.width() * layer.pixel_size.width()
             orig_h = layer.image.height() * layer.pixel_size.height()

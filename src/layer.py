@@ -117,6 +117,7 @@ class LayerProperties:
     opacity: float = 1.0
     name: str | None = None
     pixel_aspect_ratio_mode: str = "Square"
+    locked: bool = False
 
 
 EMBROIDERY_FLOAT_BOUNDS: Mapping[str, tuple[float, float]] = MappingProxyType(
@@ -277,6 +278,8 @@ class Layer:
         self._properties.opacity = max(0.0, min(1.0, float(self._properties.opacity)))
         if not isinstance(self._properties.visible, bool):
             self._properties.visible = bool(self._properties.visible)
+        if not isinstance(self._properties.locked, bool):
+            self._properties.locked = bool(self._properties.locked)
         if self._properties.name is not None and not isinstance(self._properties.name, str):
             self._properties.name = str(self._properties.name)
         if self._properties.pixel_aspect_ratio_mode not in VALID_PIXEL_ASPECT_RATIO_MODES:
@@ -379,6 +382,15 @@ class Layer:
     @visible.setter
     def visible(self, value: bool) -> None:
         self._properties.visible = value
+
+    @property
+    def locked(self) -> bool:
+        """Whether the layer is locked against accidental edits and transforms."""
+        return self._properties.locked
+
+    @locked.setter
+    def locked(self, value: bool) -> None:
+        self._properties.locked = bool(value)
 
     @property
     def opacity(self) -> float:

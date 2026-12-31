@@ -330,6 +330,133 @@ class UpdateLayerVisibleCommand(UpdateLayerPropertiesCommand):
         self.setText(f"Visible: {visible}")
 
 
+class UpdateLayerLockedCommand(UpdateLayerPropertiesCommand):
+    """Undoable command for locking or unlocking a layer."""
+
+    def __init__(
+        self,
+        state: State,
+        layer: Layer,
+        locked: bool,
+        parent: QUndoCommand | None,
+    ):
+        """Initializes the instance.
+
+        Args:
+            state: Owning project ``State``.
+            layer: Target ``Layer``.
+            locked: New lock state.
+            parent: Optional parent ``QUndoCommand``, or None.
+        """
+        properties = copy.deepcopy(layer.properties)
+        properties.locked = bool(locked)
+        super().__init__(state, layer, properties, parent)
+        action = "Lock" if locked else "Unlock"
+        self.setText(f"{action} Layer: {layer.name or layer.uuid}")
+
+
+class UnlockAllLayersCommand(QUndoCommand):
+    """Atomic undoable command unlocking all currently locked layers."""
+
+    def __init__(
+        self,
+        state: State,
+        layers: Sequence[Layer],
+        parent: QUndoCommand | None = None,
+    ):
+        """Initializes the instance."""
+        super().__init__("Unlock All Layers", parent)
+        self._state = state
+        self._snapshots: list[tuple[Layer, LayerProperties, LayerProperties]] = []
+        for layer in layers:
+            if not layer.locked:
+                continue
+            old_props = copy.deepcopy(layer.properties)
+            new_props = copy.deepcopy(layer.properties)
+            new_props.locked = False
+            self._snapshots.append((layer, old_props, new_props))
+
+    @override
+    def undo(self) -> None:
+        for layer, old_props, _new_props in reversed(self._snapshots):
+            self._state._set_layer_properties(layer, copy.deepcopy(old_props))
+
+    @override
+    def redo(self) -> None:
+        for layer, _old_props, new_props in self._snapshots:
+            self._state._set_layer_properties(layer, copy.deepcopy(new_props))
+
+
+class BatchUpdateLayerEmbroideryParamsCommand(QUndoCommand):
+    """Atomic undoable command updating embroidery parameters across multiple layers."""
+
+    def __init__(
+        self,
+        state: State,
+        updates: Sequence[tuple[Layer, EmbroideryParameters]],
+        label: str,
+        parent: QUndoCommand | None = None,
+    ):
+        """Initializes the instance.
+
+        Args:
+            state: Owning project ``State``.
+            updates: Sequence of ``(layer, new_params)`` pairs to apply atomically.
+            label: Undo history description.
+            parent: Optional parent ``QUndoCommand``, or None.
+        """
+        super().__init__(label, parent)
+        self._state = state
+        self._entries: list[tuple[Layer, EmbroideryParameters, EmbroideryParameters]] = [
+            (layer, copy.deepcopy(layer.embroidery_params), copy.deepcopy(new_params))
+            for layer, new_params in updates
+            if new_params != layer.embroidery_params
+        ]
+
+    @override
+    def undo(self) -> None:
+        for layer, old_params, _new_params in reversed(self._entries):
+            self._state._set_layer_embroidery_params(layer, copy.deepcopy(old_params))
+
+    @override
+    def redo(self) -> None:
+        for layer, _old_params, new_params in self._entries:
+            self._state._set_layer_embroidery_params(layer, copy.deepcopy(new_params))
+
+
+class TogglePartitionStopCommand(QUndoCommand):
+    """Undoable command toggling ``Partition.stop_after`` on one partition."""
+
+    def __init__(
+        self,
+        state: State,
+        layer: Layer,
+        partition: Partition,
+        stop_after: bool,
+        parent: QUndoCommand | None = None,
+    ):
+        """Initializes the instance."""
+        label = (
+            f"Add Stop After {partition.name or 'Partition'}"
+            if stop_after
+            else f"Remove Stop After {partition.name or 'Partition'}"
+        )
+        super().__init__(label, parent)
+        self._state = state
+        self._layer = layer
+        self._partition = partition
+        self._old_stop = bool(partition.stop_after)
+        self._new_stop = bool(stop_after)
+
+    @override
+    def undo(self) -> None:
+        self._state._set_partition_stop_after(self._layer, self._partition, self._old_stop)
+
+    @override
+    def redo(self) -> None:
+        self._state._set_partition_stop_after(self._layer, self._partition, self._new_stop)
+
+
 class UpdateLayerNameCommand(UpdateLayerPropertiesCommand):
     """Undoable command for renaming a layer."""
 
