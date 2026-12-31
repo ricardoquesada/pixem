@@ -331,7 +331,13 @@ class ImageImportOptionsDialog(QDialog):
         self._knockout_tolerance_spinbox = QSpinBox(options_group)
         self._knockout_tolerance_spinbox.setRange(0, 120)
         self._knockout_tolerance_spinbox.setValue(24)
-        self._knockout_tolerance_spinbox.setPrefix(self.tr("Tol: "))
+        self._knockout_tolerance_spinbox.setPrefix(self.tr("Tolerance: "))
+        self._knockout_tolerance_spinbox.setToolTip(
+            self.tr(
+                "RGB color distance tolerance for matching similar fabric shades "
+                "(0 matches only the exact picked color)."
+            )
+        )
         self._knockout_tolerance_spinbox.setEnabled(False)
         self._knockout_tolerance_spinbox.valueChanged.connect(lambda _v=24: self._refresh_preview())
         knockout_row.addWidget(self._knockout_tolerance_spinbox)
