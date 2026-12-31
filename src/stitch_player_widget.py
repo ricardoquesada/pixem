@@ -178,6 +178,9 @@ class StitchPlayerWidget(QFrame):
         ("1x", 1.0),
         ("4x", 4.0),
         ("16x", 16.0),
+        ("32x", 32.0),
+        ("64x", 64.0),
+        ("128x", 128.0),
     )
 
     stitch_limit_changed = Signal(object)  # emits int stitch count

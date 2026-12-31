@@ -587,6 +587,41 @@ def _paint_glyph_zoom_reset(painter: QPainter, fg: QColor) -> None:
     painter.drawEllipse(QRectF(7.3, 8.8, 1.4, 1.4))
 
 
+def _paint_glyph_lock(painter: QPainter, fg: QColor) -> None:
+    _set_round_stroke(painter, fg, 1.4)
+    # Padlock shackle arch
+    shackle = QPainterPath()
+    shackle.moveTo(5.2, 7.2)
+    shackle.lineTo(5.2, 5.2)
+    shackle.cubicTo(5.2, 2.8, 10.8, 2.8, 10.8, 5.2)
+    shackle.lineTo(10.8, 7.2)
+    painter.drawPath(shackle)
+    # Padlock body
+    painter.drawRoundedRect(QRectF(3.6, 7.2, 8.8, 6.4), 1.2, 1.2)
+    # Keyhole dot
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QBrush(fg))
+    painter.drawEllipse(QRectF(7.2, 9.6, 1.6, 1.6))
+
+
+def _paint_glyph_move_up(painter: QPainter, fg: QColor) -> None:
+    _set_round_stroke(painter, fg, 1.6)
+    painter.drawLine(QPointF(8.0, 12.6), QPointF(8.0, 3.6))
+    painter.drawPolyline(QPolygonF([QPointF(4.2, 7.2), QPointF(8.0, 3.4), QPointF(11.8, 7.2)]))
+
+
+def _paint_glyph_move_down(painter: QPainter, fg: QColor) -> None:
+    _set_round_stroke(painter, fg, 1.6)
+    painter.drawLine(QPointF(8.0, 3.4), QPointF(8.0, 12.4))
+    painter.drawPolyline(QPolygonF([QPointF(4.2, 8.8), QPointF(8.0, 12.6), QPointF(11.8, 8.8)]))
+
+
+def _paint_glyph_stop(painter: QPainter, fg: QColor) -> None:
+    _set_round_stroke(painter, fg, 1.4)
+    painter.setBrush(QBrush(fg))
+    painter.drawRoundedRect(QRectF(4.0, 4.0, 8.0, 8.0), 1.2, 1.2)
+
+
 _GLYPH_PAINTERS: Mapping[str, Callable[[QPainter, QColor], None]] = MappingProxyType(
     {
         "export": _paint_glyph_export,
@@ -610,6 +645,10 @@ _GLYPH_PAINTERS: Mapping[str, Callable[[QPainter, QColor], None]] = MappingProxy
         "undo": _paint_glyph_undo,
         "redo": _paint_glyph_redo,
         "zoom_reset": _paint_glyph_zoom_reset,
+        "lock": _paint_glyph_lock,
+        "move_up": _paint_glyph_move_up,
+        "move_down": _paint_glyph_move_down,
+        "stop": _paint_glyph_stop,
     }
 )
 

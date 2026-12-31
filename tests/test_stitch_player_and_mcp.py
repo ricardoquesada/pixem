@@ -212,6 +212,17 @@ class TestStitchPlayerAndMcp(unittest.TestCase):
         player.pause()
         self.assertFalse(player.is_playing)
 
+        # High-speed presets (32x, 64x, 128x) select cleanly and advance rapidly
+        for mult in (32.0, 64.0, 128.0):
+            player.set_speed_multiplier(mult)
+            self.assertAlmostEqual(player.speed_multiplier, mult)
+        player.step_to_start()
+        player.set_speed_multiplier(128.0)
+        player.play()
+        player._on_playback_tick()
+        self.assertGreater(player.current_stitch, 20)
+        player.pause()
+
         # Slow 0.25x speed still advances via fractional accumulator
         before_slow = player.current_stitch
         player.set_speed_multiplier(0.25)
