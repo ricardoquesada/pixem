@@ -1,13 +1,13 @@
 ---
 icon: material/keyboard-outline
-description: Complete verified keyboard and mouse shortcut reference across Pixem's main window, canvas interactions, Stitch Simulator, Partition Editor, and Pixel Editor.
+description: Keyboard and mouse shortcut reference for Pixem's main window, canvas, Stitch Simulator, Partition Editor, and Pixel Editor.
 ---
 
 # Keyboard Shortcuts
 
 !!! note "macOS Modifier Mapping"
 
-    On macOS, Qt automatically maps `Ctrl` shortcuts in menus and toolbars to ++cmd++ (e.g., `Ctrl+S` becomes ++cmd+s++).
+    On macOS, Qt maps `Ctrl` menu and toolbar shortcuts to ++cmd++ (for example, `Ctrl+S` becomes ++cmd+s++).
 
 ---
 
@@ -35,10 +35,11 @@ description: Complete verified keyboard and mouse shortcut reference across Pixe
 | ++ctrl+1++ | Pixel View | `View -> Pixel View` |
 | ++ctrl+2++ | Realistic Stitch View | `View -> Realistic Stitch View` |
 | ++ctrl+3++ | Technical Stitch View | `View -> Technical Stitch View` |
-| ++ctrl+j++ | Toggle Jump Stitches | `View -> Show Jump Stitches` |
-| ++ctrl+u++ | Toggle Faint Pixel Underlay | `View -> Show Faint Pixel Underlay` |
-| ++ctrl+g++ | Toggle Grid | `View -> Show Grid` |
-| ++ctrl+r++ | Toggle Rulers | `View -> Show Rulers` |
+| ++ctrl+j++ | Show Jump Stitches | `View -> Show Jump Stitches` |
+| ++ctrl+u++ | Show Faint Pixel Underlay | `View -> Show Faint Pixel Underlay` |
+| ++ctrl+shift+m++ | Show Density Map | `View -> Show Density Map` |
+| ++ctrl+g++ | Show Grid | `View -> Show Grid` |
+| ++ctrl+r++ | Show Rulers | `View -> Show Rulers` |
 
 ---
 
@@ -50,7 +51,9 @@ description: Complete verified keyboard and mouse shortcut reference across Pixe
 | ++ctrl+t++ | Add Text Layer | `Layer -> Add Text Layer` |
 | ++ctrl+d++ | Duplicate Layer | `Layer -> Duplicate Layer` |
 | ++del++ / ++backspace++ | Delete Selected Layer or Partition | **Layers** / **Partitions** dock |
+| ++ctrl+l++ | Lock / Unlock Selected Layer | `Layer -> Lock / Unlock Selected Layer` |
 | ++ctrl+shift+h++ | Fit to Hoop | `Layer -> Fit to Hoop` |
+| ++ctrl+shift+c++ | Recolor / Palette Swap... | `Layer -> Recolor / Palette Swap...` |
 | ++ctrl+alt+p++ | Edit Partition | `Partition -> Edit Partition` |
 | ++ctrl+shift+o++ | Optimize All Partitions | `Partition -> Optimize All Partitions` |
 
@@ -64,14 +67,14 @@ description: Complete verified keyboard and mouse shortcut reference across Pixe
 | ++minus++ | Zoom out on canvas |
 | ++space++ + Left-drag | Pan canvas |
 | Middle-mouse drag | Pan canvas |
-| Hold ++grave++ | **Quick-Peek Pixel View** while in Realistic or Technical Stitch View |
+| Hold ++grave++ | Quick-Peek Pixel View while in Realistic or Technical Stitch View |
 | ++h++ | Flip selected layer horizontally |
 | ++v++ | Flip selected layer vertically |
 | ++left++ / ++right++ / ++up++ / ++down++ | Nudge selected layer by `0.5 mm` |
 | ++shift+left++ / ++shift+right++ / ++shift+up++ / ++shift+down++ | Nudge selected layer by `5.0 mm` |
 | ++shift++ + Drag corner handle | Toggle aspect-ratio lock while scaling layer |
 | ++shift++ + Drag rotation handle | Snap rotation to `15°` increments |
-| ++esc++ | Cancel active move, scale, or rotation drag on canvas |
+| ++esc++ | Cancel active move, scale, rotation drag, or Issue Spotlight |
 
 ---
 
@@ -80,9 +83,10 @@ description: Complete verified keyboard and mouse shortcut reference across Pixe
 | Shortcut | Action |
 | :--- | :--- |
 | ++ctrl+shift+p++ | Toggle Stitch Simulator (`View -> Show Stitch Simulator`) |
-| ++k++ | Play / Pause Stitch Simulation (also opens & starts simulator from `Pixel View`) |
-| ++j++ | Decrease simulation speed |
-| ++l++ | Increase simulation speed |
+| ++ctrl+shift+f++ | Find Stitch... (`View -> Find Stitch...`) |
+| ++k++ | Play / Pause Stitch Simulation (switches from Pixel View if needed) |
+| ++j++ | Decrease playback speed |
+| ++l++ | Increase playback speed |
 | ++comma++ | Step backward `1` stitch |
 | ++period++ | Step forward `1` stitch |
 | ++less++ | Step backward `10` stitches |
@@ -101,17 +105,16 @@ description: Complete verified keyboard and mouse shortcut reference across Pixe
 | ++m++ | Activate **Add Manual Path** tool |
 | ++s++ | Activate **Select** tool |
 | ++o++ | Run **Optimize Route** (`Optimize Stitch Route`) |
-| ++0++ / ++1++ / ++ctrl+0++ | Reset editor zoom to default scale |
+| ++0++ / ++1++ / ++ctrl+0++ | Reset editor zoom |
 | ++ctrl+9++ | Zoom to Fit |
 | ++plus++ / ++equal++ / ++minus++ | Zoom in / Zoom out |
-| `Zoom In` / `Zoom Out` | Toolbar zoom shortcuts (`QKeySequence.StandardKey.ZoomIn` / `ZoomOut`) |
-| ++enter++ or Left double-click | Finalize in-progress **Manual Path** |
-| Right-click (in Manual Path mode) | Delete last placed vertex from in-progress **Manual Path** |
-| Right-click (in Shape list) | Select all shapes from row `0` through the clicked row |
-| ++shift+up++ / ++shift+left++ | Deselect last item in ordered selection and reorder selected shapes to front of route list |
-| ++shift+down++ / ++shift+right++ | Append next unselected shape in list order and reorder selected shapes to front of route list |
-| ++del++ / ++backspace++ | Delete selected `Path` items (and `Rect` items when you turn on `Enable Deleting Points`) |
-| ++esc++ | Cancel in-progress manual path, or clear current shape selection |
+| ++enter++ or Left double-click | Finish active **Manual Path** |
+| Right-click (in Manual Path mode) | Delete last vertex from active **Manual Path** |
+| Right-click (in Shape list) | Select rows `0` through clicked row |
+| ++shift+up++ / ++shift+left++ | Deselect last item and move selection to route front |
+| ++shift+down++ / ++shift+right++ | Select next item and move selection to route front |
+| ++del++ / ++backspace++ | Delete selected `Path` items (or `Rect` when `Enable Deleting Points` is active) |
+| ++esc++ | Cancel active manual path, or clear selection |
 | ++space++ + Left-drag / Middle-mouse drag | Pan editor canvas |
 | ++ctrl+z++ / ++ctrl+shift+z++ | Local Undo / Redo inside Partition Editor |
 
@@ -126,10 +129,9 @@ description: Complete verified keyboard and mouse shortcut reference across Pixe
 | ++i++ | Activate **Eyedropper** tool |
 | ++g++ | Activate **Flood Fill** tool |
 | ++r++ | Activate **Replace Color** tool |
-| Right-click on canvas | Quick color pick (automatically activates **Eraser** if transparent) |
-| ++0++ / ++ctrl+0++ | Reset editor zoom to default scale |
+| Right-click on canvas | Quick color pick (switches to **Eraser** on transparent pixels) |
+| ++0++ / ++ctrl+0++ | Reset editor zoom |
 | ++ctrl+9++ | Zoom to Fit |
 | ++plus++ / ++equal++ / ++minus++ | Zoom in / Zoom out |
 | ++space++ + Left-drag / Middle-mouse drag | Pan editor canvas |
-| `Zoom In` / `Zoom Out` | Toolbar zoom shortcuts (`QKeySequence.StandardKey.ZoomIn` / `ZoomOut`) |
 | ++ctrl+z++ / ++ctrl+shift+z++ | Local Undo / Redo inside Pixel Editor |

@@ -1,6 +1,6 @@
 ---
 icon: material/download
-description: Install Pixem using pre-compiled binaries or Python source, review supported project and raster image formats, and inspect CLI options.
+description: Install Pixem from pre-compiled binaries or Python source, review input formats, and view CLI options.
 ---
 
 # Installation and Usage
@@ -9,53 +9,53 @@ description: Install Pixem using pre-compiled binaries or Python source, review 
 
 === "Pre-compiled Binaries"
 
-    Download the release archive for your operating system from the [latest GitHub Release](https://github.com/ricardoquesada/pixem/releases/latest):
+    Download the archive for your OS from the [latest GitHub Release](https://github.com/ricardoquesada/pixem/releases/latest):
 
     | Platform | Release Asset | Notes |
     | :--- | :--- | :--- |
     | **macOS** | `pixem-macos.zip` | Unzip and move `pixem.app` to `/Applications` (code-signed and notarized). |
     | **Windows** | `pixem-windows.exe` | Standalone executable. Run directly or add it to your `PATH`. |
-    | **Linux** | `pixem-linux.AppImage` | Make executable before you start it: `chmod +x pixem-linux.AppImage && ./pixem-linux.AppImage`. |
+    | **Linux** | `pixem-linux.AppImage` | Make executable before running: `chmod +x pixem-linux.AppImage && ./pixem-linux.AppImage`. |
 
 === "From Source"
 
     Pixem requires **Python 3.12 or newer** and **PySide6**.
 
-    1. Clone the repository and enter the project directory:
+    1. Clone the repository and open the folder:
 
         ```bash
         git clone https://github.com/ricardoquesada/pixem.git
         cd pixem
         ```
 
-    2. Create and activate the virtual environment:
+    2. Create and activate a virtual environment:
 
         ```bash
         make venv
         source venv/bin/activate
         ```
 
-        On Windows (PowerShell), create and activate a virtual environment manually:
+        On Windows (PowerShell):
 
         ```powershell
         python -m venv venv
         .\venv\Scripts\Activate.ps1
         ```
 
-    3. Install dependencies (`requirements.txt` for running the app, or `requirements-dev.txt` if you also plan to run tests and linters):
+    3. Install dependencies (`requirements.txt` to run, or `requirements-dev.txt` for tests and linters):
 
         ```bash
         pip install -r requirements.txt
         ```
 
-    4. Compile Qt resources if running from a fresh checkout without generated resources, then start Pixem:
+    4. Compile Qt resources on a fresh checkout, then start Pixem:
 
         ```bash
         make resources
         make run
         ```
 
-        Or run directly with Python:
+        Or run Python directly:
 
         ```bash
         python src/main.py
@@ -65,62 +65,54 @@ description: Install Pixem using pre-compiled binaries or Python source, review 
 
 ## Supported Input Formats
 
-Pixem opens both native project files and raster pixel-art images:
-
 | Format | Behavior on Open |
 | :--- | :--- |
-| `.pixemproj` | Native TOML project file storing hoop size, zoom factor, embedded Base64 layer images, layer transforms, embroidery parameters, and custom partition stitch routes. |
-| `.png`, `.jpg`, `.jpeg`, `.bmp`, `.webp`, `.gif` | Supported directly in the **Open File** (`File -> Open Image or Project`) and **Open Image** (`Layer -> Add Image Layer`) dialog filters, via drag-and-drop, and from the command line. |
+| `.pixemproj` | Native TOML project file storing hoop size, layers, transforms, embroidery parameters, and custom routes. |
+| `.png`, `.jpg`, `.jpeg`, `.bmp`, `.webp`, `.gif` | Opens **Import Image Options** via `File -> Open Image or Project`, `Layer -> Add Image Layer`, drag-and-drop, or CLI. |
 
 !!! note "Import Image Options & Drag-and-Drop"
 
-    Opening or dropping a raster image interactively displays **Import Image Options** with a live checkerboard preview and a `Crop to content` toggle to trim transparent margins or matching solid outer borders.
+    Opening or dropping a raster image opens **Import Image Options**. You can crop borders, downscale sprites, reduce colors, remove specks, and knock out a fabric background.
 
-    If you drop raster images onto an open project tab, Pixem imports them as new `ImageLayer` items at the drop point. When you drop multiple images together, Pixem staggers each layer by `5.0 mm`. Dropping a `.pixemproj` file opens it in a project tab.
+    Dropping images onto an open tab adds them as new layers. Multiple dropped images stagger by `5.0 mm`. Dropping a `.pixemproj` file opens a new project tab.
 
 ---
 
 ## Command-Line Options
-
-When running from source (`python src/main.py`) or invoking the binary directly, Pixem accepts the following options:
 
 ```bash
 pixem [OPTIONS] [file]
 ```
 
 `file`
-: Optional path to a `.pixemproj` project file or raster image to open immediately on startup.
+: Optional `.pixemproj` file or raster image to open at startup.
 
 `--mcp`
-: Start the experimental, optional localhost Streamable HTTP `MCP` server on `127.0.0.1` alongside the GUI (disabled by default).
+: Start the optional localhost Streamable HTTP `MCP` server on `127.0.0.1` (off by default).
 
 `--mcp-port <PORT>`
 : Set the `MCP` server port when `--mcp` is active (default `8123`).
 
 `--debug`
-: Enable `DEBUG`-level application logging to stdout/stderr.
+: Enable `DEBUG`-level logging to stdout and stderr.
 
 `--version`
 : Print `Pixem <version>` and exit.
 
 ```bash
-# Open a bundled example project on startup
+# Open a bundled example project at startup
 python src/main.py examples/pacman.pixemproj
 
-# Start Pixem with the MCP server listening on a custom port
+# Start Pixem with the MCP server on port 9000
 python src/main.py --mcp --mcp-port 9000
 ```
 
 !!! note "Optional Experimental MCP Server"
 
-    The `MCP` server is experimental, disabled by default, and totally optional. Pixem is a standalone desktop application and works completely without any AI agent.
+    The `MCP` server is experimental, off by default, and optional. Pixem runs without any AI agent. You can also start, stop, or copy endpoint commands from the **MCP** status-bar badge.
 
 ---
 
 ## Localization
 
-Pixem detects your operating system locale automatically (`QLocale.system()`) and loads built-in UI translations for **English (`en`)** and **Spanish (`es`)**, falling back to English for other locales.
-
-!!! info "Documentation Language"
-
-    We write the Phase 1 User Guide in English.
+Pixem detects your system locale (`QLocale.system()`) and loads UI translations for **English (`en`)** and **Spanish (`es`)**. Other locales fall back to English.
