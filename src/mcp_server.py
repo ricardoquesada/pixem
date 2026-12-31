@@ -4,9 +4,12 @@
 """Localhost Streamable HTTP MCP server and Qt main-thread dispatch bridge."""
 
 import asyncio
+import datetime
+import inspect
 import json
 import logging
 import threading
+import time
 from collections.abc import Mapping
 from concurrent.futures import Future
 from typing import Annotated, Any, override
@@ -14,6 +17,8 @@ from typing import Annotated, Any, override
 from mcp.server.fastmcp import FastMCP
 from pydantic import WithJsonSchema
 from PySide6.QtCore import QObject, QThread, Signal
+
+from mcp_status_widget import McpCallRecord
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +109,9 @@ class McpServerThread(QThread):
     """Background ``QThread`` hosting Pixem's FastMCP Streamable HTTP server."""
 
     server_error = Signal(str)
+    server_started = Signal(int)
+    server_stopped = Signal()
+    tool_called = Signal(object)  # emits McpCallRecord
 
     def __init__(self, bridge: McpBridge, port: int = 8123):
         """Initializes the instance and registers all Pixem MCP tools.
@@ -122,13 +130,60 @@ class McpServerThread(QThread):
         self.mcp = FastMCP("Pixem", host="127.0.0.1", port=self.port)
         self._setup_tools()
 
-    async def _invoke_bridge(self, signal: Signal, *args: object) -> str:
-        """Calls a main-thread bridge signal and serializes the JSON response."""
+    async def _invoke_bridge(
+        self,
+        signal: Signal,
+        *args: object,
+        tool_name: str = "",
+    ) -> str:
+        """Calls a main-thread bridge signal, logs telemetry, and serializes JSON."""
+        t0 = time.perf_counter()
+        resolved_name = tool_name
+        if not resolved_name:
+            caller_frame = inspect.currentframe()
+            if caller_frame is not None and caller_frame.f_back is not None:
+                resolved_name = caller_frame.f_back.f_code.co_name.lstrip("_")
+        if not resolved_name:
+            resolved_name = "mcp_tool"
+        args_preview = ""
+        if args:
+            try:
+                raw_preview = json.dumps(args, default=str)
+            except TypeError:
+                raw_preview = str(args)
+            args_preview = raw_preview[:240] + ("…" if len(raw_preview) > 240 else "")
+
         try:
             result = await self.bridge.call_main_thread(signal, *args)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            ok = not (isinstance(result, Mapping) and result.get("success") is False)
+            err_text = (
+                str(result.get("error", "")) if not ok and isinstance(result, Mapping) else ""
+            )
+            self.tool_called.emit(
+                McpCallRecord(
+                    timestamp_str=datetime.datetime.now().strftime("%H:%M:%S"),
+                    tool_name=resolved_name,
+                    args_preview=args_preview,
+                    elapsed_ms=elapsed_ms,
+                    success=ok,
+                    error_text=err_text,
+                )
+            )
             return json.dumps(result)
         except Exception as exc:  # noqa: BLE001
             # MCP boundary catch so tool failures always return structured JSON errors.
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            self.tool_called.emit(
+                McpCallRecord(
+                    timestamp_str=datetime.datetime.now().strftime("%H:%M:%S"),
+                    tool_name=resolved_name,
+                    args_preview=args_preview,
+                    elapsed_ms=elapsed_ms,
+                    success=False,
+                    error_text=str(exc),
+                )
+            )
             return json.dumps({"success": False, "error": str(exc)})
 
     def _setup_tools(self) -> None:
@@ -630,10 +685,13 @@ class McpServerThread(QThread):
             self._uvicorn_server = server
             if self._stop_requested.is_set():
                 server.should_exit = True
+        had_error = False
         try:
+            self.server_started.emit(self.port)
             asyncio.run(server.serve())
         except SystemExit as exc:
             if exc.code not in (None, 0):
+                had_error = True
                 logger.error(
                     "MCP Server failed to start on 127.0.0.1:%d (port may already be in use)",
                     self.port,
@@ -643,8 +701,11 @@ class McpServerThread(QThread):
                     "(port may already be in use)."
                 )
         except OSError as exc:
+            had_error = True
             logger.error("MCP Server failed on 127.0.0.1:%d: %s", self.port, exc)
             self.server_error.emit(f"MCP server error on 127.0.0.1:{self.port}: {exc}")
         finally:
             with self._server_lock:
                 self._uvicorn_server = None
+            if not had_error:
+                self.server_stopped.emit()

@@ -28,6 +28,11 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from embroidery.fabrics import (
+    CUSTOM_FABRIC_PRESET_ID,
+    FABRIC_PRESETS,
+    resolve_fabric_preset_id,
+)
 from embroidery.threads import (
     DEFAULT_THREAD_PALETTE_ID,
     get_thread_palette,
@@ -54,6 +59,7 @@ class ColorType(IntEnum):
     CANVAS_BACKGROUND = auto()
     HOOP_FOREGROUND = auto()
     CANVAS_HANDLES = auto()
+    BASTING_BOX = auto()
 
 
 @dataclass
@@ -121,6 +127,8 @@ class PreferenceDialog(QDialog):
 
         if self._is_global:
             self._grid_group_box = self._build_grid_group()
+        else:
+            self._digitizing_basting_group = self._build_digitizing_basting_group()
 
         self._button_box = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel | QDialogButtonBox.Apply
@@ -137,6 +145,8 @@ class PreferenceDialog(QDialog):
         if self._is_global:
             main_layout.addWidget(self._grid_group_box)
             main_layout.addWidget(self._open_file_startup_checkbox)
+        else:
+            main_layout.addWidget(self._digitizing_basting_group)
         main_layout.addWidget(self._button_box)
         self.setLayout(main_layout)
 
@@ -165,6 +175,9 @@ class PreferenceDialog(QDialog):
             ColorType.HOOP_FOREGROUND: _ColorEntry(QColor(self._settings.get_hoop_color_name())),
             ColorType.CANVAS_HANDLES: _ColorEntry(
                 QColor(get_global_preferences().get_canvas_handle_color_name())
+            ),
+            ColorType.BASTING_BOX: _ColorEntry(
+                QColor(getattr(self._settings, "basting_box_color", "#808080"))
             ),
         }
 
@@ -288,6 +301,60 @@ class PreferenceDialog(QDialog):
         palette_group.setLayout(palette_layout)
         return palette_group
 
+    def _build_digitizing_basting_group(self) -> QGroupBox:
+        group = QGroupBox(self.tr("Fabric Default && Basting Box"))
+        layout = QVBoxLayout()
+
+        fabric_row = QHBoxLayout()
+        fabric_row.addWidget(QLabel(self.tr("Default Fabric Preset:")))
+        self._doc_fabric_combo = QComboBox()
+        self._doc_fabric_combo.addItem(self.tr("Custom"), CUSTOM_FABRIC_PRESET_ID)
+        for preset in FABRIC_PRESETS:
+            self._doc_fabric_combo.addItem(preset.display_name, preset.preset_id)
+        fabric_row.addWidget(self._doc_fabric_combo, 1)
+        layout.addLayout(fabric_row)
+
+        self._basting_enabled_checkbox = QCheckBox(
+            self.tr("Enable Basting Box (sewn first around design)")
+        )
+        layout.addWidget(self._basting_enabled_checkbox)
+
+        basting_params_row = QHBoxLayout()
+        basting_params_row.addWidget(QLabel(self.tr("Margin (mm):")))
+        self._basting_margin_spinbox = QDoubleSpinBox()
+        self._basting_margin_spinbox.setRange(1.0, 25.0)
+        self._basting_margin_spinbox.setDecimals(1)
+        self._basting_margin_spinbox.setSingleStep(0.5)
+        basting_params_row.addWidget(self._basting_margin_spinbox)
+
+        basting_params_row.addWidget(QLabel(self.tr("Stitch Length (mm):")))
+        self._basting_length_spinbox = QDoubleSpinBox()
+        self._basting_length_spinbox.setRange(2.0, 12.0)
+        self._basting_length_spinbox.setDecimals(1)
+        self._basting_length_spinbox.setSingleStep(0.5)
+        basting_params_row.addWidget(self._basting_length_spinbox)
+        layout.addLayout(basting_params_row)
+
+        layout.addLayout(self._create_color_row(self.tr("Basting color"), ColorType.BASTING_BOX))
+
+        self._remove_overlaps_checkbox = QCheckBox(
+            self.tr("Remove Hidden Overlaps (suppress lower stitches covered by upper layers)")
+        )
+        layout.addWidget(self._remove_overlaps_checkbox)
+
+        bleed_row = QHBoxLayout()
+        bleed_row.addWidget(QLabel(self.tr("Overlap Bleed Margin (mm):")))
+        self._overlap_bleed_spinbox = QDoubleSpinBox()
+        self._overlap_bleed_spinbox.setRange(0.0, 3.0)
+        self._overlap_bleed_spinbox.setDecimals(2)
+        self._overlap_bleed_spinbox.setSingleStep(0.1)
+        bleed_row.addWidget(self._overlap_bleed_spinbox)
+        bleed_row.addStretch(1)
+        layout.addLayout(bleed_row)
+
+        group.setLayout(layout)
+        return group
+
     def _build_grid_group(self) -> QGroupBox:
         grid_group_box = QGroupBox(self.tr("Grid && Snapping"))
         grid_vlayout = QVBoxLayout()
@@ -349,6 +416,26 @@ class PreferenceDialog(QDialog):
             self._delete_point_checkbox.setChecked(self._settings.get_delete_point_enabled())
         else:
             self._delete_point_checkbox.setVisible(False)
+            doc_fabric = resolve_fabric_preset_id(
+                getattr(self._settings, "fabric_preset", CUSTOM_FABRIC_PRESET_ID)
+            )
+            fabric_idx = self._doc_fabric_combo.findData(doc_fabric)
+            self._doc_fabric_combo.setCurrentIndex(max(fabric_idx, 0))
+            self._basting_enabled_checkbox.setChecked(
+                bool(getattr(self._settings, "basting_box_enabled", False))
+            )
+            self._basting_margin_spinbox.setValue(
+                float(getattr(self._settings, "basting_box_margin_mm", 5.0))
+            )
+            self._basting_length_spinbox.setValue(
+                float(getattr(self._settings, "basting_box_stitch_length_mm", 6.0))
+            )
+            self._remove_overlaps_checkbox.setChecked(
+                bool(getattr(self._settings, "remove_overlaps", False))
+            )
+            self._overlap_bleed_spinbox.setValue(
+                float(getattr(self._settings, "remove_overlaps_bleed_mm", 0.5))
+            )
 
         initial_palette = resolve_thread_palette_id(self._settings.get_thread_palette())
         populate_thread_palette_combo(self._thread_palette_combo, initial_palette)
@@ -400,6 +487,22 @@ class PreferenceDialog(QDialog):
             self._settings.set_snap_to_grid(self._snap_grid_checkbox.isChecked())
             self._settings.set_snap_to_hoop(self._snap_hoop_checkbox.isChecked())
             self._settings.set_snap_to_layers(self._snap_layers_checkbox.isChecked())
+        else:
+            doc_fabric = self._doc_fabric_combo.currentData()
+            if isinstance(doc_fabric, str) and hasattr(self._settings, "set_fabric_preset"):
+                self._settings.set_fabric_preset(doc_fabric)
+            if hasattr(self._settings, "set_basting_box_settings"):
+                self._settings.set_basting_box_settings(
+                    enabled=self._basting_enabled_checkbox.isChecked(),
+                    margin_mm=self._basting_margin_spinbox.value(),
+                    stitch_length_mm=self._basting_length_spinbox.value(),
+                    color=self._colors[ColorType.BASTING_BOX].color.name(),
+                )
+            if hasattr(self._settings, "set_remove_overlaps_settings"):
+                self._settings.set_remove_overlaps_settings(
+                    enabled=self._remove_overlaps_checkbox.isChecked(),
+                    bleed_mm=self._overlap_bleed_spinbox.value(),
+                )
 
     def _update_color_label(self, color_type: ColorType) -> None:
         entry = self._colors[color_type]

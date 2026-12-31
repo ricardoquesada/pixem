@@ -38,6 +38,7 @@ from layer import (
     _is_finite_number,
 )
 from mcp_server import McpBridge, McpServerThread
+from mcp_status_widget import McpCallRecord, McpServerState
 from partition import Partition
 from path_finder import PathFinder
 from shape import Path, Point, Rect
@@ -181,19 +182,55 @@ class McpCommandController:
         self.server_thread: McpServerThread | None = None
 
     def set_server_thread(self, server_thread: McpServerThread) -> None:
-        """Registers the background MCP server thread for clean shutdown on close."""
+        """Registers the background MCP server thread for clean shutdown and telemetry."""
         self.server_thread = server_thread
         server_thread.server_error.connect(self.on_server_error)
+        for sig_name, slot in (
+            ("server_started", self._on_server_started),
+            ("server_stopped", self._on_server_stopped),
+            ("tool_called", self._on_tool_called),
+        ):
+            sig = getattr(server_thread, sig_name, None)
+            connect_fn = getattr(sig, "connect", None)
+            if callable(connect_fn):
+                connect_fn(slot)
+        running = server_thread.isRunning()
+        port = getattr(server_thread, "port", None)
+        if running is True and isinstance(port, int):
+            self._on_server_started(port)
+
+    def start_server(self, port: int = 8123) -> None:
+        """Starts the local Streamable HTTP MCP server thread on ``port``."""
+        if self.server_thread is not None and self.server_thread.isRunning():
+            return
+        if self.bridge is None:
+            bridge = McpBridge()
+            self.setup_bridge(bridge)
+        assert self.bridge is not None
+        server_thread = McpServerThread(self.bridge, port=port)
+        self.set_server_thread(server_thread)
+        server_thread.start()
 
     def stop_server(self) -> None:
         """Stops the registered MCP server thread if still active."""
         if self.server_thread is not None:
             self.server_thread.stop()
             self.server_thread = None
+        self._window.on_mcp_status_changed(McpServerState.DISABLED)
+
+    def _on_server_started(self, port: int) -> None:
+        self._window.on_mcp_status_changed(McpServerState.LISTENING, port=port)
+
+    def _on_server_stopped(self) -> None:
+        self._window.on_mcp_status_changed(McpServerState.DISABLED)
+
+    def _on_tool_called(self, record: McpCallRecord) -> None:
+        self._window.on_mcp_tool_called(record)
 
     def on_server_error(self, message: str) -> None:
         """Clears thread handle and displays an error dialog when MCP server startup fails."""
         self.server_thread = None
+        self._window.on_mcp_status_changed(McpServerState.ERROR, error_message=message)
         QMessageBox.warning(
             self._window,
             QCoreApplication.translate("MainWindow", "MCP Server Error"),

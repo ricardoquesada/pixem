@@ -138,7 +138,7 @@ class Preferences(QObject):
     change.
     """
 
-    STATE_VERSION = 1
+    STATE_VERSION = 2
     MAX_RECENT_FILES = 20
 
     partition_background_color_changed = Signal(str)

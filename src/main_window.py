@@ -12,19 +12,24 @@ import copy
 import logging
 import os.path
 import sys
+import tempfile
 from collections.abc import Callable
 from concurrent.futures import Future
 from typing import override
 
 from coloraide import Color
 from PySide6.QtCore import (
+    QBuffer,
+    QByteArray,
     QEvent,
+    QIODevice,
     QMimeData,
     QObject,
     QPoint,
     QPointF,
     QSize,
     Qt,
+    QTimer,
     Slot,
 )
 from PySide6.QtGui import (
@@ -57,6 +62,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMenuBar,
     QMessageBox,
+    QSizePolicy,
     QStackedWidget,
     QStatusBar,
     QStyle,
@@ -72,9 +78,21 @@ from about_dialog import AboutDialog
 from canvas import Canvas, ViewMode
 from deselectable_list_widget import DeselectableListWidget
 from document import Document
-from embroidery import StitchPlan
+from embroidery import (
+    CUSTOM_FABRIC_PRESET_ID,
+    DesignIssue,
+    EmbroideryExportError,
+    FixAction,
+    ReportOptions,
+    StitchPlan,
+    apply_fabric_preset,
+    build_report_data,
+    export_all_formats_bundle,
+)
+from find_stitch_dialog import FindStitchDialog
 from font_dialog import FontDialog
 from image_utils import create_icon_from_svg, create_toolbar_glyph_icon, find_content_crop_rect
+from issues_ui import IssuesPopover, IssuesStatusButton
 from layer import (
     PIXEL_ASPECT_RATIOS,
     EmbroideryParameters,
@@ -91,8 +109,11 @@ from mcp_controller import (
     validate_embroidery_param_updates,
 )
 from mcp_server import McpBridge, McpServerThread
+from mcp_status_widget import McpCallRecord, McpServerState, McpStatusButton, McpStatusPopover
 from partition import Partition
 from partition_dialog import PartitionDialog
+from patch_border import build_patch_border_layer
+from patch_border_dialog import PatchBorderDialog
 from path_finder import PathFinder
 from pixel_editor_dialog import PixelEditorDialog
 from preference_dialog import PreferenceDialog
@@ -104,12 +125,18 @@ from project_io_controller import (
 )
 from property_panels import EmbroideryParamsPanel, LayerPropertyPanel, block_signals
 from qt_gc_guard import MainThreadGcScheduler, dispose_dialog
+from recolor_dialog import RecolorDialog
 from report_dialog import EmbroideryReportDialog
+from report_renderer import export_report_pdf
+from sequence_panel import SequencePanel
+from session_recovery import RecoverySnapshot, SessionRecoveryManager
 from shape import Path, Rect
 from shortcuts_dialog import ShortcutsDialog
 from state import State
 from state_properties import StateProperties, StatePropertyFlags
 from stitch_inspector import StitchInspectionResult
+from test_area_dialog import ExportTestAreaDialog
+from test_swatches_dialog import TestSwatchesDialog, build_test_swatches_state
 from welcome_widget import WelcomeWidget, format_recent_file_entries
 
 logger = logging.getLogger(__name__)
@@ -183,6 +210,15 @@ def _create_partition_list_item(partition_key: str, partition: Partition) -> QLi
     return item
 
 
+class _CompactStatusBar(QStatusBar):
+    """``QStatusBar`` that never forces ``MainWindow`` to resize horizontally on text changes."""
+
+    @override
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        return QSize(0, hint.height())
+
+
 class MainWindow(QMainWindow):
     """Primary application window coordinating UI docks, document tabs, and MCP actions."""
 
@@ -209,9 +245,16 @@ class MainWindow(QMainWindow):
             None,
             None,
         )
+        self._contextual_taskbar_enabled = True
+        self._recovery_manager = SessionRecoveryManager()
+        self._recovery_timer = QTimer(self)
+        self._recovery_timer.setSingleShot(True)
+        self._recovery_timer.setInterval(1500)
+        self._recovery_timer.timeout.connect(self._save_recovery_snapshot)
         # Pause cyclic GC off-thread sweeps while MainWindow owns native Qt windows.
         self._gc_scheduler = MainThreadGcScheduler(self)
         self._setup_ui()
+        self.resize(1200, 820)
 
         self._save_default_settings()
         self._load_settings()
@@ -220,6 +263,9 @@ class MainWindow(QMainWindow):
             self.open_file(filename)
         elif get_global_preferences().get_open_file_on_startup():
             self._restore_startup_files()
+
+        if not filename and QApplication.platformName() != "offscreen":
+            self._check_startup_recovery()
 
         self._update_window_title()
 
@@ -267,16 +313,18 @@ class MainWindow(QMainWindow):
 
         self._setup_layers_dock()
         self._setup_partitions_dock()
+        self._setup_sequence_dock()
         self._setup_property_dock()
         self._setup_embroidery_params_dock()
         self._setup_undo_dock()
 
-        # Insert dock toggle actions once all docks exist.
+        # Insert dock toggle actions once all docks exist (grouped with Contextual Task Bar).
         self._view_menu.insertActions(
-            self._show_hoop_separator_action,
+            self._show_contextual_taskbar_action,
             [
                 self._layers_dock.toggleViewAction(),
                 self._partitions_dock.toggleViewAction(),
+                self._sequence_dock.toggleViewAction(),
                 self._property_dock.toggleViewAction(),
                 self._embroidery_params_dock.toggleViewAction(),
                 self._undo_dock.toggleViewAction(),
@@ -354,6 +402,25 @@ class MainWindow(QMainWindow):
         self._export_as_action.setShortcut(QKeySequence("Ctrl+Shift+E"))
         self._export_as_action.triggered.connect(self._on_export_embroidery_as)
         file_menu.addAction(self._export_as_action)
+
+        self._export_test_area_action = QAction(self.tr("Export Test Area..."), self)
+        self._export_test_area_action.setToolTip(
+            self.tr("Clip a sub-region of the design and export it as a quick test sew-out")
+        )
+        self._export_test_area_action.triggered.connect(self._on_export_test_area)
+        file_menu.addAction(self._export_test_area_action)
+
+        self._export_all_formats_action = QAction(self.tr("Export All Formats (.zip)..."), self)
+        self._export_all_formats_action.setToolTip(
+            self.tr(
+                "Export every machine format (.pes, .dst, .exp, .jef, .vp3, .pec, .xxx, .u01, .csv)"
+                " with a preview PNG, PDF report, and README in one .zip archive"
+            )
+        )
+        self._export_all_formats_action.triggered.connect(self._on_export_all_formats)
+        file_menu.addAction(self._export_all_formats_action)
+
+        file_menu.addSeparator()
 
         self._export_to_png_as_action = QAction(self.tr("Export to PNG As..."), self)
         self._export_to_png_as_action.triggered.connect(self._on_export_to_png_as)
@@ -520,6 +587,18 @@ class MainWindow(QMainWindow):
         self._show_pixel_underlay_action.triggered.connect(self._on_toggle_show_pixel_underlay)
         self._view_menu.addAction(self._show_pixel_underlay_action)
 
+        self._show_density_map_action = QAction(self.tr("Show Density Map"), self)
+        self._show_density_map_action.setCheckable(True)
+        self._show_density_map_action.setChecked(False)
+        self._show_density_map_action.setShortcut(QKeySequence("Ctrl+Shift+M"))
+        self._show_density_map_action.setToolTip(
+            self.tr("Overlay thread density heatmap in mm/mm² (Ctrl+Shift+M)")
+        )
+        self._show_density_map_action.triggered.connect(self._on_toggle_density_map)
+        self._view_menu.addAction(self._show_density_map_action)
+
+        self._view_menu.addSeparator()
+
         self._show_stitch_player_action = QAction(
             create_toolbar_glyph_icon("stitch_player"), self.tr("Show Stitch Simulator"), self
         )
@@ -536,7 +615,26 @@ class MainWindow(QMainWindow):
         self._play_pause_stitch_action.triggered.connect(self._on_play_pause_stitch)
         self._view_menu.addAction(self._play_pause_stitch_action)
 
+        self._find_stitch_action = QAction(self.tr("Find Stitch..."), self)
+        self._find_stitch_action.setShortcut(QKeySequence("Ctrl+Shift+F"))
+        self._find_stitch_action.setToolTip(
+            self.tr("Jump to a specific stitch number (Ctrl+Shift+F)")
+        )
+        self._find_stitch_action.triggered.connect(self._on_find_stitch)
+        self._view_menu.addAction(self._find_stitch_action)
+
         self._view_menu.addSeparator()
+
+        # Dock toggle actions are inserted directly before Show Contextual Task Bar.
+        self._show_contextual_taskbar_action = QAction(self.tr("Show Contextual Task Bar"), self)
+        self._show_contextual_taskbar_action.setCheckable(True)
+        self._show_contextual_taskbar_action.setChecked(True)
+        self._show_contextual_taskbar_action.setToolTip(
+            self.tr("Show floating quick-action bar on the canvas when a layer is selected")
+        )
+        self._show_contextual_taskbar_action.triggered.connect(self._on_toggle_contextual_taskbar)
+        self._view_menu.addAction(self._show_contextual_taskbar_action)
+
         self._show_hoop_separator_action = self._view_menu.addSeparator()
 
         prefs = get_global_preferences()
@@ -638,6 +736,8 @@ class MainWindow(QMainWindow):
         self._delete_layer_action.triggered.connect(self._on_layer_delete)
         layer_menu.addAction(self._delete_layer_action)
 
+        layer_menu.addSeparator()
+
         layer_menu.addAction(self._edit_layer_pixels_action)
 
         self._flip_horizontal_action = QAction(self.tr("Flip Horizontal"), self)
@@ -651,6 +751,23 @@ class MainWindow(QMainWindow):
         self._crop_to_content_action = QAction(self.tr("Crop to Content"), self)
         self._crop_to_content_action.triggered.connect(self._on_layer_crop_to_content)
         layer_menu.addAction(self._crop_to_content_action)
+
+        layer_menu.addSeparator()
+
+        self._toggle_lock_layer_action = QAction(
+            create_toolbar_glyph_icon("lock"), self.tr("Lock Layer"), self
+        )
+        self._toggle_lock_layer_action.setCheckable(True)
+        self._toggle_lock_layer_action.setShortcut(QKeySequence("Ctrl+L"))
+        self._toggle_lock_layer_action.setToolTip(
+            self.tr("Lock or unlock the selected layer (Ctrl+L)")
+        )
+        self._toggle_lock_layer_action.triggered.connect(self._on_layer_toggle_lock)
+        layer_menu.addAction(self._toggle_lock_layer_action)
+
+        self._unlock_all_layers_action = QAction(self.tr("Unlock All Layers"), self)
+        self._unlock_all_layers_action.triggered.connect(self._on_unlock_all_layers)
+        layer_menu.addAction(self._unlock_all_layers_action)
 
         layer_menu.addSeparator()
         aligns = (
@@ -704,6 +821,52 @@ class MainWindow(QMainWindow):
         self._fit_to_hoop_action.triggered.connect(self._on_layer_fit_to_hoop)
         layer_menu.addAction(self._fit_to_hoop_action)
 
+        layer_menu.addSeparator()
+
+        self._toggle_basting_box_action = QAction(self.tr("Basting Box"), self)
+        self._toggle_basting_box_action.setCheckable(True)
+        self._toggle_basting_box_action.setToolTip(
+            self.tr("Sew a removable long-stitch basting perimeter around the design first")
+        )
+        self._toggle_basting_box_action.triggered.connect(self._on_toggle_basting_box)
+        layer_menu.addAction(self._toggle_basting_box_action)
+
+        self._toggle_remove_overlaps_action = QAction(self.tr("Remove Hidden Overlaps"), self)
+        self._toggle_remove_overlaps_action.setCheckable(True)
+        self._toggle_remove_overlaps_action.setToolTip(
+            self.tr("Suppress lower-layer stitches covered by upper layers (keeps 0.5 mm bleed)")
+        )
+        self._toggle_remove_overlaps_action.triggered.connect(self._on_toggle_remove_overlaps)
+        layer_menu.addAction(self._toggle_remove_overlaps_action)
+
+        layer_menu.addSeparator()
+
+        self._recolor_action = QAction(self.tr("Recolor / Palette Swap..."), self)
+        self._recolor_action.setShortcut(QKeySequence("Ctrl+Shift+C"))
+        self._recolor_action.setToolTip(
+            self.tr(
+                "Remap colors using OKLCH shifts, retro presets, or thread charts (Ctrl+Shift+C)"
+            )
+        )
+        self._recolor_action.triggered.connect(self._on_recolor_artwork)
+        layer_menu.addAction(self._recolor_action)
+
+        self._add_patch_border_action = QAction(self.tr("Add Patch Border..."), self)
+        self._add_patch_border_action.setToolTip(
+            self.tr("Wrap the selected sprite silhouette in a satin-style patch border layer")
+        )
+        self._add_patch_border_action.triggered.connect(self._on_add_patch_border)
+        layer_menu.addAction(self._add_patch_border_action)
+
+        self._generate_test_swatches_action = QAction(self.tr("Generate Test Swatches..."), self)
+        self._generate_test_swatches_action.setToolTip(
+            self.tr(
+                "Generate a new tab with stepped Row Spacing, Pull Compensation, or Fill Method swatches"
+            )
+        )
+        self._generate_test_swatches_action.triggered.connect(self._on_generate_test_swatches)
+        layer_menu.addAction(self._generate_test_swatches_action)
+
     def _setup_partition_menu(self, menu_bar: QMenuBar) -> None:
         partition_menu = QMenu(self.tr("&Partition"), self)
         menu_bar.addMenu(partition_menu)
@@ -726,6 +889,8 @@ class MainWindow(QMainWindow):
         self._change_partition_color_action.triggered.connect(self._on_partition_change_color)
         partition_menu.addAction(self._change_partition_color_action)
 
+        partition_menu.addSeparator()
+
         self._optimize_all_partitions_action = QAction(
             create_icon_from_svg(":/icons/svg/actions/simplify-symbolic.svg"),
             self.tr("Optimize All Partitions"),
@@ -746,6 +911,8 @@ class MainWindow(QMainWindow):
         self._reorder_partitions_action.setToolTip(self.tr("Reorder Partitions"))
         self._reorder_partitions_action.triggered.connect(self._on_partition_reorder)
         partition_menu.addAction(self._reorder_partitions_action)
+
+        partition_menu.addSeparator()
 
         self._delete_partition_action = QAction(
             create_toolbar_glyph_icon("delete"), self.tr("Delete Partition"), self
@@ -853,6 +1020,7 @@ class MainWindow(QMainWindow):
         self._layers_dock_toolbar.addAction(self._add_image_layer_action)
         self._layers_dock_toolbar.addAction(self._add_text_layer_action)
         self._layers_dock_toolbar.addAction(self._duplicate_layer_action)
+        self._layers_dock_toolbar.addAction(self._toggle_lock_layer_action)
         self._layers_dock_toolbar.addAction(self._delete_layer_action)
 
         layers_container = QWidget()
@@ -900,6 +1068,14 @@ class MainWindow(QMainWindow):
         self._partitions_dock.setWidget(partitions_container)
         self.addDockWidget(Qt.RightDockWidgetArea, self._partitions_dock)
 
+    def _setup_sequence_dock(self) -> None:
+        self._sequence_panel = SequencePanel(self)
+        self._sequence_dock = self._sequence_panel.dock
+        self._sequence_list = self._sequence_panel.list_widget
+        self._sequence_dock_toolbar = self._sequence_panel.toolbar
+        self.tabifyDockWidget(self._partitions_dock, self._sequence_dock)
+        self._partitions_dock.raise_()
+
     def _setup_property_dock(self) -> None:
         panel = LayerPropertyPanel(self)
         self._property_panel = panel
@@ -917,6 +1093,7 @@ class MainWindow(QMainWindow):
         self._rotation_slider = panel.rotation_slider
         self._rotation_spinbox = panel.rotation_spinbox
         self._visible_checkbox = panel.visible_checkbox
+        self._locked_checkbox = panel.locked_checkbox
         self._opacity_slider = panel.opacity_slider
         self._opacity_spinbox = panel.opacity_spinbox
 
@@ -926,6 +1103,8 @@ class MainWindow(QMainWindow):
         self._embroidery_params_dock = panel.dock
         self._embroidery_params_editor = panel.editor
         self._embroidery_params_layout = panel.layout
+        self._fabric_preset_combo = panel.fabric_preset_combo
+        self._apply_fabric_all_button = panel.apply_fabric_all_button
         self._pull_compensation_spinbox = panel.pull_compensation_spinbox
         self._max_stitch_length_spinbox = panel.max_stitch_length_spinbox
         self._min_jump_stitch_length_spinbox = panel.min_jump_stitch_length_spinbox
@@ -947,9 +1126,13 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.RightDockWidgetArea, self._undo_dock)
 
     def _setup_statusbar(self) -> None:
-        self._statusbar = QStatusBar()
+        self._statusbar = _CompactStatusBar()
         self.setStatusBar(self._statusbar)
-        self._stitch_telemetry_label = QLabel()
+        self._stitch_telemetry_label = QToolButton(self)
+        self._stitch_telemetry_label.setAutoRaise(True)
+        self._stitch_telemetry_label.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self._stitch_telemetry_label.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._stitch_telemetry_label.clicked.connect(self._on_find_stitch)
         self._total_colors_label = QLabel()
         self._total_partitions_label = QLabel()
         self._total_pixels_label = QLabel()
@@ -959,7 +1142,25 @@ class MainWindow(QMainWindow):
         self._statusbar.addPermanentWidget(self._total_pixels_label)
 
         self._cursor_position_label = QLabel()
-        self._statusbar.addWidget(self._cursor_position_label)
+        self._cursor_position_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self._cursor_position_label.setMinimumWidth(0)
+        self._statusbar.addWidget(self._cursor_position_label, 1)
+
+        self._issues_status_button = IssuesStatusButton(self)
+        self._issues_status_button.clicked.connect(self._on_issues_status_clicked)
+        self._issues_popover = IssuesPopover(self)
+        self._issues_popover.issue_selected.connect(self._on_issue_spotlight_selected)
+        self._issues_popover.fix_requested.connect(self._on_apply_preflight_fix)
+        self._statusbar.addPermanentWidget(self._issues_status_button)
+
+        self._mcp_status_button = McpStatusButton(self)
+        self._mcp_status_button.clicked.connect(self._on_mcp_status_clicked)
+        self._mcp_status_popover = McpStatusPopover(self)
+        self._mcp_status_popover.start_requested.connect(self._on_mcp_start_requested)
+        self._mcp_status_popover.stop_requested.connect(self._on_mcp_stop_requested)
+        self._statusbar.addPermanentWidget(self._mcp_status_button)
 
         self._zoom_status_button = QToolButton(self)
         self._zoom_status_button.setAutoRaise(True)
@@ -1038,6 +1239,7 @@ class MainWindow(QMainWindow):
             self._stitch_telemetry_label.setText(self.tr("Stitches: 0"))
             self._stitch_telemetry_label.setStyleSheet("")
             self._stitch_telemetry_label.setToolTip("")
+            self._sequence_panel.populate(None)
             return
 
         plan = doc.stitch_cache.plan
@@ -1050,6 +1252,7 @@ class MainWindow(QMainWindow):
             self._stitch_telemetry_label.setText(text)
             self._stitch_telemetry_label.setStyleSheet("")
             self._stitch_telemetry_label.setToolTip("")
+            self._sequence_panel.populate(None)
             return
 
         stats = plan.compute_stats()
@@ -1083,14 +1286,40 @@ class MainWindow(QMainWindow):
             self._stitch_telemetry_label.setText(f"{summary} · Hoop Exceeded")
             self._stitch_telemetry_label.setStyleSheet("color: #b45309; font-weight: bold;")
             self._stitch_telemetry_label.setToolTip(
-                self.tr("Design ({:.1f} x {:.1f} mm) exceeds hoop ({:.0f} x {:.0f} mm).").format(
-                    width_mm, height_mm, hoop_w, hoop_h
-                )
+                self.tr(
+                    "Design ({:.1f} x {:.1f} mm) exceeds hoop ({:.0f} x {:.0f} mm). "
+                    "Click or press Ctrl+Shift+F to jump to a stitch."
+                ).format(width_mm, height_mm, hoop_w, hoop_h)
             )
         else:
             self._stitch_telemetry_label.setText(summary)
             self._stitch_telemetry_label.setStyleSheet("")
-            self._stitch_telemetry_label.setToolTip("")
+            self._stitch_telemetry_label.setToolTip(
+                self.tr("Click or press Ctrl+Shift+F to jump to a stitch number")
+            )
+        self._update_issues_status_pill()
+        self._sequence_panel.populate(plan)
+
+    def _update_issues_status_pill(self) -> None:
+        doc = self.active_document
+        if self.state is None or doc is None or doc.stitch_cache.plan is None:
+            self._issues_status_button.set_report(None)
+            self._issues_status_button.setEnabled(self.state is not None)
+            return
+        report = doc.stitch_cache.preflight_report
+        self._issues_status_button.set_report(report)
+        self._issues_status_button.setEnabled(True)
+
+        # Keep any active spotlight synchronized or dismiss it once resolved.
+        active_issue = doc.canvas.spotlight_issue
+        if active_issue is not None:
+            matching = next(
+                (item for item in report.issues if item.kind == active_issue.kind), None
+            )
+            if matching is None or not matching.spots:
+                doc.canvas.clear_issue_spotlight()
+            elif matching != active_issue:
+                doc.canvas.set_issue_spotlight(matching, doc.canvas.spotlight_spot_index)
 
     def _populate_recent_menu(self) -> None:
         self._recent_menu.clear()
@@ -1120,23 +1349,53 @@ class MainWindow(QMainWindow):
         layer_selected = (
             enabled and self._layer_list.currentItem() is not None and selected_layer is not None
         )
-        has_partitions = layer_selected and len(selected_layer.partitions) > 0
-        partition_selected = layer_selected and selected_layer.selected_partition is not None
+        layer_locked = layer_selected and selected_layer.locked
+        layer_editable = layer_selected and not layer_locked
+        any_locked = (
+            enabled and self.state is not None and any(lyr.locked for lyr in self.state.layers)
+        )
+        has_partitions = layer_editable and len(selected_layer.partitions) > 0
+        partition_selected = layer_editable and selected_layer.selected_partition is not None
 
         self._save_action.setEnabled(enabled)
         self._save_as_action.setEnabled(enabled)
         self._close_action.setEnabled(enabled)
         self._export_action.setEnabled(enabled)
         self._export_as_action.setEnabled(enabled)
+        self._export_test_area_action.setEnabled(enabled)
+        self._export_all_formats_action.setEnabled(enabled)
         self._export_to_png_as_action.setEnabled(enabled)
         self._print_report_action.setEnabled(enabled)
         self._export_legacy_svg_action.setEnabled(enabled)
 
         self._add_text_layer_action.setEnabled(enabled)
         self._add_image_layer_action.setEnabled(enabled)
-        self._delete_layer_action.setEnabled(layer_selected)
+        self._delete_layer_action.setEnabled(layer_editable)
         self._duplicate_layer_action.setEnabled(layer_selected)
-        self._fit_to_hoop_action.setEnabled(layer_selected)
+        self._fit_to_hoop_action.setEnabled(layer_editable)
+        self._toggle_lock_layer_action.setEnabled(layer_selected)
+        with block_signals(self._toggle_lock_layer_action):
+            self._toggle_lock_layer_action.setChecked(layer_locked)
+        self._toggle_lock_layer_action.setText(
+            self.tr("Unlock Layer") if layer_locked else self.tr("Lock Layer")
+        )
+        self._unlock_all_layers_action.setEnabled(any_locked)
+        self._toggle_basting_box_action.setEnabled(enabled)
+        with block_signals(self._toggle_basting_box_action):
+            self._toggle_basting_box_action.setChecked(
+                bool(self.state.basting_box_enabled) if self.state is not None else False
+            )
+        self._toggle_remove_overlaps_action.setEnabled(enabled)
+        with block_signals(self._toggle_remove_overlaps_action):
+            self._toggle_remove_overlaps_action.setChecked(
+                bool(self.state.remove_overlaps) if self.state is not None else False
+            )
+        any_unlocked_layers = (
+            enabled and self.state is not None and any(not lyr.locked for lyr in self.state.layers)
+        )
+        self._recolor_action.setEnabled(any_unlocked_layers)
+        self._add_patch_border_action.setEnabled(layer_selected)
+        self._generate_test_swatches_action.setEnabled(enabled)
 
         self._edit_partition_action.setEnabled(partition_selected)
         self._change_partition_color_action.setEnabled(partition_selected)
@@ -1151,11 +1410,13 @@ class MainWindow(QMainWindow):
         self._technical_stitch_view_action.setEnabled(enabled)
         self._show_jump_stitches_action.setEnabled(enabled)
         self._show_pixel_underlay_action.setEnabled(enabled)
+        self._show_density_map_action.setEnabled(enabled)
         self._show_stitch_player_action.setEnabled(enabled)
+        self._find_stitch_action.setEnabled(enabled)
         self._play_pause_stitch_action.setEnabled(enabled)
 
         for action in self._align_actions.values():
-            action.setEnabled(layer_selected)
+            action.setEnabled(layer_editable)
 
         # Not really actions, but should be disabled anyway
         self._layer_list.setEnabled(enabled)
@@ -1167,16 +1428,18 @@ class MainWindow(QMainWindow):
         # Only enable property editors if a layer is selected
         self._property_editor.setEnabled(layer_selected)
         self._embroidery_params_editor.setEnabled(layer_selected)
-        self._flip_horizontal_action.setEnabled(layer_selected)
-        self._flip_vertical_action.setEnabled(layer_selected)
+        self._flip_horizontal_action.setEnabled(layer_editable)
+        self._flip_vertical_action.setEnabled(layer_editable)
 
-        # Only enable Edit Pixels and Crop to Content if an ImageLayer is selected
-        is_image_layer = layer_selected and isinstance(selected_layer, ImageLayer)
+        # Only enable Edit Pixels and Crop to Content if an unlocked ImageLayer is selected
+        is_image_layer = layer_editable and isinstance(selected_layer, ImageLayer)
         self._edit_layer_pixels_action.setEnabled(is_image_layer)
         self._crop_to_content_action.setEnabled(is_image_layer)
 
         self._sync_view_mode_actions(self.active_document)
         self._update_zoom_status_label()
+        self._update_issues_status_pill()
+        self._sync_contextual_taskbar()
 
     def _sync_view_mode_actions(self, doc: Document | None) -> None:
         """Sync view-mode and simulator action checked states without emitting signals."""
@@ -1186,6 +1449,7 @@ class MainWindow(QMainWindow):
             self._technical_stitch_view_action,
             self._show_jump_stitches_action,
             self._show_pixel_underlay_action,
+            self._show_density_map_action,
             self._show_stitch_player_action,
             self._show_hoop_action,
         )
@@ -1194,6 +1458,7 @@ class MainWindow(QMainWindow):
                 self._pixel_view_action.setChecked(True)
                 self._show_jump_stitches_action.setChecked(True)
                 self._show_pixel_underlay_action.setChecked(False)
+                self._show_density_map_action.setChecked(False)
                 self._show_stitch_player_action.setChecked(False)
                 self._show_hoop_action.setChecked(get_global_preferences().get_hoop_visible())
                 return
@@ -1204,8 +1469,27 @@ class MainWindow(QMainWindow):
             self._technical_stitch_view_action.setChecked(mode == ViewMode.TECHNICAL_STITCH)
             self._show_jump_stitches_action.setChecked(doc.show_jump_stitches)
             self._show_pixel_underlay_action.setChecked(doc.show_pixel_underlay_in_stitch_view)
+            self._show_density_map_action.setChecked(doc.show_density_map)
             self._show_stitch_player_action.setChecked(doc.stitch_player_visible)
             self._show_hoop_action.setChecked(doc.state.hoop_visible)
+
+    def _clamp_window_to_screen(self) -> None:
+        """Ensures window dimensions and position stay inside the active screen's work area."""
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        if avail.width() <= 0 or avail.height() <= 0:
+            return
+        width = min(self.width(), avail.width())
+        height = min(self.height(), avail.height())
+        if width != self.width() or height != self.height():
+            self.resize(width, height)
+        if not avail.intersects(self.frameGeometry()):
+            self.move(
+                avail.x() + max(0, (avail.width() - width) // 2),
+                avail.y() + max(0, (avail.height() - height) // 2),
+            )
 
     def _load_settings(self):
         """Loads window geometry and state from global preferences."""
@@ -1216,6 +1500,7 @@ class MainWindow(QMainWindow):
         state = prefs.get_window_state()
         if state is not None:
             self.restoreState(state, prefs.STATE_VERSION)
+        self._clamp_window_to_screen()
 
     def _save_default_settings(self):
         """Saves the initial window layout as the default."""
@@ -1338,12 +1623,25 @@ class MainWindow(QMainWindow):
         canvas.view_mode_changed.connect(self._on_canvas_view_mode_changed)
         canvas.stitch_hovered.connect(self._on_canvas_stitch_hovered)
         canvas.canvas_context_menu_requested.connect(self._on_canvas_context_menu)
+        canvas.locked_layer_action_blocked.connect(self._on_locked_layer_action_blocked)
+        canvas.spotlight_fix_requested.connect(self._on_apply_preflight_fix)
 
         doc.stitch_cache.plan_updated.connect(self._on_stitch_plan_updated)
         doc.stitch_cache.digitization_finished.connect(self._on_stitch_digitization_finished)
         doc.stitch_player_visibility_changed.connect(
             self._on_document_stitch_player_visibility_changed
         )
+
+        bar = doc.contextual_taskbar
+        bar.fill_method_selected.connect(self._on_taskbar_fill_method_selected)
+        bar.edit_pixels_requested.connect(self._on_edit_layer_pixels)
+        bar.optimize_routes_requested.connect(self._on_partition_optimize_all)
+        bar.fit_to_hoop_requested.connect(self._on_layer_fit_to_hoop)
+        bar.flip_horizontal_requested.connect(self._on_layer_flip_horizontal)
+        bar.flip_vertical_requested.connect(self._on_layer_flip_vertical)
+        bar.duplicate_requested.connect(self._on_layer_duplicate)
+        bar.lock_toggled.connect(self._on_layer_toggle_lock)
+        bar.dismissed.connect(self._on_contextual_taskbar_dismissed)
 
     def _disconnect_document_signals(self, doc: Document):
         """Disconnects signals from the document."""
@@ -1373,12 +1671,25 @@ class MainWindow(QMainWindow):
             canvas.view_mode_changed.disconnect(self._on_canvas_view_mode_changed)
             canvas.stitch_hovered.disconnect(self._on_canvas_stitch_hovered)
             canvas.canvas_context_menu_requested.disconnect(self._on_canvas_context_menu)
+            canvas.locked_layer_action_blocked.disconnect(self._on_locked_layer_action_blocked)
+            canvas.spotlight_fix_requested.disconnect(self._on_apply_preflight_fix)
 
             doc.stitch_cache.plan_updated.disconnect(self._on_stitch_plan_updated)
             doc.stitch_cache.digitization_finished.disconnect(self._on_stitch_digitization_finished)
             doc.stitch_player_visibility_changed.disconnect(
                 self._on_document_stitch_player_visibility_changed
             )
+
+            bar = doc.contextual_taskbar
+            bar.fill_method_selected.disconnect(self._on_taskbar_fill_method_selected)
+            bar.edit_pixels_requested.disconnect(self._on_edit_layer_pixels)
+            bar.optimize_routes_requested.disconnect(self._on_partition_optimize_all)
+            bar.fit_to_hoop_requested.disconnect(self._on_layer_fit_to_hoop)
+            bar.flip_horizontal_requested.disconnect(self._on_layer_flip_horizontal)
+            bar.flip_vertical_requested.disconnect(self._on_layer_flip_vertical)
+            bar.duplicate_requested.disconnect(self._on_layer_duplicate)
+            bar.lock_toggled.disconnect(self._on_layer_toggle_lock)
+            bar.dismissed.disconnect(self._on_contextual_taskbar_dismissed)
         except (RuntimeError, TypeError, ValueError):
             # Qt wrapper may already be destroyed when disconnecting closed tabs.
             pass
@@ -1412,8 +1723,10 @@ class MainWindow(QMainWindow):
         return None
 
     def _sync_layer_list_item(self, item: QListWidgetItem, layer: Layer) -> None:
-        """Updates ``item`` text, check state, and dimmed styling from ``layer``."""
-        item.setText(layer.name or "")
+        """Updates ``item`` text, check state, lock indicator, and dimmed styling."""
+        base_name = layer.name or ""
+        display_name = f"🔒 {base_name}" if layer.locked else base_name
+        item.setText(display_name)
         item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
         item.setCheckState(Qt.CheckState.Checked if layer.visible else Qt.CheckState.Unchecked)
         font = item.font()
@@ -1455,17 +1768,30 @@ class MainWindow(QMainWindow):
             return
 
         selected_partition_idx = -1
-        # First: add all items
-        for i, (partition_key, partition) in enumerate(layer.partitions.items()):
-            item = _create_partition_list_item(partition_key, partition)
-            self._partition_list.addItem(item)
-            if layer.selected_partition_uuid == partition_key:
-                selected_partition_idx = i
+        # First: add all items with signals blocked so currentItemChanged cannot clear selection.
+        with block_signals(self._partition_list):
+            for i, (partition_key, partition) in enumerate(layer.partitions.items()):
+                item = _create_partition_list_item(partition_key, partition)
+                self._partition_list.addItem(item)
+                if layer.selected_partition_uuid == partition_key:
+                    selected_partition_idx = i
 
-        # Second: select the correct one if present
-        if selected_partition_idx >= 0:
-            with block_signals(self._partition_list):
+            # Second: select the correct one if present.
+            if selected_partition_idx >= 0:
                 self._partition_list.setCurrentRow(selected_partition_idx)
+                sel_item = self._partition_list.item(selected_partition_idx)
+                if sel_item is not None:
+                    sel_item.setSelected(True)
+
+    def _select_partition_in_list(self, partition_uuid: str) -> None:
+        """Selects the row matching ``partition_uuid`` in the Partitions list without signal churn."""
+        with block_signals(self._partition_list):
+            for i in range(self._partition_list.count()):
+                item = self._partition_list.item(i)
+                if item is not None and item.data(Qt.ItemDataRole.UserRole) == partition_uuid:
+                    self._partition_list.setCurrentRow(i)
+                    item.setSelected(True)
+                    break
 
     def _populate_property_editor(self, properties: LayerProperties) -> None:
         """Populates the property editor with the properties of the selected layer."""
@@ -1516,6 +1842,9 @@ class MainWindow(QMainWindow):
         if layer is None:
             logger.warning("Cannot find layer with UUID %s", layer_uuid)
             return
+        if layer.locked:
+            self._on_locked_layer_action_blocked(layer)
+            return
         if isinstance(layer, TextLayer):
             dialog = FontDialog(layer.text, layer.font_name, layer.color_name)
             accepted = False
@@ -1548,6 +1877,8 @@ class MainWindow(QMainWindow):
                 return
 
         logger.info("Closing Pixem")
+        self._recovery_timer.stop()
+        self._recovery_manager.clear_session()
         self._save_settings()
         self._io_controller.cancel_active_workers()
 
@@ -1747,6 +2078,188 @@ class MainWindow(QMainWindow):
         if doc is None:
             return
         doc.show_pixel_underlay_in_stitch_view = checked
+
+    @Slot(bool)
+    def _on_toggle_density_map(self, checked: bool) -> None:
+        doc = self.active_document
+        if doc is None:
+            return
+        doc.show_density_map = checked
+        self._sync_view_mode_actions(doc)
+
+    @Slot()
+    def _on_find_stitch(self) -> None:
+        doc = self.active_document
+        if doc is None or self.state is None:
+            return
+        plan = doc.stitch_cache.ensure_up_to_date(self.state)
+        total = plan.compute_stats().total_stitches
+        if total <= 0:
+            self.statusBar().showMessage(self.tr("No stitches to jump to."), 3000)
+            return
+        initial = max(1, doc.stitch_player.current_stitch or 1)
+        dialog = FindStitchDialog(plan, initial_stitch=initial, parent=self)
+        chosen: int | None = None
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                chosen = dialog.stitch_number
+        finally:
+            dispose_dialog(dialog)
+        if chosen is not None:
+            doc.jump_to_stitch(chosen)
+            self._sync_view_mode_actions(doc)
+
+    @Slot()
+    def _on_issues_status_clicked(self) -> None:
+        doc = self.active_document
+        if doc is None or self.state is None:
+            self._issues_popover.set_report(None)
+        else:
+            doc.stitch_cache.ensure_up_to_date(self.state)
+            self._issues_popover.set_report(doc.stitch_cache.preflight_report)
+        self._issues_popover.show_above_widget(self._issues_status_button)
+
+    @Slot(object)
+    def _on_issue_spotlight_selected(self, issue: object) -> None:
+        doc = self.active_document
+        if doc is None or not isinstance(issue, DesignIssue):
+            return
+        if doc.view_mode == ViewMode.PIXEL:
+            doc.view_mode = ViewMode.REALISTIC_STITCH
+        doc.canvas.set_issue_spotlight(issue, 0)
+        self._sync_view_mode_actions(doc)
+
+    @Slot(object)
+    def _on_apply_preflight_fix(self, issue: object) -> None:
+        doc = self.active_document
+        if doc is None or self.state is None or not isinstance(issue, DesignIssue):
+            return
+        action = issue.fix_action
+        if action is None:
+            return
+
+        if action == FixAction.SHOW_DENSITY_MAP:
+            if doc.view_mode == ViewMode.PIXEL:
+                doc.view_mode = ViewMode.REALISTIC_STITCH
+            doc.show_density_map = True
+            self._sync_view_mode_actions(doc)
+            return
+
+        if action == FixAction.CENTER_IN_HOOP:
+            plan = doc.stitch_cache.ensure_up_to_date(self.state)
+            bounds = plan.design_bounds_mm or plan.compute_stats().bounds_mm
+            if bounds is None:
+                return
+            hoop_w_mm, hoop_h_mm = plan.hoop_size_mm
+            cx = 0.5 * (bounds[0] + bounds[2])
+            cy = 0.5 * (bounds[1] + bounds[3])
+            dx = 0.5 * hoop_w_mm - cx
+            dy = 0.5 * hoop_h_mm - cy
+            movable = [lyr for lyr in self.state.layers if lyr.visible and not lyr.locked]
+            if not movable:
+                self.statusBar().showMessage(
+                    self.tr("All visible layers are locked; unlock to center."), 3000
+                )
+                return
+            self.state.undo_stack.beginMacro("Center Design in Hoop")
+            for lyr in movable:
+                props = copy.deepcopy(lyr.properties)
+                props.position = (
+                    round(props.position[0] + dx, 2),
+                    round(props.position[1] + dy, 2),
+                )
+                self.state.set_layer_properties(lyr, props)
+            self.state.undo_stack.endMacro()
+            return
+
+        if action == FixAction.FIT_TO_HOOP:
+            target = self.state.selected_layer
+            targets = (
+                [target]
+                if target is not None and not target.locked
+                else [lyr for lyr in self.state.layers if lyr.visible and not lyr.locked]
+            )
+            if not targets:
+                self.statusBar().showMessage(
+                    self.tr("All visible layers are locked; unlock to fit to hoop."), 3000
+                )
+                return
+            if len(targets) > 1:
+                self.state.undo_stack.beginMacro("Fit Layers to Hoop")
+            for lyr in targets:
+                self.state.fit_layer_to_hoop(lyr)
+            if len(targets) > 1:
+                self.state.undo_stack.endMacro()
+            return
+
+        if action == FixAction.CAP_MAX_STITCH_LENGTH:
+            target_uuids = set(issue.layer_uuids)
+            updates: list[tuple[Layer, EmbroideryParameters]] = []
+            for lyr in self.state.layers:
+                if lyr.locked:
+                    continue
+                if target_uuids and lyr.uuid not in target_uuids:
+                    continue
+                if lyr.embroidery_params.max_stitch_length_mm > 12.0:
+                    params = copy.deepcopy(lyr.embroidery_params)
+                    params.max_stitch_length_mm = 12.0
+                    updates.append((lyr, params))
+            self.state.batch_update_layer_embroidery_params(
+                updates, "Cap Max Stitch Length (12.0 mm)"
+            )
+            return
+
+        if action == FixAction.INCREASE_MIN_JUMP:
+            target_uuids = set(issue.layer_uuids)
+            updates = []
+            for lyr in self.state.layers:
+                if lyr.locked:
+                    continue
+                if target_uuids and lyr.uuid not in target_uuids:
+                    continue
+                curr = lyr.embroidery_params.min_jump_stitch_length_mm
+                next_val = max(5.0, curr + 2.0) if curr > 0.0 else 5.0
+                params = copy.deepcopy(lyr.embroidery_params)
+                params.min_jump_stitch_length_mm = next_val
+                updates.append((lyr, params))
+            self.state.batch_update_layer_embroidery_params(
+                updates, "Increase Min Jump Stitch Length"
+            )
+
+    @Slot()
+    def _on_mcp_status_clicked(self) -> None:
+        self._mcp_status_popover.show_above_widget(self._mcp_status_button)
+
+    @Slot(int)
+    def _on_mcp_start_requested(self, port: int) -> None:
+        self._mcp_controller.start_server(port=port)
+
+    @Slot()
+    def _on_mcp_stop_requested(self) -> None:
+        self._mcp_controller.stop_server()
+
+    def on_mcp_status_changed(
+        self,
+        state: McpServerState,
+        *,
+        port: int | None = None,
+        error_message: str = "",
+    ) -> None:
+        """Synchronizes MCP status chip and popover with server lifecycle state."""
+        self._mcp_status_button.set_server_state(state, port=port, error_message=error_message)
+        self._mcp_status_popover.set_server_state(state, port=port, error_message=error_message)
+
+    def on_mcp_tool_called(self, record: McpCallRecord) -> None:
+        """Records an MCP tool invocation and pulses the status-bar activity dot."""
+        self._mcp_status_button.pulse_activity()
+        self._mcp_status_popover.record_call(record)
+
+    @Slot(object)
+    def _on_locked_layer_action_blocked(self, layer: object) -> None:
+        name = getattr(layer, "name", None) or self.tr("Layer")
+        self.statusBar().showMessage(
+            self.tr("'{}' is locked (press Ctrl+L to unlock).").format(name), 3000
+        )
 
     @Slot(bool)
     def _on_toggle_stitch_player(self, checked: bool) -> None:
@@ -2007,6 +2520,10 @@ class MainWindow(QMainWindow):
         if accepted and len(text) > 0:
             layer = TextLayer(text, font_name, color_name)
             layer.name = _default_text_layer_name(text, len(self.state.layers) + 1)
+            if self.state.fabric_preset != CUSTOM_FABRIC_PRESET_ID:
+                layer.embroidery_params = apply_fabric_preset(
+                    layer.embroidery_params, self.state.fabric_preset
+                )
             self._parse_layer_asynchronously(
                 layer, QColor(self.state.canvas_background_color), self._add_layer
             )
@@ -2022,9 +2539,581 @@ class MainWindow(QMainWindow):
         if not selected_items or not layer:
             logger.warning("Cannot delete layer, no layers selected")
             return
+        if layer.locked:
+            self._on_locked_layer_action_blocked(layer)
+            return
 
         # Remove it from the state
         self.state.delete_layer(layer)
+
+    @Slot(bool)
+    def _on_layer_toggle_lock(self, checked: bool) -> None:
+        """Locks or unlocks the currently selected layer."""
+        if self.state is None or self.state.selected_layer is None:
+            return
+        self.state.set_layer_locked(self.state.selected_layer, checked)
+
+    @Slot()
+    def _on_unlock_all_layers(self) -> None:
+        """Unlocks all locked layers in the active document."""
+        if self.state is None:
+            return
+        count = self.state.unlock_all_layers()
+        if count > 0:
+            self.statusBar().showMessage(self.tr("Unlocked {} layer(s).").format(count), 3000)
+
+    @Slot(bool)
+    def _on_toggle_basting_box(self, checked: bool) -> None:
+        """Toggles the automatic first-sewn basting box on the active project."""
+        if self.state is None:
+            return
+        self.state.set_basting_box_settings(enabled=checked)
+
+    @Slot(bool)
+    def _on_toggle_remove_overlaps(self, checked: bool) -> None:
+        """Toggles cross-layer hidden overlap removal on the active project."""
+        if self.state is None:
+            return
+        self.state.set_remove_overlaps_settings(enabled=checked)
+
+    @Slot()
+    def _on_recolor_artwork(self) -> None:
+        """Opens the Recolor / Palette Swap dialog and commits color remaps atomically."""
+        if self.state is None:
+            return
+        if not any(not lyr.locked for lyr in self.state.layers):
+            self.statusBar().showMessage(
+                self.tr("All layers are locked; unlock a layer to recolor."), 3000
+            )
+            return
+        dialog = RecolorDialog(
+            self.state.layers,
+            self.state.selected_layer,
+            default_palette_id=self.state.thread_palette,
+            parent=self,
+        )
+        mapping: dict[str, str] = {}
+        targets: list[Layer] = []
+        accepted = False
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                accepted = True
+                mapping = dialog.color_mapping()
+                targets = dialog.target_layers()
+        finally:
+            dispose_dialog(dialog)
+
+        if accepted and mapping and targets:
+            changed = self.state.recolor_layers(mapping, targets)
+            if changed > 0:
+                self.statusBar().showMessage(
+                    self.tr("Recolored {} partition(s) while preserving stitch routes.").format(
+                        changed
+                    ),
+                    3000,
+                )
+
+    @Slot()
+    def _on_export_test_area(self) -> None:
+        """Opens the interactive Export Test Area dialog for the active stitch plan."""
+        if self.state is None:
+            return
+        plan = self._flush_active_stitch_plan()
+        if plan is None or plan.compute_stats().total_stitches <= 0:
+            self.statusBar().showMessage(
+                self.tr("No stitches available to export a test area."), 3000
+            )
+            return
+
+        default_dir = self._resolve_file_dialog_dir(prefer_image_dir=False)
+        basename = (
+            os.path.splitext(os.path.basename(self.state.project_filename))[0]
+            if self.state.project_filename
+            else "design"
+        )
+        dialog = ExportTestAreaDialog(
+            plan,
+            default_dir=default_dir,
+            default_basename=basename,
+            default_palette_id=self.state.thread_palette,
+            default_snap_to_pec=self.state.properties.embroidery_snap_to_pec,
+            parent=self,
+        )
+        exported_path = None
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                exported_path = dialog.exported_path
+        finally:
+            dispose_dialog(dialog)
+
+        if exported_path is not None:
+            self.statusBar().showMessage(
+                self.tr("Exported test area to {}.").format(exported_path.name), 4000
+            )
+
+    @Slot()
+    def _on_generate_test_swatches(self) -> None:
+        """Opens the Generate Test Swatches dialog and creates a new swatch sheet tab."""
+        if self.state is None:
+            return
+        source_layer = self.state.selected_layer
+        dialog = TestSwatchesDialog(source_layer, self.state.hoop_size, parent=self)
+        spec = None
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                spec = dialog.swatch_spec()
+        finally:
+            dispose_dialog(dialog)
+
+        if spec is None:
+            return
+        swatch_state = build_test_swatches_state(
+            source_layer,
+            hoop_size_inches=self.state.hoop_size,
+            spec=spec,
+            base_state=self.state,
+        )
+        self._create_document(swatch_state, None)
+        self.statusBar().showMessage(
+            self.tr("Generated test swatches tab ({} layers).").format(len(swatch_state.layers)),
+            4000,
+        )
+
+    @Slot(bool)
+    def _on_toggle_contextual_taskbar(self, checked: bool) -> None:
+        """Shows or hides the floating canvas contextual task bar."""
+        self._contextual_taskbar_enabled = bool(checked)
+        self._sync_contextual_taskbar()
+
+    @Slot()
+    def _on_contextual_taskbar_dismissed(self) -> None:
+        """Hides the floating task bar when its close button is clicked."""
+        self._contextual_taskbar_enabled = False
+        with block_signals(self._show_contextual_taskbar_action):
+            self._show_contextual_taskbar_action.setChecked(False)
+        self._sync_contextual_taskbar()
+
+    def _sync_contextual_taskbar(self) -> None:
+        """Refreshes the active document's floating contextual task bar."""
+        doc = self.active_document
+        if doc is None or self.state is None:
+            return
+        doc.contextual_taskbar.sync_for_layer(
+            self.state.selected_layer,
+            enabled_pref=self._contextual_taskbar_enabled,
+        )
+
+    @Slot(str)
+    def _on_taskbar_fill_method_selected(self, fill_method: str) -> None:
+        """Updates the selected layer's fill method from the floating contextual task bar."""
+        if self.state is None or self.state.selected_layer is None:
+            return
+        layer = self.state.selected_layer
+        if layer.locked:
+            self._on_locked_layer_action_blocked(layer)
+            return
+        if layer.embroidery_params.fill_method == fill_method:
+            return
+        params = copy.deepcopy(layer.embroidery_params)
+        params.fill_method = fill_method
+        self.state.set_layer_embroidery_params(layer, params)
+
+    @Slot()
+    def _on_add_patch_border(self) -> None:
+        """Opens the Add Patch Border dialog and adds a silhouette border layer."""
+        if self.state is None or self.state.selected_layer is None:
+            return
+        source_layer = self.state.selected_layer
+        dialog = PatchBorderDialog(source_layer, parent=self)
+        opts = None
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                opts = dialog.border_options()
+        finally:
+            dispose_dialog(dialog)
+
+        if opts is None:
+            return
+        border_layer = build_patch_border_layer(source_layer, opts)
+        if border_layer is None:
+            self.statusBar().showMessage(
+                self.tr("Could not create patch border: layer has no opaque pixels."), 3000
+            )
+            return
+
+        if opts.backing_color:
+            # Place backing+border beneath the sprite so the sprite stitches cleanly on top.
+            self.state.undo_stack.beginMacro("Add Patch Border")
+            self.state.add_layer(border_layer)
+            layers = list(self.state.layers)
+            if border_layer in layers and source_layer in layers:
+                layers.remove(border_layer)
+                target_idx = layers.index(source_layer)
+                layers.insert(target_idx, border_layer)
+                self.state.reorder_layers(layers)
+            self.state.undo_stack.endMacro()
+        else:
+            self.state.add_layer(border_layer)
+
+        self.statusBar().showMessage(
+            self.tr("Added '{}' ({} × {} px).").format(
+                border_layer.name, border_layer.image.width(), border_layer.image.height()
+            ),
+            4000,
+        )
+
+    @Slot()
+    def _on_export_all_formats(self) -> None:
+        """Exports all supported machine formats, PNG preview, PDF report, and README as .zip."""
+        doc = self.active_document
+        if self.state is None or doc is None:
+            return
+        plan = self._flush_active_stitch_plan()
+        if plan is None or plan.compute_stats().total_stitches <= 0:
+            self.statusBar().showMessage(self.tr("No stitches available to export."), 3000)
+            return
+
+        default_dir = self._resolve_file_dialog_dir(prefer_image_dir=False)
+        basename = (
+            os.path.splitext(os.path.basename(self.state.project_filename))[0]
+            if self.state.project_filename
+            else "pixem_design"
+        )
+        suggested = os.path.join(default_dir, f"{basename}_bundle.zip")
+        filepath, _ = QFileDialog.getSaveFileName(
+            self,
+            self.tr("Export All Formats (.zip)"),
+            suggested,
+            self.tr("ZIP Archive (*.zip);;All files (*)"),
+        )
+        if not filepath:
+            return
+        if not os.path.splitext(filepath)[1]:
+            filepath = f"{filepath}.zip"
+
+        preview_bytes: bytes | None = None
+        preview_img = doc.canvas.render_stitch_preview_qimage(
+            ViewMode.REALISTIC_STITCH, show_hoop=True
+        )
+        if preview_img is not None and not preview_img.isNull():
+            ba = QByteArray()
+            buf = QBuffer(ba)
+            if buf.open(QIODevice.OpenModeFlag.WriteOnly) and preview_img.save(buf, "PNG"):
+                preview_bytes = bytes(ba.data())
+            buf.close()
+
+        pdf_bytes: bytes | None = None
+        try:
+            report_opts = ReportOptions(project_title=basename)
+            report_data = build_report_data(plan, report_opts)
+            with tempfile.TemporaryDirectory(prefix="pixem_bundle_pdf_") as tmpdir:
+                tmp_pdf = os.path.join(tmpdir, f"{basename}_report.pdf")
+                export_report_pdf(tmp_pdf, report_data, report_opts)
+                with open(tmp_pdf, "rb") as fh:
+                    pdf_bytes = fh.read()
+        except Exception:
+            logger.exception("Could not embed PDF report inside format bundle")
+
+        try:
+            result = export_all_formats_bundle(
+                plan=plan,
+                output_path=filepath,
+                design_name=basename,
+                origin_mode=self.state.properties.embroidery_origin_mode,
+                snap_to_pec=self.state.properties.embroidery_snap_to_pec,
+                thread_palette=self.state.thread_palette,
+                preview_png_bytes=preview_bytes,
+                report_pdf_bytes=pdf_bytes,
+            )
+        except EmbroideryExportError as exc:
+            QMessageBox.warning(self, self.tr("Export All Formats Failed"), str(exc))
+            return
+
+        self.statusBar().showMessage(
+            self.tr("Exported {} formats to {}.").format(
+                len(result.written_formats), result.output_path.name
+            ),
+            5000,
+        )
+
+    def _schedule_recovery_snapshot(self) -> None:
+        """Schedules a debounced crash-safe recovery snapshot."""
+        self._recovery_timer.start()
+
+    @Slot()
+    def _save_recovery_snapshot(self) -> None:
+        """Persists unsaved open documents atomically for crash recovery."""
+        docs: list[tuple[State, str | None, bool]] = []
+        active_idx = max(0, self._tab_widget.currentIndex())
+        for i in range(self._tab_widget.count()):
+            widget = self._tab_widget.widget(i)
+            if isinstance(widget, Document):
+                docs.append((widget.state, widget.filename, not widget.state.undo_stack.isClean()))
+        try:
+            self._recovery_manager.save_snapshot(docs, active_index=active_idx)
+        except OSError as exc:
+            logger.warning("Failed to save session recovery snapshot: %s", exc)
+
+    def _restore_recovery_snapshot(self, snapshot: RecoverySnapshot) -> int:
+        """Opens all recovered states from ``snapshot`` as new document tabs."""
+        restored = self._recovery_manager.load_recovered_states(snapshot)
+        for state, orig_filename in restored:
+            self._create_document(state, orig_filename)
+        if restored and 0 <= snapshot.active_index < self._tab_widget.count():
+            self._tab_widget.setCurrentIndex(
+                self._tab_widget.count() - len(restored) + snapshot.active_index
+            )
+        return len(restored)
+
+    def _check_startup_recovery(self) -> None:
+        """Prompts to restore unsaved documents left behind by an unclean exit."""
+        snapshot = self._recovery_manager.inspect_startup()
+        if snapshot.quarantined_count > 0:
+            self.statusBar().showMessage(
+                self.tr("Previous crash recovery failed; quarantined {} file(s) safely.").format(
+                    snapshot.quarantined_count
+                ),
+                6000,
+            )
+        if not snapshot.entries:
+            self._recovery_manager.mark_session_active()
+            return
+
+        names = ", ".join(entry.display_name for entry in snapshot.entries[:4])
+        if len(snapshot.entries) > 4:
+            names += f" (+{len(snapshot.entries) - 4} more)"
+        reply = QMessageBox.question(
+            self,
+            self.tr("Restore Unsaved Session"),
+            self.tr(
+                "Pixem found {} unsaved document(s) from an interrupted session ({}).\n"
+                "Restore them now?"
+            ).format(len(snapshot.entries), names),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            count = self._restore_recovery_snapshot(snapshot)
+            self.statusBar().showMessage(
+                self.tr("Restored {} unsaved document(s).").format(count), 5000
+            )
+        self._recovery_manager.clear_session()
+        self._recovery_manager.mark_session_active()
+
+    @Slot()
+    def _on_contextual_taskbar_dismissed(self) -> None:
+        """Hides the floating task bar when its close button is clicked."""
+        self._contextual_taskbar_enabled = False
+        with block_signals(self._show_contextual_taskbar_action):
+            self._show_contextual_taskbar_action.setChecked(False)
+        self._sync_contextual_taskbar()
+
+    def _sync_contextual_taskbar(self) -> None:
+        """Refreshes the active document's floating contextual task bar."""
+        doc = self.active_document
+        if doc is None or self.state is None:
+            return
+        doc.contextual_taskbar.sync_for_layer(
+            self.state.selected_layer,
+            enabled_pref=self._contextual_taskbar_enabled,
+        )
+
+    @Slot(str)
+    def _on_taskbar_fill_method_selected(self, fill_method: str) -> None:
+        """Updates the selected layer's fill method from the floating contextual task bar."""
+        if self.state is None or self.state.selected_layer is None:
+            return
+        layer = self.state.selected_layer
+        if layer.locked:
+            self._on_locked_layer_action_blocked(layer)
+            return
+        if layer.embroidery_params.fill_method == fill_method:
+            return
+        params = copy.deepcopy(layer.embroidery_params)
+        params.fill_method = fill_method
+        self.state.set_layer_embroidery_params(layer, params)
+
+    @Slot()
+    def _on_add_patch_border(self) -> None:
+        """Opens the Add Patch Border dialog and adds a silhouette border layer."""
+        if self.state is None or self.state.selected_layer is None:
+            return
+        source_layer = self.state.selected_layer
+        dialog = PatchBorderDialog(source_layer, parent=self)
+        opts = None
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                opts = dialog.border_options()
+        finally:
+            dispose_dialog(dialog)
+
+        if opts is None:
+            return
+        border_layer = build_patch_border_layer(source_layer, opts)
+        if border_layer is None:
+            self.statusBar().showMessage(
+                self.tr("Could not create patch border: layer has no opaque pixels."), 3000
+            )
+            return
+
+        if opts.backing_color:
+            # Place backing+border beneath the sprite so the sprite stitches cleanly on top.
+            self.state.undo_stack.beginMacro("Add Patch Border")
+            self.state.add_layer(border_layer)
+            layers = list(self.state.layers)
+            if border_layer in layers and source_layer in layers:
+                layers.remove(border_layer)
+                target_idx = layers.index(source_layer)
+                layers.insert(target_idx, border_layer)
+                self.state.reorder_layers(layers)
+            self.state.undo_stack.endMacro()
+        else:
+            self.state.add_layer(border_layer)
+
+        self.statusBar().showMessage(
+            self.tr("Added '{}' ({} × {} px).").format(
+                border_layer.name, border_layer.image.width(), border_layer.image.height()
+            ),
+            4000,
+        )
+
+    @Slot()
+    def _on_export_all_formats(self) -> None:
+        """Exports all supported machine formats, PNG preview, PDF report, and README as .zip."""
+        doc = self.active_document
+        if self.state is None or doc is None:
+            return
+        plan = self._flush_active_stitch_plan()
+        if plan is None or plan.compute_stats().total_stitches <= 0:
+            self.statusBar().showMessage(self.tr("No stitches available to export."), 3000)
+            return
+
+        default_dir = self._resolve_file_dialog_dir(prefer_image_dir=False)
+        basename = (
+            os.path.splitext(os.path.basename(self.state.project_filename))[0]
+            if self.state.project_filename
+            else "pixem_design"
+        )
+        suggested = os.path.join(default_dir, f"{basename}_bundle.zip")
+        filepath, _ = QFileDialog.getSaveFileName(
+            self,
+            self.tr("Export All Formats (.zip)"),
+            suggested,
+            self.tr("ZIP Archive (*.zip);;All files (*)"),
+        )
+        if not filepath:
+            return
+        if not os.path.splitext(filepath)[1]:
+            filepath = f"{filepath}.zip"
+
+        preview_bytes: bytes | None = None
+        preview_img = doc.canvas.render_stitch_preview_qimage(
+            ViewMode.REALISTIC_STITCH, show_hoop=True
+        )
+        if preview_img is not None and not preview_img.isNull():
+            ba = QByteArray()
+            buf = QBuffer(ba)
+            if buf.open(QIODevice.OpenModeFlag.WriteOnly) and preview_img.save(buf, "PNG"):
+                preview_bytes = bytes(ba.data())
+            buf.close()
+
+        pdf_bytes: bytes | None = None
+        try:
+            report_opts = ReportOptions(project_title=basename)
+            report_data = build_report_data(plan, report_opts)
+            with tempfile.TemporaryDirectory(prefix="pixem_bundle_pdf_") as tmpdir:
+                tmp_pdf = os.path.join(tmpdir, f"{basename}_report.pdf")
+                export_report_pdf(tmp_pdf, report_data, report_opts)
+                with open(tmp_pdf, "rb") as fh:
+                    pdf_bytes = fh.read()
+        except Exception:
+            logger.exception("Could not embed PDF report inside format bundle")
+
+        try:
+            result = export_all_formats_bundle(
+                plan=plan,
+                output_path=filepath,
+                design_name=basename,
+                origin_mode=self.state.properties.embroidery_origin_mode,
+                snap_to_pec=self.state.properties.embroidery_snap_to_pec,
+                thread_palette=self.state.thread_palette,
+                preview_png_bytes=preview_bytes,
+                report_pdf_bytes=pdf_bytes,
+            )
+        except EmbroideryExportError as exc:
+            QMessageBox.warning(self, self.tr("Export All Formats Failed"), str(exc))
+            return
+
+        self.statusBar().showMessage(
+            self.tr("Exported {} formats to {}.").format(
+                len(result.written_formats), result.output_path.name
+            ),
+            5000,
+        )
+
+    def _schedule_recovery_snapshot(self) -> None:
+        """Schedules a debounced crash-safe recovery snapshot."""
+        self._recovery_timer.start()
+
+    @Slot()
+    def _save_recovery_snapshot(self) -> None:
+        """Persists unsaved open documents atomically for crash recovery."""
+        docs: list[tuple[State, str | None, bool]] = []
+        active_idx = max(0, self._tab_widget.currentIndex())
+        for i in range(self._tab_widget.count()):
+            widget = self._tab_widget.widget(i)
+            if isinstance(widget, Document):
+                docs.append((widget.state, widget.filename, not widget.state.undo_stack.isClean()))
+        try:
+            self._recovery_manager.save_snapshot(docs, active_index=active_idx)
+        except OSError as exc:
+            logger.warning("Failed to save session recovery snapshot: %s", exc)
+
+    def _restore_recovery_snapshot(self, snapshot: RecoverySnapshot) -> int:
+        """Opens all recovered states from ``snapshot`` as new document tabs."""
+        restored = self._recovery_manager.load_recovered_states(snapshot)
+        for state, orig_filename in restored:
+            self._create_document(state, orig_filename)
+        if restored and 0 <= snapshot.active_index < self._tab_widget.count():
+            self._tab_widget.setCurrentIndex(
+                self._tab_widget.count() - len(restored) + snapshot.active_index
+            )
+        return len(restored)
+
+    def _check_startup_recovery(self) -> None:
+        """Prompts to restore unsaved documents left behind by an unclean exit."""
+        snapshot = self._recovery_manager.inspect_startup()
+        if snapshot.quarantined_count > 0:
+            self.statusBar().showMessage(
+                self.tr("Previous crash recovery failed; quarantined {} file(s) safely.").format(
+                    snapshot.quarantined_count
+                ),
+                6000,
+            )
+        if not snapshot.entries:
+            self._recovery_manager.mark_session_active()
+            return
+
+        names = ", ".join(entry.display_name for entry in snapshot.entries[:4])
+        if len(snapshot.entries) > 4:
+            names += f" (+{len(snapshot.entries) - 4} more)"
+        reply = QMessageBox.question(
+            self,
+            self.tr("Restore Unsaved Session"),
+            self.tr(
+                "Pixem found {} unsaved document(s) from an interrupted session ({}).\n"
+                "Restore them now?"
+            ).format(len(snapshot.entries), names),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            count = self._restore_recovery_snapshot(snapshot)
+            self.statusBar().showMessage(
+                self.tr("Restored {} unsaved document(s).").format(count), 5000
+            )
+        self._recovery_manager.clear_session()
+        self._recovery_manager.mark_session_active()
 
     @Slot()
     def _on_layer_duplicate(self) -> None:
@@ -2044,6 +3133,9 @@ class MainWindow(QMainWindow):
             return
         layer = self.state.selected_layer
         if layer:
+            if layer.locked:
+                self._on_locked_layer_action_blocked(layer)
+                return
             new_image, new_partitions = layer.flipped_image_and_partitions(True, False)
             self.state.update_layer_image_and_partitions(layer, new_image, new_partitions)
 
@@ -2054,6 +3146,9 @@ class MainWindow(QMainWindow):
             return
         layer = self.state.selected_layer
         if layer:
+            if layer.locked:
+                self._on_locked_layer_action_blocked(layer)
+                return
             new_image, new_partitions = layer.flipped_image_and_partitions(False, True)
             self.state.update_layer_image_and_partitions(layer, new_image, new_partitions)
 
@@ -2064,6 +3159,9 @@ class MainWindow(QMainWindow):
             return
         layer = self.state.selected_layer
         if not isinstance(layer, ImageLayer):
+            return
+        if layer.locked:
+            self._on_locked_layer_action_blocked(layer)
             return
 
         crop_rect = find_content_crop_rect(layer.image)
@@ -2133,6 +3231,9 @@ class MainWindow(QMainWindow):
         with block_signals(self._layer_list):
             layer = self.state.selected_layer
             if layer:
+                if layer.locked:
+                    self._on_locked_layer_action_blocked(layer)
+                    return
                 self.state.fit_layer_to_hoop(layer)
 
     @Slot()
@@ -2140,6 +3241,9 @@ class MainWindow(QMainWindow):
         """Slot to align the selected layer based on the triggered action."""
         s = self.sender()
         if self.state is None or self.state.selected_layer is None:
+            return
+        if self.state.selected_layer.locked:
+            self._on_locked_layer_action_blocked(self.state.selected_layer)
             return
         x, y = self.state.selected_layer.calculate_pos_for_align(s.data(), self.state.hoop_size)
         self._position_x_spinbox.setValue(x)
@@ -2619,6 +3723,9 @@ class MainWindow(QMainWindow):
         vis_label = self.tr("Hide Layer") if layer.visible else self.tr("Show Layer")
         vis_act = menu.addAction(vis_label)
         dynamic_tags[vis_act] = "toggle_visible"
+        lock_label = self.tr("Unlock Layer") if layer.locked else self.tr("Lock Layer")
+        lock_act = menu.addAction(lock_label)
+        dynamic_tags[lock_act] = "toggle_locked"
         menu.addSeparator()
         menu.addAction(self._delete_layer_action)
         return menu, dynamic_tags
@@ -2643,6 +3750,8 @@ class MainWindow(QMainWindow):
             props = copy.deepcopy(layer.properties)
             props.visible = not layer.visible
             self.state.set_layer_properties(layer, props)
+        elif tag == "toggle_locked" and self.state is not None:
+            self.state.set_layer_locked(layer, not layer.locked)
 
     @Slot(object, object)
     def _on_canvas_context_menu(self, global_pos: QPoint, layer_uuid: str | None) -> None:
@@ -2730,6 +3839,7 @@ class MainWindow(QMainWindow):
 
         if self.state.selected_layer == layer:
             self._populate_property_editor(layer.properties)
+            self._embroidery_params_panel.update_ui_state()
 
         self._refresh_active_stitch_plan()
         self._update_qactions()
@@ -2770,6 +3880,7 @@ class MainWindow(QMainWindow):
 
         if self.state.selected_layer == layer:
             self._populate_embroidery_editor(layer.embroidery_params)
+            self._sync_contextual_taskbar()
         self._refresh_active_stitch_plan()
         if self.canvas:
             self.canvas.update()
@@ -2793,11 +3904,24 @@ class MainWindow(QMainWindow):
             StatePropertyFlags.CANVAS_BACKGROUND_COLOR,
             StatePropertyFlags.PARTITION_FOREGROUND_COLOR,
             StatePropertyFlags.PARTITION_BACKGROUND_COLOR,
+            StatePropertyFlags.FABRIC_PRESET,
+            StatePropertyFlags.BASTING_BOX,
+            StatePropertyFlags.REMOVE_OVERLAPS,
         ]:
             return
 
-        if flag == StatePropertyFlags.HOOP_SIZE:
+        if flag in (
+            StatePropertyFlags.HOOP_SIZE,
+            StatePropertyFlags.BASTING_BOX,
+            StatePropertyFlags.REMOVE_OVERLAPS,
+        ):
             self._refresh_active_stitch_plan()
+            if flag == StatePropertyFlags.BASTING_BOX:
+                with block_signals(self._toggle_basting_box_action):
+                    self._toggle_basting_box_action.setChecked(properties.basting_box_enabled)
+            elif flag == StatePropertyFlags.REMOVE_OVERLAPS:
+                with block_signals(self._toggle_remove_overlaps_action):
+                    self._toggle_remove_overlaps_action.setChecked(properties.remove_overlaps)
         elif flag == StatePropertyFlags.HOOP_VISIBLE:
             with block_signals(self._show_hoop_action):
                 self._show_hoop_action.setChecked(properties.hoop_visible)
@@ -3205,6 +4329,7 @@ class MainWindow(QMainWindow):
             command = stack.command(index)
             if command:
                 self.statusBar().showMessage(self.tr("Undone: ") + command.text(), 5000)
+        self._schedule_recovery_snapshot()
 
     def _dispatch_mcp_future(
         self,

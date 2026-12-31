@@ -7,11 +7,13 @@ import contextlib
 import logging
 import weakref
 
-from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtCore import QEvent, QObject, Qt, Signal, Slot
 from PySide6.QtGui import QUndoStack
 from PySide6.QtWidgets import QGridLayout, QVBoxLayout, QWidget
 
 from canvas import Canvas, ViewMode
+from canvas_stitch_renderer import needle_position_at_limit
+from contextual_taskbar import ContextualTaskBar
 from embroidery.model import StitchPlan
 from preferences import get_global_preferences
 from rulers import VALID_RULER_UNITS, CanvasRuler, RulerCornerButton
@@ -72,6 +74,11 @@ class Document(QWidget):
         return self._stitch_player
 
     @property
+    def contextual_taskbar(self) -> ContextualTaskBar:
+        """Floating ``ContextualTaskBar`` overlay anchored inside the canvas viewport."""
+        return self._contextual_taskbar
+
+    @property
     def stitch_player_visible(self) -> bool:
         """Whether the stitch playback bar is currently visible."""
         return self._stitch_player_visible
@@ -102,6 +109,15 @@ class Document(QWidget):
     @show_pixel_underlay_in_stitch_view.setter
     def show_pixel_underlay_in_stitch_view(self, value: bool) -> None:
         self._canvas.show_pixel_underlay_in_stitch_view = bool(value)
+
+    @property
+    def show_density_map(self) -> bool:
+        """Whether the thread density heatmap overlay is active."""
+        return self._canvas.show_density_map
+
+    @show_density_map.setter
+    def show_density_map(self, value: bool) -> None:
+        self._canvas.show_density_map = bool(value)
 
     @property
     def filename(self) -> str | None:
@@ -161,6 +177,8 @@ class Document(QWidget):
         self._v_ruler = CanvasRuler(Qt.Orientation.Vertical, viewport_container)
 
         self._canvas = Canvas(self._state, stitch_cache=self._stitch_cache)
+        self._contextual_taskbar = ContextualTaskBar(self._canvas)
+        self._canvas.installEventFilter(self)
 
         grid.addWidget(self._ruler_corner, 0, 0)
         grid.addWidget(self._h_ruler, 0, 1)
@@ -177,6 +195,12 @@ class Document(QWidget):
         self._stitch_player = StitchPlayerWidget(self)
         self._stitch_player.setVisible(False)
         layout.addWidget(self._stitch_player)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """Keeps the floating contextual task bar anchored cleanly when the canvas resizes."""
+        if watched is self._canvas and event.type() == QEvent.Type.Resize:
+            self._contextual_taskbar.reposition_in_parent()
+        return super().eventFilter(watched, event)
 
     def _connect_signals(self) -> None:
         self._stitch_cache.plan_updated.connect(self._on_stitch_plan_updated)
@@ -270,6 +294,39 @@ class Document(QWidget):
             self._canvas.stitch_limit = None
 
         self.stitch_player_visibility_changed.emit(target)
+
+    def jump_to_stitch(self, stitch_number: int) -> bool:
+        """Seeks the Stitch Simulator to 1-indexed ``stitch_number`` and centers the needle.
+
+        Switches from Pixel View to Realistic Stitch View, opens and pauses the
+        ``StitchPlayerWidget``, seeks to ``stitch_number``, and focuses the canvas
+        viewport on the needle position.
+
+        Args:
+            stitch_number: 1-indexed target stitch number.
+
+        Returns:
+            True if the stitch plan contained at least one stitch and navigation
+            succeeded, False otherwise.
+        """
+        plan = self._stitch_cache.ensure_up_to_date(self._state)
+        total = plan.compute_stats().total_stitches
+        if total <= 0:
+            return False
+
+        clamped = max(1, min(total, int(stitch_number)))
+        if self._canvas.view_mode == ViewMode.PIXEL:
+            self._canvas.view_mode = ViewMode.REALISTIC_STITCH
+
+        self.set_stitch_player_visible(True)
+        self._stitch_player.pause()
+        self._stitch_player.seek(clamped)
+        self._canvas.stitch_limit = clamped
+
+        needle_pos = needle_position_at_limit(plan, self._state, clamped)
+        if needle_pos is not None:
+            self._canvas.focus_world_point(needle_pos[0], needle_pos[1], min_zoom=2.0)
+        return True
 
     def undo_stack(self) -> QUndoStack:
         """Returns the ``QUndoStack`` associated with this document's state."""

@@ -16,15 +16,24 @@ from PySide6.QtWidgets import (
     QDockWidget,
     QDoubleSpinBox,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPushButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QWidget,
 )
 
-from embroidery import DEFAULT_FILL_PARAMS, DEFAULT_MIN_JUMP_MM
+from embroidery import (
+    CUSTOM_FABRIC_PRESET_ID,
+    DEFAULT_FILL_PARAMS,
+    DEFAULT_MIN_JUMP_MM,
+    FABRIC_PRESETS,
+    match_fabric_preset,
+)
 from layer import (
     EMBROIDERY_FLOAT_BOUNDS,
     EMBROIDERY_INT_BOUNDS,
@@ -60,6 +69,18 @@ def block_signals(objs: QObject | Iterable[QObject]) -> Iterator[None]:
             objs.blockSignals(False)
 
 
+def _wrap_in_dock_scroll_area(content: QWidget) -> QScrollArea:
+    """Wraps a form panel in a frameless scroll area so docks never inflate window height."""
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    scroll.setMinimumSize(180, 96)
+    scroll.setWidget(content)
+    return scroll
+
+
 class LayerPropertyPanel:
     """Manages the Layer Properties dock widget and single-field delta updates."""
 
@@ -93,6 +114,10 @@ class LayerPropertyPanel:
         )
 
         self.pixel_aspect_ratio_combo = QComboBox()
+        self.pixel_aspect_ratio_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.pixel_aspect_ratio_combo.setMinimumContentsLength(10)
         self.pixel_aspect_ratio_combo.addItems(["Square", "VGA / NTSC", "PAL-N", "Freeform"])
         self.pixel_aspect_ratio_combo.currentIndexChanged.connect(
             self.on_pixel_aspect_ratio_changed
@@ -165,6 +190,12 @@ class LayerPropertyPanel:
             QCoreApplication.translate("MainWindow", "Visible:"), self.visible_checkbox
         )
 
+        self.locked_checkbox = QCheckBox()
+        self.locked_checkbox.stateChanged.connect(self._on_locked_edited)
+        self.layout.addRow(
+            QCoreApplication.translate("MainWindow", "Locked:"), self.locked_checkbox
+        )
+
         self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
         self.opacity_slider.setRange(0, 100)
         self.opacity_slider.setValue(100)
@@ -186,7 +217,7 @@ class LayerPropertyPanel:
             QCoreApplication.translate("MainWindow", "Layer Properties"), window
         )
         self.dock.setObjectName("property_dock")
-        self.dock.setWidget(self.editor)
+        self.dock.setWidget(_wrap_in_dock_scroll_area(self.editor))
         window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock)
 
     def populate(self, properties: LayerProperties) -> None:
@@ -207,6 +238,8 @@ class LayerPropertyPanel:
             self.pixel_height_spinbox.setValue(properties.pixel_size[1])
         with block_signals(self.visible_checkbox):
             self.visible_checkbox.setChecked(properties.visible)
+        with block_signals(self.locked_checkbox):
+            self.locked_checkbox.setChecked(properties.locked)
         opacity_pct = round(properties.opacity * 100)
         with block_signals((self.opacity_slider, self.opacity_spinbox)):
             self.opacity_slider.setValue(opacity_pct)
@@ -214,7 +247,24 @@ class LayerPropertyPanel:
         with block_signals(self.pixel_aspect_ratio_combo):
             self.pixel_aspect_ratio_combo.setCurrentText(properties.pixel_aspect_ratio_mode)
 
-        self.pixel_height_spinbox.setEnabled(properties.pixel_aspect_ratio_mode == "Freeform")
+        editable = not properties.locked
+        for widget in (
+            self.name_edit,
+            self.position_x_spinbox,
+            self.position_y_spinbox,
+            self.pixel_aspect_ratio_combo,
+            self.pixel_width_spinbox,
+            self.layer_width_spinbox,
+            self.layer_height_spinbox,
+            self.rotation_slider,
+            self.rotation_spinbox,
+            self.opacity_slider,
+            self.opacity_spinbox,
+        ):
+            widget.setEnabled(editable)
+        self.pixel_height_spinbox.setEnabled(
+            editable and properties.pixel_aspect_ratio_mode == "Freeform"
+        )
 
         state = self._window.state
         selected_layer = state.selected_layer if state is not None else None
@@ -267,6 +317,9 @@ class LayerPropertyPanel:
 
     def _on_visible_edited(self) -> None:
         self._apply_layer_property_delta(visible=self.visible_checkbox.isChecked())
+
+    def _on_locked_edited(self) -> None:
+        self._apply_layer_property_delta(locked=self.locked_checkbox.isChecked())
 
     def _on_opacity_edited(self) -> None:
         self._apply_layer_property_delta(opacity=self.opacity_slider.value() / 100.0)
@@ -379,6 +432,39 @@ class EmbroideryParamsPanel:
         self.editor.setEnabled(False)
         self.layout = QFormLayout(self.editor)
 
+        self.fabric_preset_combo = QComboBox()
+        self.fabric_preset_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.fabric_preset_combo.setMinimumContentsLength(12)
+        self.fabric_preset_combo.addItem(
+            QCoreApplication.translate("MainWindow", "Custom"), CUSTOM_FABRIC_PRESET_ID
+        )
+        for preset in FABRIC_PRESETS:
+            self.fabric_preset_combo.addItem(preset.display_name, preset.preset_id)
+            idx = self.fabric_preset_combo.count() - 1
+            self.fabric_preset_combo.setItemData(
+                idx, preset.description, Qt.ItemDataRole.ToolTipRole
+            )
+        self.fabric_preset_combo.currentIndexChanged.connect(self._on_fabric_preset_selected)
+
+        self.apply_fabric_all_button = QPushButton(QCoreApplication.translate("MainWindow", "All"))
+        self.apply_fabric_all_button.setToolTip(
+            QCoreApplication.translate(
+                "MainWindow",
+                "Apply the selected Fabric Preset to all unlocked layers and set as document default",
+            )
+        )
+        self.apply_fabric_all_button.setMaximumWidth(44)
+        self.apply_fabric_all_button.clicked.connect(self._on_apply_fabric_to_all_layers)
+
+        fabric_row = QHBoxLayout()
+        fabric_row.setContentsMargins(0, 0, 0, 0)
+        fabric_row.setSpacing(4)
+        fabric_row.addWidget(self.fabric_preset_combo, 1)
+        fabric_row.addWidget(self.apply_fabric_all_button)
+        self.layout.addRow(QCoreApplication.translate("MainWindow", "Fabric Preset:"), fabric_row)
+
         self.pull_compensation_spinbox = QDoubleSpinBox()
         self.layout.addRow(
             QCoreApplication.translate("MainWindow", "Pull Compensation (mm):"),
@@ -409,6 +495,10 @@ class EmbroideryParamsPanel:
         )
 
         self.fill_method_combo = QComboBox()
+        self.fill_method_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.fill_method_combo.setMinimumContentsLength(10)
         fill_items = {
             "auto_fill": QCoreApplication.translate("MainWindow", "Auto Fill"),
             "circular_fill": QCoreApplication.translate("MainWindow", "Circular Fill"),
@@ -466,7 +556,7 @@ class EmbroideryParamsPanel:
             QCoreApplication.translate("MainWindow", "Layer Embroidery Properties"), window
         )
         self.dock.setObjectName("layer_embroidery_dock")
-        self.dock.setWidget(self.editor)
+        self.dock.setWidget(_wrap_in_dock_scroll_area(self.editor))
         window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock)
 
     def _configure_spinboxes(self) -> None:
@@ -521,21 +611,71 @@ class EmbroideryParamsPanel:
             self.cross_stitch_passes_spinbox.setValue(embroidery_params.cross_stitch_passes)
         with block_signals(self.fill_underlay_checkbox):
             self.fill_underlay_checkbox.setChecked(embroidery_params.fill_underlay)
+        self._sync_fabric_preset_combo(embroidery_params)
 
         self.update_ui_state()
 
+    def _sync_fabric_preset_combo(self, embroidery_params: EmbroideryParameters) -> None:
+        matched_id = match_fabric_preset(embroidery_params)
+        with block_signals(self.fabric_preset_combo):
+            idx = self.fabric_preset_combo.findData(matched_id)
+            self.fabric_preset_combo.setCurrentIndex(max(idx, 0))
+        self.apply_fabric_all_button.setEnabled(matched_id != CUSTOM_FABRIC_PRESET_ID)
+
+    def _on_fabric_preset_selected(self) -> None:
+        state = self._window.state
+        if state is None:
+            return
+        selected_layer = state.selected_layer
+        preset_id = self.fabric_preset_combo.currentData()
+        if not isinstance(preset_id, str):
+            return
+        self.apply_fabric_all_button.setEnabled(preset_id != CUSTOM_FABRIC_PRESET_ID)
+        if selected_layer is None or selected_layer.locked or preset_id == CUSTOM_FABRIC_PRESET_ID:
+            return
+        state.apply_fabric_preset_to_layer(selected_layer, preset_id)
+
+    def _on_apply_fabric_to_all_layers(self) -> None:
+        state = self._window.state
+        if state is None:
+            return
+        preset_id = self.fabric_preset_combo.currentData()
+        if not isinstance(preset_id, str) or preset_id == CUSTOM_FABRIC_PRESET_ID:
+            return
+        count = state.apply_fabric_preset_to_all_layers(preset_id)
+        self._window.statusBar().showMessage(
+            QCoreApplication.translate(
+                "MainWindow", "Applied fabric preset to {} layer(s)."
+            ).format(count),
+            3000,
+        )
+
     def update_ui_state(self) -> None:
         """Updates enabled/disabled controls to match the active fill method."""
+        state = self._window.state
+        selected = state.selected_layer if state is not None else None
+        is_locked = selected is not None and selected.locked
         fill_method = self.fill_method_combo.currentData()
-        enable_angles = fill_method in ("legacy_fill", "auto_fill")
+        enable_angles = not is_locked and fill_method in ("legacy_fill", "auto_fill")
+        self.fabric_preset_combo.setEnabled(not is_locked and fill_method != "cross_stitch")
+        preset_data = self.fabric_preset_combo.currentData()
+        self.apply_fabric_all_button.setEnabled(
+            not is_locked
+            and fill_method != "cross_stitch"
+            and preset_data != CUSTOM_FABRIC_PRESET_ID
+        )
+        self.fill_method_combo.setEnabled(not is_locked)
+        self.max_stitch_length_spinbox.setEnabled(not is_locked)
+        self.min_jump_stitch_length_spinbox.setEnabled(not is_locked)
         self.odd_angle_spinbox.setEnabled(enable_angles)
         self.even_angle_spinbox.setEnabled(enable_angles)
         self.fill_underlay_checkbox.setEnabled(enable_angles)
         self.row_spacing_spinbox.setEnabled(
-            fill_method in ("auto_fill", "legacy_fill", "contour_fill", "circular_fill")
+            not is_locked
+            and fill_method in ("auto_fill", "legacy_fill", "contour_fill", "circular_fill")
         )
-        self.pull_compensation_spinbox.setEnabled(fill_method != "cross_stitch")
-        self.cross_stitch_passes_spinbox.setEnabled(fill_method == "cross_stitch")
+        self.pull_compensation_spinbox.setEnabled(not is_locked and fill_method != "cross_stitch")
+        self.cross_stitch_passes_spinbox.setEnabled(not is_locked and fill_method == "cross_stitch")
 
     def on_update_embroidery_property(self) -> None:
         """Commits updated embroidery parameters onto the selected layer."""

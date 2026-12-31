@@ -80,6 +80,7 @@ SHORTCUT_SECTIONS: tuple[ShortcutSection, ...] = (
             ShortcutEntry(
                 "Ctrl+U", QT_TRANSLATE_NOOP("ShortcutsDialog", "Show Faint Pixel Underlay")
             ),
+            ShortcutEntry("Ctrl+Shift+M", QT_TRANSLATE_NOOP("ShortcutsDialog", "Show Density Map")),
             ShortcutEntry("Ctrl+G", QT_TRANSLATE_NOOP("ShortcutsDialog", "Show Grid")),
             ShortcutEntry("Ctrl+R", QT_TRANSLATE_NOOP("ShortcutsDialog", "Show Rulers")),
             ShortcutEntry("Ctrl+0", QT_TRANSLATE_NOOP("ShortcutsDialog", "Reset Zoom (1:1)")),
@@ -119,6 +120,13 @@ SHORTCUT_SECTIONS: tuple[ShortcutSection, ...] = (
                 "Ctrl+Shift+H", QT_TRANSLATE_NOOP("ShortcutsDialog", "Fit Layer to Hoop")
             ),
             ShortcutEntry(
+                "Ctrl+L", QT_TRANSLATE_NOOP("ShortcutsDialog", "Lock / Unlock Selected Layer")
+            ),
+            ShortcutEntry(
+                "Ctrl+Shift+C",
+                QT_TRANSLATE_NOOP("ShortcutsDialog", "Recolor / Palette Swap..."),
+            ),
+            ShortcutEntry(
                 "Ctrl+Alt+P", QT_TRANSLATE_NOOP("ShortcutsDialog", "Edit Selected Partition")
             ),
             ShortcutEntry(
@@ -132,6 +140,7 @@ SHORTCUT_SECTIONS: tuple[ShortcutSection, ...] = (
             ShortcutEntry(
                 "Ctrl+Shift+P", QT_TRANSLATE_NOOP("ShortcutsDialog", "Toggle Stitch Simulator")
             ),
+            ShortcutEntry("Ctrl+Shift+F", QT_TRANSLATE_NOOP("ShortcutsDialog", "Find Stitch...")),
             ShortcutEntry(
                 "K", QT_TRANSLATE_NOOP("ShortcutsDialog", "Play / Pause Stitch Simulation")
             ),

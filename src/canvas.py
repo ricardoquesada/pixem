@@ -59,7 +59,14 @@ from canvas_transform_controller import (
     center_rotation_transform,
     format_transform_hud_text,
 )
-from embroidery import StitchPlan
+from embroidery import (
+    DesignIssue,
+    IssueSeverity,
+    StitchPlan,
+    ThreadDensityGrid,
+    compute_basting_box_rect_mm,
+)
+from issues_ui import IssueSpotlightBanner
 from layer import INCHES_TO_MM, Layer
 from preferences import Preferences, get_global_preferences
 from shape import Path, Rect
@@ -68,10 +75,7 @@ from state_properties import StatePropertyFlags
 from stitch_cache import StitchPlanCache
 from stitch_inspector import StitchInspectionResult, inspect_stitch_at
 from viewport_zoom import WHEEL_PAN_PX_PER_STEP as _WHEEL_PAN_PX_PER_STEP
-from viewport_zoom import (
-    ViewportZoomController,
-    wheel_event_pan_delta,
-)
+from viewport_zoom import ViewportZoomController, wheel_event_pan_delta
 
 # Re-export extracted stitch shader and helper symbols for Canvas callers and tests.
 HIGH_ZOOM_DOT_SCALE_THRESHOLD = stitch_rendering.HIGH_ZOOM_DOT_SCALE_THRESHOLD
@@ -155,6 +159,9 @@ class Canvas(QWidget):
     stitch_hovered = Signal(object)
     canvas_context_menu_requested = Signal(object, object)
     viewport_changed = Signal(float, float, float)
+    locked_layer_action_blocked = Signal(object)
+    spotlight_fix_requested = Signal(object)
+    spotlight_changed = Signal(object, int)
 
     class Mode(IntEnum):
         """The operating mode of the canvas."""
@@ -174,11 +181,22 @@ class Canvas(QWidget):
         self._view_mode = ViewMode.PIXEL
         self._show_jump_stitches = True
         self._show_pixel_underlay_in_stitch_view = False
+        self._show_density_map = False
         self._stitch_limit: int | None = None
         self._quick_peek_pixel_active = False
         self._follow_needle = False
         self._last_hovered_stitch: StitchInspectionResult | None = None
         self._prefs_ref: weakref.ref[Preferences] | None = None
+        self._density_spans_cache_key: tuple[int, float, float] | None = None
+        self._density_spans_cache: list[tuple[QRectF, QColor]] = []
+        self._spotlight_issue: DesignIssue | None = None
+        self._spotlight_spot_index: int = 0
+
+        self._spotlight_banner = IssueSpotlightBanner(self)
+        self._spotlight_banner.prev_requested.connect(self._on_spotlight_prev)
+        self._spotlight_banner.next_requested.connect(self._on_spotlight_next)
+        self._spotlight_banner.fix_requested.connect(self.spotlight_fix_requested.emit)
+        self._spotlight_banner.close_requested.connect(self.clear_issue_spotlight)
 
         self._stitch_cache: StitchPlanCache = (
             stitch_cache if stitch_cache is not None else StitchPlanCache(state, parent=self)
@@ -409,7 +427,135 @@ class Canvas(QWidget):
     @override
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
+        self._position_spotlight_banner()
         self._emit_viewport_changed()
+
+    @property
+    def show_density_map(self) -> bool:
+        """Whether the thread density heatmap overlay is active."""
+        return self._show_density_map
+
+    @show_density_map.setter
+    def show_density_map(self, value: bool) -> None:
+        flag = bool(value)
+        if flag == self._show_density_map:
+            return
+        self._show_density_map = flag
+        self.update()
+
+    @property
+    def spotlight_issue(self) -> DesignIssue | None:
+        """Currently spotlighted pre-flight ``DesignIssue``, or None."""
+        return self._spotlight_issue
+
+    @property
+    def spotlight_spot_index(self) -> int:
+        """Active spot index within ``spotlight_issue.spots``."""
+        return self._spotlight_spot_index
+
+    def focus_world_point(
+        self,
+        x_mm: float,
+        y_mm: float,
+        *,
+        min_zoom: float | None = None,
+    ) -> None:
+        """Centers the viewport on ``(x_mm, y_mm)``, optionally zooming in to ``min_zoom``."""
+        if self._state is None:
+            return
+        self._gesture_pinch_active = False
+        self._is_interactive_zooming = False
+        self._zoom_settle_timer.stop()
+        self._view_center_mm = QPointF(
+            max(-MAX_PAN_MM, min(MAX_PAN_MM, float(x_mm))),
+            max(-MAX_PAN_MM, min(MAX_PAN_MM, float(y_mm))),
+        )
+        if min_zoom is not None and self._state.zoom_factor < min_zoom:
+            clamped = max(MIN_ZOOM_FACTOR, min(MAX_ZOOM_FACTOR, float(min_zoom)))
+            self._apply_state_zoom(clamped)
+        self._emit_viewport_changed()
+        self.update()
+
+    def focus_world_rect(
+        self,
+        bounds_mm: tuple[float, float, float, float],
+        *,
+        min_span_mm: float = 10.0,
+        pad_factor: float = 1.8,
+    ) -> None:
+        """Centers and zooms the viewport to frame ``bounds_mm`` with surrounding context."""
+        if self._state is None:
+            return
+        min_x, min_y, max_x, max_y = bounds_mm
+        cx = 0.5 * (min_x + max_x)
+        cy = 0.5 * (min_y + max_y)
+        span_w = max(min_span_mm, (max_x - min_x) * pad_factor)
+        span_h = max(min_span_mm, (max_y - min_y) * pad_factor)
+
+        vw = max(120.0, float(self.width()) - FIT_VIEWPORT_MARGIN_PX)
+        vh = max(120.0, float(self.height()) - FIT_VIEWPORT_MARGIN_PX)
+        target_zoom = min(
+            vw / (span_w * DEFAULT_SCALE_FACTOR),
+            vh / (span_h * DEFAULT_SCALE_FACTOR),
+        )
+        clamped_zoom = max(MIN_ZOOM_FACTOR, min(MAX_ZOOM_FACTOR, target_zoom))
+
+        self._gesture_pinch_active = False
+        self._is_interactive_zooming = False
+        self._zoom_settle_timer.stop()
+        self._view_center_mm = QPointF(
+            max(-MAX_PAN_MM, min(MAX_PAN_MM, cx)),
+            max(-MAX_PAN_MM, min(MAX_PAN_MM, cy)),
+        )
+        self._apply_state_zoom(clamped_zoom)
+        self._emit_viewport_changed()
+        self.update()
+
+    def set_issue_spotlight(self, issue: DesignIssue | None, spot_index: int = 0) -> None:
+        """Highlights ``issue`` at ``spot_index`` on the canvas and zooms to it."""
+        if issue is None or not issue.spots:
+            self.clear_issue_spotlight()
+            return
+        clamped_idx = max(0, min(int(spot_index), len(issue.spots) - 1))
+        self._spotlight_issue = issue
+        self._spotlight_spot_index = clamped_idx
+        spot = issue.spots[clamped_idx]
+        self.focus_world_rect(spot.bounds_mm)
+        self._spotlight_banner.set_spotlight(issue, clamped_idx)
+        self._position_spotlight_banner()
+        self.spotlight_changed.emit(issue, clamped_idx)
+        self.update()
+
+    def clear_issue_spotlight(self) -> None:
+        """Dismisses any active pre-flight issue spotlight overlay."""
+        if self._spotlight_issue is None and not self._spotlight_banner.isVisible():
+            return
+        self._spotlight_issue = None
+        self._spotlight_spot_index = 0
+        self._spotlight_banner.set_spotlight(None, 0)
+        self.spotlight_changed.emit(None, 0)
+        self.update()
+
+    def _on_spotlight_prev(self) -> None:
+        if self._spotlight_issue is None or not self._spotlight_issue.spots:
+            return
+        total = len(self._spotlight_issue.spots)
+        self.set_issue_spotlight(self._spotlight_issue, (self._spotlight_spot_index - 1) % total)
+
+    def _on_spotlight_next(self) -> None:
+        if self._spotlight_issue is None or not self._spotlight_issue.spots:
+            return
+        total = len(self._spotlight_issue.spots)
+        self.set_issue_spotlight(self._spotlight_issue, (self._spotlight_spot_index + 1) % total)
+
+    def _position_spotlight_banner(self) -> None:
+        if not self._spotlight_banner.isVisible():
+            return
+        self._spotlight_banner.adjustSize()
+        banner_w = self._spotlight_banner.width()
+        x = max(8, (self.width() - banner_w) // 2)
+        self._spotlight_banner.move(x, 10)
+        self._spotlight_banner.raise_()
 
     def _apply_state_zoom(self, zoom: float) -> None:
         if not self._state:
@@ -795,6 +941,12 @@ class Canvas(QWidget):
         if show_hoop:
             self._draw_hoop(painter)
 
+        if self._show_density_map:
+            self._draw_density_map(painter, scale)
+
+        if not isinstance(image, QImage) and show_handles and self._spotlight_issue is not None:
+            self._draw_issue_spotlight(painter, scale)
+
         if self._transform.snap_guide_x is not None or self._transform.snap_guide_y is not None:
             self._draw_snap_guides(painter, scale)
 
@@ -806,6 +958,190 @@ class Canvas(QWidget):
                 self._draw_transform_hud(painter, hud_text, self._transform.hud_cursor_px)
 
         painter.end()
+
+    def _build_density_spans(
+        self, density: ThreadDensityGrid, thick_mm: float, piled_mm: float
+    ) -> list[tuple[QRectF, QColor]]:
+        """Builds and caches merged horizontal heatmap spans for ``density``."""
+        cache_key = (id(density), thick_mm, piled_mm)
+        if self._density_spans_cache_key == cache_key:
+            return self._density_spans_cache
+
+        cell_mm = density.cell_mm
+        span_range = max(1e-6, piled_mm - thick_mm)
+        spans: list[tuple[QRectF, QColor]] = []
+
+        last_gy: int | None = None
+        last_gx: int | None = None
+        last_rect: QRectF | None = None
+        last_rgba: tuple[int, int, int, int] | None = None
+
+        for gx, gy, val in density.cells_over(thick_mm):
+            t = max(0.0, min(1.0, (val - thick_mm) / span_range))
+            # Quantize to 16 ramp steps so adjacent equal-tone cells merge cleanly.
+            qt = round(t * 15.0) / 15.0
+            rgba = (255, int(210.0 * (1.0 - qt)) + 20, 20, int(90.0 + 95.0 * qt))
+            if (
+                last_rect is not None
+                and last_gy == gy
+                and last_gx is not None
+                and gx == last_gx + 1
+                and last_rgba == rgba
+            ):
+                last_rect.setWidth(last_rect.width() + cell_mm)
+                last_gx = gx
+            else:
+                if last_rect is not None and last_rgba is not None:
+                    spans.append((last_rect, QColor(*last_rgba)))
+                last_rect = QRectF(gx * cell_mm, gy * cell_mm, cell_mm, cell_mm)
+                last_gy = gy
+                last_gx = gx
+                last_rgba = rgba
+
+        if last_rect is not None and last_rgba is not None:
+            spans.append((last_rect, QColor(*last_rgba)))
+
+        self._density_spans_cache_key = cache_key
+        self._density_spans_cache = spans
+        return spans
+
+    def _draw_density_map(self, painter: QPainter, scale: float) -> None:
+        """Draws the yellow-to-red thread density heatmap and peak callout badge."""
+        if self._state is None:
+            return
+        self._stitch_cache.request_plan(self._state, allow_async=False)
+        report = self._stitch_cache.preflight_report
+        density = report.density
+        if density.sample_count <= 0:
+            return
+
+        spans = self._build_density_spans(
+            density, report.limits.thick_density_mm, report.limits.piled_density_mm
+        )
+        painter.save()
+        painter.setPen(Qt.PenStyle.NoPen)
+        for rect, color in spans:
+            painter.fillRect(rect, color)
+
+        if density.peak_pos_mm is not None and density.peak_mm_per_mm2 > 0.0:
+            px_mm, py_mm = density.peak_pos_mm
+            screen_pt = painter.worldTransform().map(QPointF(px_mm, py_mm))
+            painter.resetTransform()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            radius = max(6.0, min(16.0, scale * 0.5))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(0, 0, 0, 230), 3.5))
+            painter.drawEllipse(screen_pt, radius, radius)
+            painter.setPen(QPen(QColor(255, 255, 255, 245), 1.8))
+            painter.drawEllipse(screen_pt, radius, radius)
+
+            label = f"Peak: {density.peak_mm_per_mm2:.1f} mm/mm²"
+            font = QFont(painter.font())
+            font.setPointSize(9)
+            font.setBold(True)
+            painter.setFont(font)
+            metrics = QFontMetricsF(font)
+            pill_w = metrics.horizontalAdvance(label) + 12.0
+            pill_h = metrics.height() + 6.0
+            lx = min(max(6.0, screen_pt.x() + radius + 6.0), max(6.0, self.width() - pill_w - 6.0))
+            ly = min(max(6.0, screen_pt.y() - pill_h * 0.5), max(6.0, self.height() - pill_h - 6.0))
+            pill_rect = QRectF(lx, ly, pill_w, pill_h)
+            painter.setPen(QPen(QColor(255, 255, 255, 90), 1.0))
+            painter.setBrush(QBrush(QColor(20, 20, 24, 220)))
+            painter.drawRoundedRect(pill_rect, 4.0, 4.0)
+            painter.setPen(QColor(255, 255, 255))
+            painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, label)
+        painter.restore()
+
+    def _draw_issue_spotlight(self, painter: QPainter, scale: float) -> None:
+        """Draws a dimmed scrim with a bright cutout around the active issue spot."""
+        issue = self._spotlight_issue
+        if issue is None or not issue.spots:
+            return
+        idx = max(0, min(self._spotlight_spot_index, len(issue.spots) - 1))
+        spot = issue.spots[idx]
+        min_x, min_y, max_x, max_y = spot.bounds_mm
+
+        pad_mm = max(2.0, 14.0 / max(scale, 0.1))
+        spot_world = QRectF(
+            min_x - pad_mm,
+            min_y - pad_mm,
+            max(0.1, max_x - min_x) + 2.0 * pad_mm,
+            max(0.1, max_y - min_y) + 2.0 * pad_mm,
+        )
+
+        painter.save()
+        tl_px = painter.worldTransform().map(spot_world.topLeft())
+        br_px = painter.worldTransform().map(spot_world.bottomRight())
+        spot_px = QRectF(tl_px, br_px).normalized()
+
+        painter.resetTransform()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        scrim_path = QPainterPath()
+        scrim_path.setFillRule(Qt.FillRule.OddEvenFill)
+        scrim_path.addRect(QRectF(0.0, 0.0, float(self.width()), float(self.height())))
+        scrim_path.addRoundedRect(spot_px, 6.0, 6.0)
+        painter.fillPath(scrim_path, QColor(0, 0, 0, 115))
+
+        if issue.severity == IssueSeverity.ERROR:
+            ring_color = QColor("#e74c3c")
+        elif issue.severity == IssueSeverity.WARNING:
+            ring_color = QColor("#f39c12")
+        else:
+            ring_color = QColor("#3498db")
+
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(0, 0, 0, 210), 4.0))
+        painter.drawRoundedRect(spot_px, 6.0, 6.0)
+        painter.setPen(QPen(ring_color, 2.2))
+        painter.drawRoundedRect(spot_px, 6.0, 6.0)
+        painter.restore()
+
+    def _draw_basting_box_preview(self, painter: QPainter) -> None:
+        """Draws a dashed basting-box perimeter preview in Pixel View."""
+        if self._state is None or not self._state.basting_box_enabled:
+            return
+        min_x = math.inf
+        min_y = math.inf
+        max_x = -math.inf
+        max_y = -math.inf
+        has_visible = False
+        for layer in self._state.layers:
+            if not layer.visible or layer.opacity <= 0.0:
+                continue
+            orig_w = layer.image.width() * layer.pixel_size.width()
+            orig_h = layer.image.height() * layer.pixel_size.height()
+            if orig_w <= 0.0 or orig_h <= 0.0:
+                continue
+            rect = QRectF(layer.position.x(), layer.position.y(), orig_w, orig_h)
+            tr = _center_rotation_transform(rect.center(), layer.rotation)
+            for corner in (rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()):
+                pt = tr.map(corner)
+                has_visible = True
+                min_x = min(min_x, pt.x())
+                min_y = min(min_y, pt.y())
+                max_x = max(max_x, pt.x())
+                max_y = max(max_y, pt.y())
+        if not has_visible:
+            return
+        hoop_mm = self._hoop_dimensions_mm()
+        basting_rect = compute_basting_box_rect_mm(
+            (min_x, min_y, max_x, max_y),
+            hoop_mm,
+            self._state.basting_box_margin_mm,
+        )
+        if basting_rect is None:
+            return
+        x0, y0, x1, y1 = basting_rect
+        painter.save()
+        pen = QPen(QColor(self._state.basting_box_color), 0.0, Qt.PenStyle.DashLine)
+        pen.setCosmetic(True)
+        pen.setWidthF(1.5)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(QRectF(x0, y0, x1 - x0, y1 - y0))
+        painter.restore()
 
     def _draw_transform_hud(self, painter: QPainter, text: str, cursor_px: QPointF) -> None:
         painter.save()
@@ -936,6 +1272,9 @@ class Canvas(QWidget):
             if show_handles and selected_layer and layer.uuid == selected_layer.uuid:
                 self._draw_layer_handles(painter, offset, pixel_size, rotation)
 
+        if self._state.basting_box_enabled:
+            self._draw_basting_box_preview(painter)
+
         layer = self._state.selected_layer
         if (
             layer is not None
@@ -997,6 +1336,25 @@ class Canvas(QWidget):
         self, painter: QPainter, position: QPointF, pixel_size: QSizeF, rotation: float
     ) -> None:
         if self._state is None:
+            return
+        selected = self._state.selected_layer
+        if selected is not None and selected.locked:
+            orig_w = selected.image.width() * pixel_size.width()
+            orig_h = selected.image.height() * pixel_size.height()
+            if orig_w <= 0.0 or orig_h <= 0.0:
+                return
+            rect = QRectF(position.x(), position.y(), orig_w, orig_h)
+            painter.save()
+            painter.translate(rect.center())
+            painter.rotate(rotation)
+            painter.translate(-rect.center())
+            pen = QPen(QColor(145, 145, 155, 220), 0.0, Qt.PenStyle.DashLine)
+            pen.setCosmetic(True)
+            pen.setWidthF(1.5)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(rect)
+            painter.restore()
             return
         CanvasTransformController.draw_layer_handles(
             painter, self._state, self._cached_handle_color, position, pixel_size, rotation
@@ -1155,14 +1513,20 @@ class Canvas(QWidget):
         elif key == Qt.Key.Key_H and plain_key:
             layer = self._state.selected_layer
             if layer:
-                new_image, new_partitions = layer.flipped_image_and_partitions(True, False)
-                self._state.update_layer_image_and_partitions(layer, new_image, new_partitions)
+                if layer.locked:
+                    self.locked_layer_action_blocked.emit(layer)
+                else:
+                    new_image, new_partitions = layer.flipped_image_and_partitions(True, False)
+                    self._state.update_layer_image_and_partitions(layer, new_image, new_partitions)
             event.accept()
         elif key == Qt.Key.Key_V and plain_key:
             layer = self._state.selected_layer
             if layer:
-                new_image, new_partitions = layer.flipped_image_and_partitions(False, True)
-                self._state.update_layer_image_and_partitions(layer, new_image, new_partitions)
+                if layer.locked:
+                    self.locked_layer_action_blocked.emit(layer)
+                else:
+                    new_image, new_partitions = layer.flipped_image_and_partitions(False, True)
+                    self._state.update_layer_image_and_partitions(layer, new_image, new_partitions)
             event.accept()
         elif key == Qt.Key.Key_Space:
             if not event.isAutoRepeat():
@@ -1176,7 +1540,10 @@ class Canvas(QWidget):
                 self.update()
             event.accept()
         elif key == Qt.Key.Key_Escape:
-            if self.cancel_active_interaction():
+            if self._spotlight_issue is not None:
+                self.clear_issue_spotlight()
+                event.accept()
+            elif self.cancel_active_interaction():
                 event.accept()
             else:
                 super().keyPressEvent(event)
@@ -1185,13 +1552,17 @@ class Canvas(QWidget):
             and not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier))
             and self._state.selected_layer is not None
         ):
-            step = (
-                NUDGE_SHIFT_STEP_MM if mods & Qt.KeyboardModifier.ShiftModifier else NUDGE_STEP_MM
-            )
-            sign_x, sign_y = _NUDGE_KEY_DELTAS[key]
-            self._state.nudge_layer_position(
-                self._state.selected_layer, sign_x * step, sign_y * step
-            )
+            layer = self._state.selected_layer
+            if layer.locked:
+                self.locked_layer_action_blocked.emit(layer)
+            else:
+                step = (
+                    NUDGE_SHIFT_STEP_MM
+                    if mods & Qt.KeyboardModifier.ShiftModifier
+                    else NUDGE_STEP_MM
+                )
+                sign_x, sign_y = _NUDGE_KEY_DELTAS[key]
+                self._state.nudge_layer_position(layer, sign_x * step, sign_y * step)
             event.accept()
         elif (
             key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace)
@@ -1199,7 +1570,11 @@ class Canvas(QWidget):
             and plain_key
             and self._state.selected_layer is not None
         ):
-            self._state.delete_layer(self._state.selected_layer)
+            layer = self._state.selected_layer
+            if layer.locked:
+                self.locked_layer_action_blocked.emit(layer)
+            else:
+                self._state.delete_layer(layer)
             event.accept()
         else:
             super().keyPressEvent(event)
@@ -1269,16 +1644,16 @@ class Canvas(QWidget):
             self.unsetCursor()
             return
         scale = self._effective_scale()
-        handle = CanvasTransformController.handle_at_canvas_pos(
-            self._state, self.screen_to_world(pos), scale
-        )
-        if handle != Canvas.HandleType.NONE and self._state.selected_layer is not None:
-            self.setCursor(
-                CanvasTransformController.cursor_for_handle(
-                    handle, self._state.selected_layer.rotation
-                )
+        selected_layer = self._state.selected_layer
+        if selected_layer is not None and selected_layer.visible and not selected_layer.locked:
+            handle = CanvasTransformController.handle_at_canvas_pos(
+                self._state, self.screen_to_world(pos), scale
             )
-            return
+            if handle != Canvas.HandleType.NONE:
+                self.setCursor(
+                    CanvasTransformController.cursor_for_handle(handle, selected_layer.rotation)
+                )
+                return
         if self._get_layer_at_position(pos) is not None:
             self.setCursor(Qt.CursorShape.SizeAllCursor)
             return
@@ -1307,7 +1682,7 @@ class Canvas(QWidget):
             return None
         point = self.screen_to_world(pos)
         for layer in reversed(self._state.layers):
-            if not layer.visible or layer.opacity == 0:
+            if not layer.visible or layer.opacity == 0 or layer.locked:
                 continue
             if layer.is_point_inside(point):
                 return layer
@@ -1334,7 +1709,7 @@ class Canvas(QWidget):
         pos_canvas = self.screen_to_world(event.position())
 
         selected_layer = self._state.selected_layer
-        if selected_layer is not None and selected_layer.visible:
+        if selected_layer is not None and selected_layer.visible and not selected_layer.locked:
             handles = self._get_layer_handles(selected_layer)
             handle_type = CanvasTransformController.handle_at_canvas_pos(
                 self._state, pos_canvas, scale, handles=handles

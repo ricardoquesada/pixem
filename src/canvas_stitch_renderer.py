@@ -13,7 +13,7 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPen, QTransform
 
 import stitch_rendering
 from canvas_transform_controller import center_rotation_transform
-from embroidery import ColorBlock, StitchCommand, StitchPlan
+from embroidery import BASTING_BOX_LAYER_UUID, ColorBlock, StitchCommand, StitchPlan
 from layer import Layer
 from state import State
 from stitch_cache import StitchPlanCache, Tier2CacheKey, Tier2Entry
@@ -119,6 +119,21 @@ def needle_position_at_limit(
         blocks_by_layer.setdefault(block.layer_uuid, []).append(block)
 
     remaining = stitch_limit
+    for block in blocks_by_layer.get(BASTING_BOX_LAYER_UUID, ()):
+        blk_count = block.needle_stitch_count
+        if blk_count <= 0:
+            continue
+        if remaining > blk_count:
+            remaining -= blk_count
+            continue
+        for run in block.runs:
+            for stitch in run.stitches:
+                if stitch.command != StitchCommand.STITCH:
+                    continue
+                remaining -= 1
+                if remaining == 0:
+                    return (stitch.x_mm, stitch.y_mm)
+
     for layer in state.layers:
         if not layer.visible or layer.opacity <= 0.0:
             continue
@@ -1182,6 +1197,21 @@ class CanvasStitchRenderer:
         reticle_info: tuple[tuple[float, float], QColor, str | None] | None = None
         dpr = painter_device_pixel_ratio(painter)
 
+        basting_indexed = blocks_by_layer.get(BASTING_BOX_LAYER_UUID, [])
+        if basting_indexed and (remaining is None or remaining > 0):
+            remaining, basting_reticle = self._paint_basting_blocks(
+                painter=painter,
+                indexed_blocks=basting_indexed,
+                view_mode=view_mode,
+                bg_color=bg_color,
+                scale=scale,
+                show_jumps=show_jumps,
+                remaining=remaining,
+                drawn_block_indices=drawn_block_indices,
+            )
+            if basting_reticle is not None:
+                reticle_info = basting_reticle
+
         for layer in state.layers:
             if not layer.visible or layer.opacity <= 0.0:
                 continue
@@ -1277,6 +1307,52 @@ class CanvasStitchRenderer:
                 mapped = layer_delta.map(QPointF(pt_mm[0], pt_mm[1]))
                 pt_mm = (mapped.x(), mapped.y())
             draw_needle_reticle(painter, pt_mm, reticle_color, bg_color, scale)
+
+    def _paint_basting_blocks(
+        self,
+        *,
+        painter: QPainter,
+        indexed_blocks: list[tuple[int, ColorBlock]],
+        view_mode: stitch_rendering.ViewMode,
+        bg_color: QColor,
+        scale: float,
+        show_jumps: bool,
+        remaining: int | None,
+        drawn_block_indices: set[int],
+    ) -> tuple[int | None, tuple[tuple[float, float], QColor, str | None] | None]:
+        """Paints document-level basting box blocks directly before design layers."""
+        reticle_info: tuple[tuple[float, float], QColor, str | None] | None = None
+        for idx, block in indexed_blocks:
+            blk_total = block.needle_stitch_count
+            if blk_total <= 0:
+                continue
+            if remaining is not None and remaining <= 0:
+                break
+
+            color = QColor(block.color_hex)
+            limit = None if (remaining is None or remaining >= blk_total) else remaining
+            primary, _dimmed, emitted, last_pt = stitch_rendering.extract_block_buckets(
+                block,
+                None,
+                max_stitches=limit,
+            )
+            stitch_rendering.draw_primitive_bucket(
+                painter, primary, color, bg_color, view_mode, scale
+            )
+            if show_jumps:
+                stitch_rendering.draw_dashed_jumps(
+                    painter, primary.intra_trim_jumps, scale, trimless=False
+                )
+                stitch_rendering.draw_dashed_jumps(
+                    painter, primary.intra_jumps, scale, trimless=True
+                )
+            if emitted > 0:
+                drawn_block_indices.add(idx)
+            if remaining is not None:
+                remaining = max(0, remaining - emitted)
+                if last_pt is not None:
+                    reticle_info = (last_pt, color, BASTING_BOX_LAYER_UUID)
+        return remaining, reticle_info
 
     @staticmethod
     def _draw_interblock_jumps(

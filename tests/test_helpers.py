@@ -47,7 +47,7 @@ _PREFERENCE_TARGET_MODULE_NAMES: tuple[str, ...] = (
 class FakePreferences(QObject):
     """Isolated in-memory Preferences double so tests never touch host QSettings."""
 
-    STATE_VERSION = 1
+    STATE_VERSION = 2
     MAX_RECENT_FILES = 20
 
     partition_background_color_changed = Signal(str)
