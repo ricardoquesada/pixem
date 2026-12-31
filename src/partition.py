@@ -25,6 +25,7 @@ class Partition:
         route: Sequence[Shape],
         name: str | None = None,
         color: str | None = None,
+        stop_after: bool = False,
     ):
         """Initializes the instance.
 
@@ -33,6 +34,8 @@ class Partition:
                 partition.
             name: Optional human-readable partition label, or None if unnamed.
             color: Optional hex color string (e.g., ``"#FFFFFF"``), or None.
+            stop_after: Whether the embroidery machine should execute a stop/pause
+                after sewing this partition.
         """
         for shape in route:
             if not isinstance(shape, Shape):
@@ -40,6 +43,7 @@ class Partition:
         self._route: list[Shape] = list(route)
         self._name: str | None = name
         self._color: str | None = color
+        self._stop_after: bool = bool(stop_after)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -111,6 +115,7 @@ class Partition:
             route,
             name=raw_name,
             color=raw_color,
+            stop_after=bool(data.get("stop_after", False)),
         )
         if "size" in data and data["size"] != len(route):
             logger.warning(
@@ -139,12 +144,15 @@ class Partition:
             else:
                 raise TypeError(f"Unknown shape type: {shape}")
             route.append(entry)
-        return {
+        payload: dict[str, Any] = {
             "route": route,
             "size": len(self._route),
             "name": self._name,
             "color": self._color,
         }
+        if self._stop_after:
+            payload["stop_after"] = True
+        return payload
 
     @property
     def route(self) -> list[Shape]:
@@ -175,6 +183,15 @@ class Partition:
     @color.setter
     def color(self, value: str | None) -> None:
         self._color = value
+
+    @property
+    def stop_after(self) -> bool:
+        """Whether to insert an explicit machine stop after this partition."""
+        return self._stop_after
+
+    @stop_after.setter
+    def stop_after(self, value: bool) -> None:
+        self._stop_after = bool(value)
 
     @property
     def pixel_count(self) -> int:

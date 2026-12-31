@@ -28,6 +28,7 @@ from typing import Protocol, TypeGuard
 
 from .fills import cross_stitch_margin_mm, generate_rect_stitches
 from .model import (
+    BASTING_BOX_LAYER_UUID,
     PES_MAX_COLOR_CHANGES,
     PES_MAX_COLOR_STOPS,
     PES_MAX_ENCODER_COLOR_STOPS,
@@ -42,11 +43,19 @@ from .model import (
     ThreadSpec,
     collect_stitch_plan_warnings,
 )
+from .overlaps import (
+    DEFAULT_OVERLAP_BLEED_MM,
+    build_layer_shrunk_coverage,
+    suppress_hidden_overlaps,
+)
 from .running import generate_lock_stitches, subdivide_running_path, subdivide_segment
 from .threads import ThreadMatcher, normalize_hex_color
 from .transform import LayerTransform
 
 __all__ = [
+    "DEFAULT_BASTING_COLOR",
+    "DEFAULT_BASTING_MARGIN_MM",
+    "DEFAULT_BASTING_STITCH_LENGTH_MM",
     "DEFAULT_MIN_JUMP_MM",
     "INCHES_TO_MM",
     "LOCK_LENGTH_MM",
@@ -57,8 +66,11 @@ __all__ = [
     "RUNNING_STEP_MM",
     "RUNNING_TOLERANCE_MM",
     "STITCH_JOIN_TOLERANCE_MM",
+    "BastingBoxConfig",
     "LocalLayerPlan",
     "StitchPlanner",
+    "build_basting_box_block",
+    "compute_basting_box_rect_mm",
 ]
 
 logger = logging.getLogger(__name__)
@@ -69,11 +81,127 @@ STITCH_JOIN_TOLERANCE_MM: float = 0.35
 # from misclassifying adjacent 1.0 mm auto-fill bridges into Band 2 jumps.
 _BAND1_ULP_EPS_MM: float = 1e-6
 DEFAULT_MIN_JUMP_MM: float = 3.0
+DEFAULT_BASTING_MARGIN_MM: float = 5.0
+DEFAULT_BASTING_STITCH_LENGTH_MM: float = 6.0
+DEFAULT_BASTING_COLOR: str = "#808080"
 MICRO_MOVE_MIN_MM: float = 0.1
 RUNNING_STEP_MM: float = 2.5
 RUNNING_TOLERANCE_MM: float = 0.2
 LOCK_LENGTH_MM: float = 0.6
 _EXACT_POINT_EPS_MM: float = 1e-6
+
+
+@dataclass(frozen=True, slots=True)
+class BastingBoxConfig:
+    """Configuration for an automatic document-level basting perimeter.
+
+    Attributes:
+        enabled: Whether to prepend a basting box color block before design layers.
+        margin_mm: Outward offset from the design bounding box in millimeters.
+        stitch_length_mm: Long running-stitch step length along the perimeter in mm.
+        color_hex: Display and thread-match color for the basting stitch block.
+    """
+
+    enabled: bool = False
+    margin_mm: float = DEFAULT_BASTING_MARGIN_MM
+    stitch_length_mm: float = DEFAULT_BASTING_STITCH_LENGTH_MM
+    color_hex: str = DEFAULT_BASTING_COLOR
+
+
+def compute_basting_box_rect_mm(
+    design_bounds_mm: tuple[float, float, float, float],
+    hoop_size_mm: tuple[float, float],
+    margin_mm: float = DEFAULT_BASTING_MARGIN_MM,
+) -> tuple[float, float, float, float] | None:
+    """Computes the clamped basting-box rectangle ``(x0, y0, x1, y1)`` in mm.
+
+    Expands ``design_bounds_mm`` by ``margin_mm`` on each side and clamps to
+    ``[0, hoop_w] x [0, hoop_h]`` when the design fits inside the hoop. Returns
+    None when the clamped rectangle collapses to zero width or height.
+    """
+    min_x, min_y, max_x, max_y = design_bounds_mm
+    hoop_w, hoop_h = hoop_size_mm
+    margin = max(0.5, float(margin_mm))
+    x0 = min_x - margin
+    y0 = min_y - margin
+    x1 = max_x + margin
+    y1 = max_y + margin
+
+    # Keep the basting box inside the hoop when the design itself fits inside.
+    if min_x >= 0.0 and min_y >= 0.0 and max_x <= hoop_w and max_y <= hoop_h:
+        x0 = max(0.0, x0)
+        y0 = max(0.0, y0)
+        x1 = min(hoop_w, x1)
+        y1 = min(hoop_h, y1)
+
+    if x1 - x0 < 1.0 or y1 - y0 < 1.0:
+        return None
+    return (x0, y0, x1, y1)
+
+
+def build_basting_box_block(
+    design_bounds_mm: tuple[float, float, float, float],
+    hoop_size_mm: tuple[float, float],
+    config: BastingBoxConfig,
+    thread_matcher: ThreadMatcher,
+) -> tuple[ColorBlock | None, str | None]:
+    """Builds a first-sewn long-stitch basting box ``ColorBlock`` around the design.
+
+    Args:
+        design_bounds_mm: Combined bounds ``(min_x, min_y, max_x, max_y)`` of design blocks.
+        hoop_size_mm: Active hoop dimensions ``(width_mm, height_mm)``.
+        config: ``BastingBoxConfig`` controlling margin, stitch length, and color.
+        thread_matcher: ``ThreadMatcher`` used to tag the basting thread color.
+
+    Returns:
+        Tuple ``(color_block, warning)`` where either may be None.
+    """
+    rect = compute_basting_box_rect_mm(design_bounds_mm, hoop_size_mm, config.margin_mm)
+    if rect is None:
+        return None, "No room in hoop for a basting box."
+
+    x0, y0, x1, y1 = rect
+    step = max(2.0, min(12.0, float(config.stitch_length_mm)))
+    corners = (
+        (x0, y0),
+        (x1, y0),
+        (x1, y1),
+        (x0, y1),
+        (x0, y0),
+    )
+
+    perimeter_pts: list[tuple[float, float]] = [corners[0]]
+    for start_pt, end_pt in itertools.pairwise(corners):
+        seg_pts = subdivide_segment(start_pt, end_pt, step)
+        perimeter_pts.extend(seg_pts[1:])
+
+    raw_stitches = [Stitch(px, py, StitchCommand.STITCH) for px, py in perimeter_pts]
+    lock_size = (2.5, 2.5)
+    locked_stitches = _append_tie_off(_prepend_tie_in(raw_stitches, lock_size), lock_size)
+
+    try:
+        color_hex = normalize_hex_color(config.color_hex)
+    except ValueError:
+        color_hex = DEFAULT_BASTING_COLOR
+    matched = thread_matcher.match(color_hex, preserve_color=True)
+    basting_thread = ThreadSpec(
+        hex_color=matched.hex_color,
+        rgb=matched.rgb,
+        name=f"Basting Box ({matched.name})",
+        catalog_number=matched.catalog_number,
+        brand=matched.brand,
+        chart=matched.chart,
+    )
+    block = ColorBlock(
+        color_hex=color_hex,
+        thread=basting_thread,
+        runs=[StitchRun(stitches=locked_stitches, trim_before=False, is_underlay=False)],
+        layer_uuid=BASTING_BOX_LAYER_UUID,
+        partition_uuids=(),
+        jump_threshold_mm=DEFAULT_MIN_JUMP_MM,
+        is_basting=True,
+    )
+    return block, None
 
 
 class _PathShape(Protocol):
@@ -114,6 +242,7 @@ class _DraftBlock:
     jump_threshold_mm: float
     runs: list[LocalStitchRun]
     partition_uuids: list[str]
+    stop_after: bool = False
 
 
 def _dist_mm(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -895,7 +1024,23 @@ class StitchPlanner:
                 f"Skipped unsupported shape {type(shape).__name__} in partition {partition_uuid}."
             )
 
+        if runs and bool(getattr(partition, "stop_after", False)):
+            runs[-1].stop_after = True
+
         return runs, tuple(warnings)
+
+    def _collect_layer_opaque_coords(self, layer: object) -> set[tuple[int, int]]:
+        """Extracts integer ``(x, y)`` pixel coordinates from a layer's partitions."""
+        coords: set[tuple[int, int]] = set()
+        partitions = getattr(layer, "partitions", None)
+        if not isinstance(partitions, Mapping):
+            return coords
+        for part in partitions.values():
+            route = getattr(part, "route", ())
+            for shape in route:
+                if _is_rect_shape(shape):
+                    coords.add((int(shape.x), int(shape.y)))
+        return coords
 
     def _collect_draft_blocks_from_pairs(
         self,
@@ -936,13 +1081,17 @@ class StitchPlanner:
         layer_plan_pairs: Iterable[tuple[object, LocalLayerPlan]],
         hoop_size_inches: tuple[float, float],
         default_spm: int = 400,
+        basting_box: BastingBoxConfig | None = None,
+        remove_overlaps: bool = False,
+        remove_overlaps_bleed_mm: float = DEFAULT_OVERLAP_BLEED_MM,
     ) -> StitchPlan:
         """Assembles pre-paired ``(layer, LocalLayerPlan)`` items into a ``StitchPlan``."""
+        pairs_list = list(layer_plan_pairs)
         hoop_size_mm = (
             float(hoop_size_inches[0]) * INCHES_TO_MM,
             float(hoop_size_inches[1]) * INCHES_TO_MM,
         )
-        draft_blocks, warnings = self._collect_draft_blocks_from_pairs(layer_plan_pairs)
+        draft_blocks, warnings = self._collect_draft_blocks_from_pairs(pairs_list)
         if not draft_blocks:
             return StitchPlan(
                 hoop_size_mm=hoop_size_mm,
@@ -952,6 +1101,43 @@ class StitchPlanner:
             )
 
         blocks = self._route_draft_blocks(draft_blocks)
+        if remove_overlaps and len(pairs_list) >= 2:
+            layer_order: list[str] = []
+            layer_coverages: dict[str, set[tuple[int, int]]] = {}
+            for layer, _local_plan in pairs_list:
+                if not _get_layer_visibility(layer) or _get_layer_opacity(layer) <= 0.0:
+                    continue
+                layer_uuid = str(getattr(layer, "uuid", ""))
+                transform = self._build_layer_transform(layer)
+                if not layer_uuid or transform is None:
+                    continue
+                layer_order.append(layer_uuid)
+                coords = self._collect_layer_opaque_coords(layer)
+                if coords:
+                    props = getattr(layer, "properties", None)
+                    px = (
+                        getattr(props, "pixel_size", (1.0, 1.0))
+                        if props is not None
+                        else (1.0, 1.0)
+                    )
+                    px_mm = (float(px[0]), float(px[1]))
+                    layer_coverages[layer_uuid] = build_layer_shrunk_coverage(
+                        coords, transform, px_mm, bleed_mm=remove_overlaps_bleed_mm
+                    )
+            blocks = suppress_hidden_overlaps(blocks, layer_order, layer_coverages)
+
+        if basting_box is not None and basting_box.enabled:
+            design_plan = StitchPlan(hoop_size_mm=hoop_size_mm, blocks=blocks)
+            design_bounds = design_plan.design_bounds_mm
+            if design_bounds is not None:
+                basting_block, basting_warning = build_basting_box_block(
+                    design_bounds, hoop_size_mm, basting_box, self._thread_matcher
+                )
+                if basting_warning:
+                    warnings.append(basting_warning)
+                if basting_block is not None:
+                    blocks = [basting_block, *blocks]
+
         plan = StitchPlan(
             hoop_size_mm=hoop_size_mm,
             blocks=blocks,
@@ -974,6 +1160,9 @@ class StitchPlanner:
         local_plans: Mapping[str, LocalLayerPlan] | None,
         hoop_size_inches: tuple[float, float],
         default_spm: int = 400,
+        basting_box: BastingBoxConfig | None = None,
+        remove_overlaps: bool = False,
+        remove_overlaps_bleed_mm: float = DEFAULT_OVERLAP_BLEED_MM,
     ) -> StitchPlan:
         """Transforms cached local layer plans to world space and routes seams.
 
@@ -987,6 +1176,10 @@ class StitchPlanner:
                 or None to digitize all layers inline.
             hoop_size_inches: Target hoop size ``(width, height)`` in inches.
             default_spm: Baseline simulation speed in stitches per minute.
+            basting_box: Optional document-level ``BastingBoxConfig``, or None.
+            remove_overlaps: When True, suppresses lower-layer stitches hidden
+                underneath higher layers (preserving ``remove_overlaps_bleed_mm``).
+            remove_overlaps_bleed_mm: Tuck-under margin kept at upper-layer edges.
 
         Returns:
             Assembled ``StitchPlan`` ready for preview, telemetry, or export.
@@ -1001,13 +1194,23 @@ class StitchPlanner:
             if local_plan is None:
                 local_plan = self.digitize_local_layer(layer)
             pairs.append((layer, local_plan))
-        return self._assemble_from_pairs(pairs, hoop_size_inches, default_spm=default_spm)
+        return self._assemble_from_pairs(
+            pairs,
+            hoop_size_inches,
+            default_spm=default_spm,
+            basting_box=basting_box,
+            remove_overlaps=remove_overlaps,
+            remove_overlaps_bleed_mm=remove_overlaps_bleed_mm,
+        )
 
     def plan_project(
         self,
         layers: Iterable[object],
         hoop_size_inches: tuple[float, float],
         default_spm: int = 400,
+        basting_box: BastingBoxConfig | None = None,
+        remove_overlaps: bool = False,
+        remove_overlaps_bleed_mm: float = DEFAULT_OVERLAP_BLEED_MM,
     ) -> StitchPlan:
         """Runs full Tier-1 and Tier-2 stitch planning across all project layers.
 
@@ -1015,6 +1218,10 @@ class StitchPlanner:
             layers: Ordered project layers (painter order).
             hoop_size_inches: Target hoop size ``(width, height)`` in inches.
             default_spm: Baseline simulation speed in stitches per minute.
+            basting_box: Optional document-level ``BastingBoxConfig``, or None.
+            remove_overlaps: When True, suppresses lower-layer stitches covered
+                by higher layers.
+            remove_overlaps_bleed_mm: Tuck-under margin kept at upper-layer edges.
 
         Returns:
             Complete ``StitchPlan`` in world hoop millimeters.
@@ -1024,7 +1231,14 @@ class StitchPlanner:
             for layer in layers
             if _get_layer_visibility(layer) and _get_layer_opacity(layer) > 0.0
         ]
-        return self._assemble_from_pairs(pairs, hoop_size_inches, default_spm=default_spm)
+        return self._assemble_from_pairs(
+            pairs,
+            hoop_size_inches,
+            default_spm=default_spm,
+            basting_box=basting_box,
+            remove_overlaps=remove_overlaps,
+            remove_overlaps_bleed_mm=remove_overlaps_bleed_mm,
+        )
 
     def route_seam_or_jump(
         self,
@@ -1114,9 +1328,12 @@ class StitchPlanner:
                 partition_uuid=local_run.partition_uuid,
                 color_hex=color_hex,
                 rect_size_mm=local_run.rect_size_mm,
+                stop_after=local_run.stop_after,
             )
-            if blocks and blocks[-1].color_hex == color_hex:
+            if blocks and not blocks[-1].stop_after and blocks[-1].color_hex == color_hex:
                 blocks[-1].runs.append(world_run)
+                if local_run.stop_after:
+                    blocks[-1].stop_after = True
                 if local_run.partition_uuid and (
                     not blocks[-1].partition_uuids
                     or blocks[-1].partition_uuids[-1] != local_run.partition_uuid
@@ -1134,6 +1351,7 @@ class StitchPlanner:
                     jump_threshold_mm=jump_threshold_mm,
                     runs=[world_run],
                     partition_uuids=part_uuids,
+                    stop_after=local_run.stop_after,
                 )
             )
         return blocks
@@ -1152,7 +1370,7 @@ class StitchPlanner:
         for idx in range(1, count):
             prev_block = draft_blocks[idx - 1]
             curr_block = draft_blocks[idx]
-            if prev_block.color_hex != curr_block.color_hex:
+            if prev_block.color_hex != curr_block.color_hex or prev_block.stop_after:
                 need_end_tie_off[idx - 1] = True
                 need_start_tie_in[idx] = True
                 continue
@@ -1191,6 +1409,7 @@ class StitchPlanner:
                     layer_uuid=draft.layer_uuid,
                     partition_uuids=tuple(draft.partition_uuids),
                     jump_threshold_mm=draft.jump_threshold_mm,
+                    stop_after=draft.stop_after,
                 )
             )
         return result_blocks

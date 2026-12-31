@@ -22,6 +22,7 @@ _HOOP_BOUNDARY_EPSILON_MM = 1e-6
 PES_MAX_COLOR_STOPS: int = 127
 PES_MAX_COLOR_CHANGES: int = 255
 PES_MAX_ENCODER_COLOR_STOPS: int = PES_MAX_COLOR_CHANGES + 1
+BASTING_BOX_LAYER_UUID: str = "__basting_box__"
 
 
 class FillParamsLike(Protocol):
@@ -236,6 +237,7 @@ class LocalStitchRun:
     partition_uuid: str | None = None
     color_hex: str | None = None
     rect_size_mm: tuple[float, float] | None = None
+    stop_after: bool = False
 
 
 @dataclass(slots=True)
@@ -257,6 +259,8 @@ class ColorBlock:
     layer_uuid: str | None = None
     partition_uuids: tuple[str, ...] = ()
     jump_threshold_mm: float = 3.0
+    is_basting: bool = False
+    stop_after: bool = False
     _cache_sig: tuple[int, int, int] | None = field(
         default=None, init=False, repr=False, compare=False
     )
@@ -517,13 +521,20 @@ class StitchPlan:
                 continue
             non_empty_runs = [run for run in block.runs if run.stitches]
 
-            if coalesced and coalesced[-1].color_hex.lower() == block.color_hex.lower():
+            if (
+                coalesced
+                and not block.is_basting
+                and not coalesced[-1].is_basting
+                and not coalesced[-1].stop_after
+                and coalesced[-1].color_hex.lower() == block.color_hex.lower()
+            ):
                 prev = coalesced[-1]
                 prev.runs.extend(non_empty_runs)
                 prev.partition_uuids = tuple(
                     dict.fromkeys((*prev.partition_uuids, *block.partition_uuids))
                 )
                 prev.jump_threshold_mm = min(prev.jump_threshold_mm, block.jump_threshold_mm)
+                prev.stop_after = prev.stop_after or block.stop_after
                 # Clear single-layer ownership when runs from different layers merge.
                 if prev.layer_uuid != block.layer_uuid:
                     prev.layer_uuid = None
@@ -537,9 +548,32 @@ class StitchPlan:
                     layer_uuid=block.layer_uuid,
                     partition_uuids=block.partition_uuids,
                     jump_threshold_mm=block.jump_threshold_mm,
+                    is_basting=block.is_basting,
+                    stop_after=block.stop_after,
                 )
             )
         return coalesced
+
+    @property
+    def design_bounds_mm(self) -> tuple[float, float, float, float] | None:
+        """Axis-aligned bounds across non-basting blocks in millimeters, or None."""
+        min_x = math.inf
+        min_y = math.inf
+        max_x = -math.inf
+        max_y = -math.inf
+        has_any = False
+        for block in self.blocks:
+            if block.is_basting:
+                continue
+            blk_bounds = block.bounds_mm
+            if blk_bounds is None:
+                continue
+            has_any = True
+            min_x = min(min_x, blk_bounds[0])
+            min_y = min(min_y, blk_bounds[1])
+            max_x = max(max_x, blk_bounds[2])
+            max_y = max(max_y, blk_bounds[3])
+        return (min_x, min_y, max_x, max_y) if has_any else None
 
     def _stats_cache_key(self) -> _StatsCacheKey:
         return (

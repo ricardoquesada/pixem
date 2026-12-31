@@ -335,6 +335,9 @@ class ThreadPalette:
 BUILTIN_PALETTE_INFOS: tuple[ThreadPaletteInfo, ...] = (
     ThreadPaletteInfo(DEFAULT_THREAD_PALETTE_ID, "Brother PEC", "Brother", "PEC", 64),
     ThreadPaletteInfo("brother_embroidery", "Brother Embroidery", "Brother", "Embroidery", 61),
+    ThreadPaletteInfo("brother_kit_12", "Brother Kit (12 Colors)", "Brother", "Embroidery", 12),
+    ThreadPaletteInfo("brother_kit_22", "Brother Kit (22 Colors)", "Brother", "Embroidery", 22),
+    ThreadPaletteInfo("brother_kit_40", "Brother Kit (40 Colors)", "Brother", "Embroidery", 40),
     ThreadPaletteInfo("isacord_polyester", "Isacord Polyester", "Isacord", "Polyester", 398),
     ThreadPaletteInfo("floriani_polyester", "Floriani Polyester", "Floriani", "Polyester", 286),
     ThreadPaletteInfo("madeira_polyneon", "Madeira Polyneon", "Madeira", "Polyneon", 349),
@@ -346,6 +349,96 @@ BUILTIN_PALETTE_INFOS: tuple[ThreadPaletteInfo, ...] = (
     ThreadPaletteInfo("robison_anton_rayon", "Robison-Anton Rayon", "Robison-Anton", "Rayon", 419),
     ThreadPaletteInfo("janome", "Janome", "Janome", "Janome", 78),
     ThreadPaletteInfo("dmc", "DMC Cotton", "DMC", "Cotton", 458),
+)
+
+# Official Brother Embroidery physical thread box catalog numbers (derived from
+# brother_embroidery.json to avoid duplicating RGB or thread-name tables).
+_BROTHER_KIT_12_NUMBERS: tuple[str, ...] = (
+    "001",
+    "017",
+    "085",
+    "124",
+    "208",
+    "214",
+    "339",
+    "405",
+    "507",
+    "612",
+    "800",
+    "900",
+)
+_BROTHER_KIT_22_NUMBERS: tuple[str, ...] = (
+    "126",
+    "202",
+    "206",
+    "330",
+    "333",
+    "337",
+    "348",
+    "399",
+    "406",
+    "415",
+    "509",
+    "517",
+    "519",
+    "542",
+    "607",
+    "613",
+    "804",
+    "807",
+    "808",
+    "812",
+    "817",
+    "869",
+)
+_BROTHER_KIT_40_NUMBERS: tuple[str, ...] = (
+    "001",
+    "005",
+    "007",
+    "010",
+    "017",
+    "019",
+    "027",
+    "030",
+    "058",
+    "070",
+    "079",
+    "085",
+    "086",
+    "107",
+    "124",
+    "205",
+    "208",
+    "209",
+    "214",
+    "307",
+    "323",
+    "328",
+    "339",
+    "348",
+    "405",
+    "420",
+    "502",
+    "507",
+    "513",
+    "515",
+    "534",
+    "612",
+    "614",
+    "620",
+    "704",
+    "707",
+    "800",
+    "810",
+    "843",
+    "900",
+)
+_BUILTIN_KIT_DEFINITIONS: Mapping[str, tuple[str, tuple[str, ...]]] = MappingProxyType(
+    {
+        "brother_kit_12": ("brother_embroidery", _BROTHER_KIT_12_NUMBERS),
+        "brother_kit_22": ("brother_embroidery", _BROTHER_KIT_22_NUMBERS),
+        "brother_kit_40": ("brother_embroidery", _BROTHER_KIT_40_NUMBERS),
+    }
 )
 
 _BUILTIN_PALETTE_INFO_BY_ID: Mapping[str, ThreadPaletteInfo] = MappingProxyType(
@@ -583,6 +676,28 @@ def _load_builtin_palette(palette_id: str) -> ThreadPalette:
     info = _BUILTIN_PALETTE_INFO_BY_ID.get(palette_id)
     if info is None:
         raise ValueError(f"Unknown built-in thread palette: {palette_id!r}")
+
+    kit_def = _BUILTIN_KIT_DEFINITIONS.get(palette_id)
+    if kit_def is not None:
+        base_id, catalog_numbers = kit_def
+        base_palette = _BUILTIN_PALETTE_CACHE.get(base_id)
+        if base_palette is None:
+            base_palette = _load_builtin_palette(base_id)
+            _BUILTIN_PALETTE_CACHE[base_id] = base_palette
+        by_catalog = {
+            spec.catalog_number: spec
+            for spec in base_palette.threads
+            if spec.catalog_number is not None
+        }
+        kit_threads = tuple(by_catalog[num] for num in catalog_numbers if num in by_catalog)
+        return ThreadPalette(
+            palette_id=info.palette_id,
+            display_name=info.display_name,
+            brand=info.brand,
+            chart=info.chart,
+            threads=kit_threads,
+            is_builtin=True,
+        )
 
     json_path = _PALETTES_DIR / f"{palette_id}.json"
     with open(json_path, encoding="utf-8") as handle:

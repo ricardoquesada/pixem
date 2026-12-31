@@ -68,6 +68,9 @@ class TestBuiltinThreadPalettes(unittest.TestCase):
         expected_counts = {
             "brother_pec": 64,
             "brother_embroidery": 61,
+            "brother_kit_12": 12,
+            "brother_kit_22": 22,
+            "brother_kit_40": 40,
             "isacord_polyester": 398,
             "floriani_polyester": 286,
             "madeira_polyneon": 349,

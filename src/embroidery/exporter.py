@@ -101,6 +101,7 @@ class _PystitchExceptions(Protocol):
 class _PystitchModule(Protocol):
     TRIM: int
     END: int
+    STOP: int
     COLOR_CHANGE: int
     JUMP: int
     NEEDLE_AT: int
@@ -527,6 +528,8 @@ class EmbroideryExporter:
                     layer_uuid=block.layer_uuid,
                     partition_uuids=tuple(block.partition_uuids),
                     jump_threshold_mm=block.jump_threshold_mm,
+                    is_basting=block.is_basting,
+                    stop_after=block.stop_after,
                 )
                 for block in base_blocks
             ]
@@ -542,6 +545,9 @@ class EmbroideryExporter:
                 not merged
                 or merged[-1].color_hex != snapped_hex
                 or merged[-1].thread != snapped_thread
+                or merged[-1].stop_after
+                or merged[-1].is_basting
+                or block.is_basting
             ):
                 merged.append(
                     ColorBlock(
@@ -551,6 +557,8 @@ class EmbroideryExporter:
                         layer_uuid=block.layer_uuid,
                         partition_uuids=tuple(block.partition_uuids),
                         jump_threshold_mm=block.jump_threshold_mm,
+                        is_basting=block.is_basting,
+                        stop_after=block.stop_after,
                     )
                 )
                 continue
@@ -591,6 +599,8 @@ class EmbroideryExporter:
                 layer_uuid=merged_layer,
                 partition_uuids=tuple(merged_uuids),
                 jump_threshold_mm=threshold,
+                is_basting=merged[-1].is_basting,
+                stop_after=block.stop_after,
             )
         return merged
 
@@ -777,6 +787,9 @@ class EmbroideryExporter:
                 last_needle_xy = (ix, iy)
                 prev_needle_mm = last_needle_mm
                 last_needle_mm = (stitch.x_mm, stitch.y_mm)
+
+        if block.stop_after:
+            pattern.add_command(pystitch.STOP)
 
     def _write_pattern(
         self,
