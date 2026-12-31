@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from embroidery import ColorBlock, StitchPlan, compute_block_stats, format_thread_catalog
+from embroidery import ColorBlock, StitchPlan, format_thread_catalog
 from image_utils import create_toolbar_glyph_icon
 from layer import Layer
 from partition import Partition
@@ -44,8 +44,16 @@ class _SequenceEntry:
     is_stop_marker: bool = False
 
 
+_SWATCH_ICON_CACHE: dict[tuple[str, int], QIcon] = {}
+_MAX_SWATCH_ICON_CACHE = 512
+
+
 def _make_swatch_icon(hex_color: str, size: int = 16) -> QIcon:
-    """Renders a crisp bordered square thread swatch icon."""
+    """Renders and caches a crisp bordered square thread swatch icon."""
+    key = (hex_color.lower(), size)
+    cached = _SWATCH_ICON_CACHE.get(key)
+    if cached is not None:
+        return cached
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
@@ -53,7 +61,11 @@ def _make_swatch_icon(hex_color: str, size: int = 16) -> QIcon:
     painter.setBrush(QColor(hex_color))
     painter.drawRoundedRect(1, 1, size - 3, size - 3, 2, 2)
     painter.end()
-    return QIcon(pixmap)
+    icon = QIcon(pixmap)
+    if len(_SWATCH_ICON_CACHE) >= _MAX_SWATCH_ICON_CACHE:
+        _SWATCH_ICON_CACHE.clear()
+    _SWATCH_ICON_CACHE[key] = icon
+    return icon
 
 
 def _group_layer_partition_runs(
@@ -103,6 +115,7 @@ class SequencePanel:
         self._entries: list[_SequenceEntry] = []
         self._selected_partition_uuid: str | None = None
         self._last_state_id: int | None = None
+        self._last_populate_key: tuple | None = None
 
         self.list_widget = QListWidget()
         self.list_widget.setObjectName("sequence_list")
@@ -187,16 +200,21 @@ class SequencePanel:
         window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock)
         self._sync_action_states()
 
-    def _resolve_block_layers(self, block: ColorBlock) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    def _resolve_block_layers(
+        self,
+        block: ColorBlock,
+        part_to_layer: dict[str, Layer] | None = None,
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """Returns ``(layer_uuids, layer_names)`` contributing to ``block`` in sewing order."""
         state = self._window.state
         if state is None or block.is_basting:
             return (), ()
 
-        part_to_layer: dict[str, Layer] = {}
-        for lyr in state.layers:
-            for pid in lyr.partitions:
-                part_to_layer[pid] = lyr
+        if part_to_layer is None:
+            part_to_layer = {}
+            for lyr in state.layers:
+                for pid in lyr.partitions:
+                    part_to_layer[pid] = lyr
 
         uuids: list[str] = []
         names: list[str] = []
@@ -219,6 +237,7 @@ class SequencePanel:
     def reset_selection(self) -> None:
         """Clears tracked partition selection (e.g. when switching documents)."""
         self._selected_partition_uuid = None
+        self._last_populate_key = None
 
     def populate(self, plan: StitchPlan | None) -> None:
         """Rebuilds the sewing-order list from ``plan.coalesced_export_blocks()``."""
@@ -227,35 +246,66 @@ class SequencePanel:
         state_id = id(state) if state is not None else None
         if state_id != self._last_state_id:
             self._selected_partition_uuid = None
+            self._last_populate_key = None
             self._last_state_id = state_id
+
+        if plan is None:
+            self._last_populate_key = None
+            self.list_widget.blockSignals(True)
+            try:
+                self.list_widget.clear()
+                self._entries.clear()
+                self.summary_label.setText(
+                    QCoreApplication.translate("MainWindow", "0 stops · 0 trims")
+                )
+            finally:
+                self.list_widget.blockSignals(False)
+            self._sync_action_states()
+            return
+
+        layer_sig = (
+            tuple((lyr.uuid, lyr.name, lyr.locked) for lyr in state.layers)
+            if state is not None
+            else ()
+        )
+        plan_sig = (
+            id(plan),
+            len(plan.blocks),
+            tuple(
+                (id(b), len(b.runs), b.color_hex, b.is_basting, b.stop_after, b.partition_uuids)
+                for b in plan.blocks
+            ),
+        )
+        populate_key = (state_id, plan_sig, layer_sig)
+        if populate_key == self._last_populate_key:
+            self._sync_action_states()
+            return
 
         tracked_part = self._selected_partition_uuid
         if tracked_part is None and state is not None and state.selected_layer is not None:
             tracked_part = state.selected_layer.selected_partition_uuid
         multi_layer = state is not None and len(state.layers) > 1
+        part_to_layer: dict[str, Layer] = {}
+        if state is not None:
+            for lyr in state.layers:
+                for pid in lyr.partitions:
+                    part_to_layer[pid] = lyr
 
         self.list_widget.blockSignals(True)
         try:
             self.list_widget.clear()
             self._entries.clear()
 
-            if plan is None:
-                self.summary_label.setText(
-                    QCoreApplication.translate("MainWindow", "0 stops · 0 trims")
-                )
-                return
-
-            blocks = plan.coalesced_export_blocks()
+            entries = plan.coalesced_export_blocks_with_stats()
             total_stitches = 0
             total_trims = 0
             total_pauses = 0
             target_row = -1
 
-            for idx, block in enumerate(blocks):
-                stats = compute_block_stats(block)
+            for idx, (block, stats) in enumerate(entries):
                 total_stitches += stats.needle_stitches
                 total_trims += stats.trims
-                layer_uuids, layer_names = self._resolve_block_layers(block)
+                layer_uuids, layer_names = self._resolve_block_layers(block, part_to_layer)
                 item = self._create_row_item(
                     idx,
                     block,
@@ -296,7 +346,7 @@ class SequencePanel:
                         )
                     )
 
-            changes = max(0, len(blocks) - 1)
+            changes = max(0, len(entries) - 1)
             pause_part = (
                 QCoreApplication.translate("MainWindow", " · {} pause(s)").format(total_pauses)
                 if total_pauses > 0
@@ -305,7 +355,7 @@ class SequencePanel:
             self.summary_label.setText(
                 QCoreApplication.translate(
                     "MainWindow", "{} stops · {} changes{} · {} trims · {:,} st"
-                ).format(len(blocks), changes, pause_part, total_trims, total_stitches)
+                ).format(len(entries), changes, pause_part, total_trims, total_stitches)
             )
             chosen_row = -1
             if 0 <= target_row < self.list_widget.count():
@@ -327,6 +377,7 @@ class SequencePanel:
                         self._selected_partition_uuid = tracked_part
         finally:
             self.list_widget.blockSignals(False)
+        self._last_populate_key = populate_key
         self._sync_action_states()
 
     @staticmethod

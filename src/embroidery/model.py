@@ -281,72 +281,81 @@ class ColorBlock:
             if self.runs
             else (0, 0, 0)
         )
-        if sig != self._cache_sig:
+        prev_sig = self._cache_sig
+        if sig != prev_sig:
             self._cache_sig = sig
-            self._cached_needle_stitch_count = None
-            self._cached_endpoints = None
-            self._cached_bounds_mm = None
-            self._cached_bounds_valid = False
+            if prev_sig is not None:
+                self._cached_needle_stitch_count = None
+                self._cached_endpoints = None
+                self._cached_bounds_mm = None
+                self._cached_bounds_valid = False
 
     @property
     def needle_stitch_count(self) -> int:
         """Total needle penetrations (``StitchCommand.STITCH``) in this block."""
         self._sync_cache()
-        if self._cached_needle_stitch_count is None:
-            count = 0
-            for run in self.runs:
-                for stitch in run.stitches:
-                    if stitch.command == StitchCommand.STITCH:
-                        count += 1
-            self._cached_needle_stitch_count = count
-        return self._cached_needle_stitch_count
+        cached = self._cached_needle_stitch_count
+        if cached is not None:
+            return cached
+        count = 0
+        for run in self.runs:
+            for stitch in run.stitches:
+                if stitch.command == StitchCommand.STITCH:
+                    count += 1
+        self._cached_needle_stitch_count = count
+        return count
 
     @property
     def endpoints(self) -> tuple[tuple[float, float] | None, tuple[float, float] | None]:
         """First stitch coordinate and final needle-penetration coordinate in mm."""
         self._sync_cache()
-        if self._cached_endpoints is None:
-            first_pt: tuple[float, float] | None = None
-            for run in self.runs:
-                if run.stitches:
-                    first_stitch = run.stitches[0]
-                    first_pt = (first_stitch.x_mm, first_stitch.y_mm)
-                    break
+        cached = self._cached_endpoints
+        if cached is not None:
+            return cached
+        first_pt: tuple[float, float] | None = None
+        for run in self.runs:
+            if run.stitches:
+                first_stitch = run.stitches[0]
+                first_pt = (first_stitch.x_mm, first_stitch.y_mm)
+                break
 
-            last_pt: tuple[float, float] | None = None
-            for run in reversed(self.runs):
-                for stitch in reversed(run.stitches):
-                    if stitch.command == StitchCommand.STITCH:
-                        last_pt = (stitch.x_mm, stitch.y_mm)
-                        break
-                if last_pt is not None:
+        last_pt: tuple[float, float] | None = None
+        for run in reversed(self.runs):
+            for stitch in reversed(run.stitches):
+                if stitch.command == StitchCommand.STITCH:
+                    last_pt = (stitch.x_mm, stitch.y_mm)
                     break
+            if last_pt is not None:
+                break
 
-            self._cached_endpoints = (first_pt, last_pt)
-        return self._cached_endpoints
+        result = (first_pt, last_pt)
+        self._cached_endpoints = result
+        return result
 
     @property
     def bounds_mm(self) -> tuple[float, float, float, float] | None:
         """Axis-aligned bounds ``(min_x, min_y, max_x, max_y)`` across all stitches, or None."""
         self._sync_cache()
-        if not self._cached_bounds_valid:
-            min_x = math.inf
-            min_y = math.inf
-            max_x = -math.inf
-            max_y = -math.inf
-            has_any = False
-            for run in self.runs:
-                for stitch in run.stitches:
-                    has_any = True
-                    x = stitch.x_mm
-                    y = stitch.y_mm
-                    min_x = min(min_x, x)
-                    min_y = min(min_y, y)
-                    max_x = max(max_x, x)
-                    max_y = max(max_y, y)
-            self._cached_bounds_mm = (min_x, min_y, max_x, max_y) if has_any else None
-            self._cached_bounds_valid = True
-        return self._cached_bounds_mm
+        if self._cached_bounds_valid:
+            return self._cached_bounds_mm
+        min_x = math.inf
+        min_y = math.inf
+        max_x = -math.inf
+        max_y = -math.inf
+        has_any = False
+        for run in self.runs:
+            for stitch in run.stitches:
+                has_any = True
+                x = stitch.x_mm
+                y = stitch.y_mm
+                min_x = min(min_x, x)
+                min_y = min(min_y, y)
+                max_x = max(max_x, x)
+                max_y = max(max_y, y)
+        bounds = (min_x, min_y, max_x, max_y) if has_any else None
+        self._cached_bounds_mm = bounds
+        self._cached_bounds_valid = True
+        return bounds
 
 
 class EmbroideryExportError(RuntimeError):
@@ -475,7 +484,7 @@ type _StatsCacheKey = tuple[
     tuple[float, float],
     int,
     int,
-    tuple[tuple[int, int, str], ...],
+    tuple[tuple[int, int, str, bool, bool], ...],
 ]
 
 
@@ -496,6 +505,9 @@ class StitchPlan:
     default_spm: int = 400
     _cached_stats: StitchStats | None = field(default=None, init=False, repr=False, compare=False)
     _cached_stats_key: _StatsCacheKey | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _cached_coalesced_entries: tuple[tuple[ColorBlock, ColorBlockStats], ...] | None = field(
         default=None, init=False, repr=False, compare=False
     )
     _spatial_index: object | None = field(default=None, init=False, repr=False, compare=False)
@@ -580,17 +592,26 @@ class StitchPlan:
             self.hoop_size_mm,
             self.default_spm,
             len(self.blocks),
-            tuple((id(block), len(block.runs), block.color_hex) for block in self.blocks),
+            tuple(
+                (id(block), len(block.runs), block.color_hex, block.is_basting, block.stop_after)
+                for block in self.blocks
+            ),
         )
 
-    def _accumulate_block_stats(
-        self, coalesced: Sequence[ColorBlock]
-    ) -> tuple[int, int, int, float, tuple[float, float, float, float] | None]:
-        """Accumulates stitch/trim/jump counts, thread length, and bounds.
+    def _accumulate_block_stats(self, coalesced: Sequence[ColorBlock]) -> tuple[
+        int,
+        int,
+        int,
+        float,
+        tuple[float, float, float, float] | None,
+        tuple[tuple[ColorBlock, ColorBlockStats], ...],
+    ]:
+        """Accumulates stitch/trim/jump counts, thread length, bounds, and per-block stats.
 
         Returns:
-            Tuple ``(stitches, trims, jumps, thread_length_mm, bounds_mm)``
-            where ``bounds_mm`` is None if no block contains stitch coordinates.
+            Tuple ``(stitches, trims, jumps, thread_length_mm, bounds_mm, entries)``
+            where ``bounds_mm`` is None if no block contains stitch coordinates
+            and ``entries`` pairs each coalesced block with its ``ColorBlockStats``.
         """
         total_stitches = 0
         total_trims = 0
@@ -600,9 +621,11 @@ class StitchPlan:
         min_y = math.inf
         max_x = -math.inf
         max_y = -math.inf
+        entries: list[tuple[ColorBlock, ColorBlockStats]] = []
 
         for block in coalesced:
             b_stats = compute_block_stats(block)
+            entries.append((block, b_stats))
             total_stitches += b_stats.needle_stitches
             total_trims += b_stats.trims
             total_jumps += b_stats.jumps
@@ -615,7 +638,25 @@ class StitchPlan:
                 max_y = max(max_y, b_max_y)
 
         bounds_mm = (min_x, min_y, max_x, max_y) if total_stitches > 0 else None
-        return total_stitches, total_trims, total_jumps, total_thread_length_mm, bounds_mm
+        return (
+            total_stitches,
+            total_trims,
+            total_jumps,
+            total_thread_length_mm,
+            bounds_mm,
+            tuple(entries),
+        )
+
+    def coalesced_export_blocks_with_stats(
+        self,
+    ) -> tuple[tuple[ColorBlock, ColorBlockStats], ...]:
+        """Returns cached ``(ColorBlock, ColorBlockStats)`` pairs for read-only callers."""
+        cache_key = self._stats_cache_key()
+        cached_entries = self._cached_coalesced_entries
+        if cached_entries is not None and self._cached_stats_key == cache_key:
+            return cached_entries
+        self.compute_stats()
+        return self._cached_coalesced_entries or ()
 
     def compute_stats(self) -> StitchStats:
         """Computes aggregate stitch, trim, jump, thread-length, and bounds metrics.
@@ -627,13 +668,19 @@ class StitchPlan:
             Immutable ``StitchStats`` summary for the plan.
         """
         cache_key = self._stats_cache_key()
-        if self._cached_stats is not None and self._cached_stats_key == cache_key:
-            return self._cached_stats
+        cached_stats = self._cached_stats
+        if cached_stats is not None and self._cached_stats_key == cache_key:
+            return cached_stats
 
         coalesced = self.coalesced_export_blocks()
-        total_stitches, total_trims, total_jumps, total_thread_length_mm, bounds_mm = (
-            self._accumulate_block_stats(coalesced)
-        )
+        (
+            total_stitches,
+            total_trims,
+            total_jumps,
+            total_thread_length_mm,
+            bounds_mm,
+            entries,
+        ) = self._accumulate_block_stats(coalesced)
 
         color_changes = max(0, len(coalesced) - 1)
         if total_stitches == 0 or bounds_mm is None:
@@ -664,8 +711,9 @@ class StitchPlan:
                 exceeds_hoop=_exceeds_hoop_bounds(bounds_mm, self.hoop_size_mm),
             )
 
-        self._cached_stats_key = cache_key
+        self._cached_coalesced_entries = entries
         self._cached_stats = stats
+        self._cached_stats_key = cache_key
         return stats
 
 

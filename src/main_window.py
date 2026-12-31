@@ -83,6 +83,7 @@ from embroidery import (
     DesignIssue,
     EmbroideryExportError,
     FixAction,
+    PreFlightReport,
     ReportOptions,
     StitchPlan,
     apply_fabric_preset,
@@ -1189,7 +1190,7 @@ class MainWindow(QMainWindow):
         self._statusbar.addPermanentWidget(self._zoom_status_button)
         self._update_zoom_status_label()
 
-    def _update_statusbar(self) -> None:
+    def _update_statusbar(self, *, update_telemetry: bool = True) -> None:
         colors: set[str] = set()
         total_partitions = 0
         total_pixels = 0
@@ -1205,7 +1206,8 @@ class MainWindow(QMainWindow):
             self.tr("Total Partitions: {}").format(total_partitions)
         )
         self._total_pixels_label.setText(self.tr("Total Pixels: {}").format(total_pixels))
-        self._update_stitch_telemetry_label()
+        if update_telemetry:
+            self._update_stitch_telemetry_label()
         self._update_zoom_status_label()
 
     def _update_zoom_status_label(self) -> None:
@@ -1300,13 +1302,8 @@ class MainWindow(QMainWindow):
         self._update_issues_status_pill()
         self._sequence_panel.populate(plan)
 
-    def _update_issues_status_pill(self) -> None:
-        doc = self.active_document
-        if self.state is None or doc is None or doc.stitch_cache.plan is None:
-            self._issues_status_button.set_report(None)
-            self._issues_status_button.setEnabled(self.state is not None)
-            return
-        report = doc.stitch_cache.preflight_report
+    def _apply_preflight_report(self, doc: Document, report: PreFlightReport) -> None:
+        """Applies a computed ``PreFlightReport`` to the issues pill and canvas spotlight."""
         self._issues_status_button.set_report(report)
         self._issues_status_button.setEnabled(True)
 
@@ -1320,6 +1317,19 @@ class MainWindow(QMainWindow):
                 doc.canvas.clear_issue_spotlight()
             elif matching != active_issue:
                 doc.canvas.set_issue_spotlight(matching, doc.canvas.spotlight_spot_index)
+
+    def _update_issues_status_pill(self) -> None:
+        doc = self.active_document
+        if self.state is None or doc is None or doc.stitch_cache.plan is None:
+            self._issues_status_button.set_report(None)
+            self._issues_status_button.setEnabled(self.state is not None)
+            return
+        report = doc.stitch_cache.cached_preflight_report
+        if report is not None:
+            self._apply_preflight_report(doc, report)
+            return
+        self._issues_status_button.setEnabled(True)
+        doc.stitch_cache.request_preflight_async()
 
     def _populate_recent_menu(self) -> None:
         self._recent_menu.clear()
@@ -1627,6 +1637,7 @@ class MainWindow(QMainWindow):
         canvas.spotlight_fix_requested.connect(self._on_apply_preflight_fix)
 
         doc.stitch_cache.plan_updated.connect(self._on_stitch_plan_updated)
+        doc.stitch_cache.preflight_updated.connect(self._on_preflight_updated)
         doc.stitch_cache.digitization_finished.connect(self._on_stitch_digitization_finished)
         doc.stitch_player_visibility_changed.connect(
             self._on_document_stitch_player_visibility_changed
@@ -1675,6 +1686,7 @@ class MainWindow(QMainWindow):
             canvas.spotlight_fix_requested.disconnect(self._on_apply_preflight_fix)
 
             doc.stitch_cache.plan_updated.disconnect(self._on_stitch_plan_updated)
+            doc.stitch_cache.preflight_updated.disconnect(self._on_preflight_updated)
             doc.stitch_cache.digitization_finished.disconnect(self._on_stitch_digitization_finished)
             doc.stitch_player_visibility_changed.disconnect(
                 self._on_document_stitch_player_visibility_changed
@@ -2298,6 +2310,13 @@ class MainWindow(QMainWindow):
     @Slot(object)
     def _on_stitch_plan_updated(self, _plan: object) -> None:
         self._update_stitch_telemetry_label()
+
+    @Slot(object)
+    def _on_preflight_updated(self, report: object) -> None:
+        doc = self.active_document
+        if self.state is None or doc is None or not isinstance(report, PreFlightReport):
+            return
+        self._apply_preflight_report(doc, report)
 
     @Slot()
     def _on_stitch_digitization_finished(self) -> None:
@@ -3643,8 +3662,12 @@ class MainWindow(QMainWindow):
         doc = self.active_document
         if self.state is None or doc is None:
             return
+        rev_before = doc.stitch_cache.plan_revision
         doc.stitch_cache.request_plan(self.state)
-        self._update_stitch_telemetry_label()
+        # Skip duplicate telemetry/Sequence rebuild when request_plan already
+        # emitted plan_updated synchronously for the new revision.
+        if doc.stitch_cache.plan_revision == rev_before:
+            self._update_stitch_telemetry_label()
 
     def _flush_active_stitch_plan(self) -> StitchPlan | None:
         """Synchronously flush dirty stitch layers and sync player & status-bar telemetry.
@@ -3656,11 +3679,14 @@ class MainWindow(QMainWindow):
         doc = self.active_document
         if self.state is None or doc is None:
             return None
+        rev_before = doc.stitch_cache.plan_revision
         plan = doc.stitch_cache.ensure_up_to_date(self.state)
-        doc.stitch_player.set_plan(plan)
+        if doc.stitch_player.plan is not plan:
+            doc.stitch_player.set_plan(plan)
         if doc.stitch_player_visible:
             doc.canvas.stitch_limit = doc.stitch_player.current_stitch
-        self._update_stitch_telemetry_label()
+        if doc.stitch_cache.plan_revision == rev_before:
+            self._update_stitch_telemetry_label()
         return plan
 
     @Slot(Layer)
@@ -3762,7 +3788,7 @@ class MainWindow(QMainWindow):
             self._partition_list.setCurrentRow(0)
 
         self._refresh_active_stitch_plan()
-        self._update_statusbar()
+        self._update_statusbar(update_telemetry=False)
         self._update_qactions()
         if self.canvas:
             self.canvas.recalculate_fixed_size()
@@ -3793,7 +3819,7 @@ class MainWindow(QMainWindow):
         # _partition_list should get auto-populated
         # by _on_layer_current_item_changed
         self._refresh_active_stitch_plan()
-        self._update_statusbar()
+        self._update_statusbar(update_telemetry=False)
         self._update_qactions()
         if self.canvas:
             self.canvas.recalculate_fixed_size()
@@ -3814,7 +3840,7 @@ class MainWindow(QMainWindow):
         self._populate_partitions(layer)
         # because a "_on_layer_current_item_changed" should be triggered by "_layer_list.takeItem()"
 
-        self._update_statusbar()
+        self._update_statusbar(update_telemetry=False)
         self._update_qactions()
         if self.canvas:
             self.canvas.recalculate_fixed_size()
@@ -3882,7 +3908,7 @@ class MainWindow(QMainWindow):
             self._sync_physical_size_spinboxes(layer)
 
         self._refresh_active_stitch_plan()
-        self._update_statusbar()
+        self._update_statusbar(update_telemetry=False)
         if self.canvas:
             self.canvas.recalculate_fixed_size()
         self.update()
@@ -4032,9 +4058,12 @@ class MainWindow(QMainWindow):
             self._property_editor.setEnabled(False)
             self._embroidery_params_editor.setEnabled(False)
 
+        if doc is None or doc.stitch_cache.cached_preflight_report is None:
+            self._issues_status_button.set_report(None)
+
         self._update_window_title()
         self._update_qactions()
-        self._update_statusbar()
+        self._update_statusbar(update_telemetry=doc is None)
         self._refresh_active_stitch_plan()
         self._refresh_docks()
         self._sync_central_stack()

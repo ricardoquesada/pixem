@@ -316,17 +316,25 @@ def _scan_stitch_segments(
     trim_layers: set[str] = set()
 
     global_stitch_idx = 0
+    stitch_cmd = StitchCommand.STITCH
+    hypot = math.hypot
+    min_stitch_mm = limits.min_stitch_mm
+    max_stitch_mm = limits.max_stitch_mm
+    min_trim_stitches = limits.min_trim_stitches
+    min_trim_run_mm = limits.min_trim_run_mm
+    lock_skip = _LOCK_BOUNDARY_STITCH_SKIP
+
     for block in plan.blocks:
         layer_uuid = block.layer_uuid if not block.is_basting else None
         if block.is_basting:
             global_stitch_idx += block.needle_stitch_count
             continue
 
-        for run_idx, run in enumerate(block.runs):
-            needle_indices = [
-                i for i, st in enumerate(run.stitches) if st.command == StitchCommand.STITCH
-            ]
-            needle_count = len(needle_indices)
+        runs = block.runs
+        num_runs = len(runs)
+        for run_idx, run in enumerate(runs):
+            stitches = run.stitches
+            needle_count = sum(1 for st in stitches if st.command == stitch_cmd)
             if needle_count == 0:
                 continue
 
@@ -337,84 +345,91 @@ def _scan_stitch_segments(
             max_x = -math.inf
             max_y = -math.inf
 
-            prev_pt: tuple[float, float] | None = None
+            has_prev = False
+            px = 0.0
+            py = 0.0
             prev_needle_ordinal = -1
             needle_ordinal = 0
+            interior_end = needle_count - lock_skip
 
-            for stitch in run.stitches:
-                if stitch.command != StitchCommand.STITCH:
-                    prev_pt = None
+            for stitch in stitches:
+                if stitch.command != stitch_cmd:
+                    has_prev = False
                     continue
 
                 global_stitch_idx += 1
-                curr_pt = (stitch.x_mm, stitch.y_mm)
-                min_x = min(min_x, curr_pt[0])
-                min_y = min(min_y, curr_pt[1])
-                max_x = max(max_x, curr_pt[0])
-                max_y = max(max_y, curr_pt[1])
+                cx = stitch.x_mm
+                cy = stitch.y_mm
+                min_x = min(min_x, cx)
+                min_y = min(min_y, cy)
+                max_x = max(max_x, cx)
+                max_y = max(max_y, cy)
 
-                if prev_pt is not None:
-                    seg_len = math.hypot(curr_pt[0] - prev_pt[0], curr_pt[1] - prev_pt[1])
+                if has_prev:
+                    seg_len = hypot(cx - px, cy - py)
                     run_len_mm += seg_len
-                    mid_x = 0.5 * (prev_pt[0] + curr_pt[0])
-                    mid_y = 0.5 * (prev_pt[1] + curr_pt[1])
-                    seg_bounds = (
-                        min(prev_pt[0], curr_pt[0]),
-                        min(prev_pt[1], curr_pt[1]),
-                        max(prev_pt[0], curr_pt[0]),
-                        max(prev_pt[1], curr_pt[1]),
-                    )
 
                     # Exclude boundary lock stitches from short-stitch warnings.
-                    in_interior = (
-                        prev_needle_ordinal >= _LOCK_BOUNDARY_STITCH_SKIP
-                        and needle_ordinal < needle_count - _LOCK_BOUNDARY_STITCH_SKIP
-                    )
                     if (
-                        limits.min_stitch_mm > 0.0
-                        and in_interior
-                        and 1e-6 < seg_len < limits.min_stitch_mm
+                        min_stitch_mm > 0.0
+                        and prev_needle_ordinal >= lock_skip
+                        and needle_ordinal < interior_end
+                        and 1e-6 < seg_len < min_stitch_mm
                     ):
+                        seg_bounds = (
+                            min(cx, px),
+                            min(cy, py),
+                            max(cx, px),
+                            max(cy, py),
+                        )
                         short_hits.append(
                             (
                                 seg_len,
                                 IssueSpot(
-                                    x_mm=mid_x,
-                                    y_mm=mid_y,
+                                    x_mm=0.5 * (px + cx),
+                                    y_mm=0.5 * (py + cy),
                                     bounds_mm=seg_bounds,
-                                    label=f"Short stitch ({seg_len:.2f} mm < {limits.min_stitch_mm:.1f} mm)",
+                                    label=f"Short stitch ({seg_len:.2f} mm < {min_stitch_mm:.1f} mm)",
                                     stitch_index=global_stitch_idx,
                                     layer_uuid=layer_uuid,
                                 ),
                             )
                         )
 
-                    if limits.max_stitch_mm > 0.0 and seg_len > limits.max_stitch_mm:
+                    if max_stitch_mm > 0.0 and seg_len > max_stitch_mm:
                         if layer_uuid:
                             long_layers.add(layer_uuid)
+                        seg_bounds = (
+                            min(cx, px),
+                            min(cy, py),
+                            max(cx, px),
+                            max(cy, py),
+                        )
                         long_hits.append(
                             (
                                 seg_len,
                                 IssueSpot(
-                                    x_mm=mid_x,
-                                    y_mm=mid_y,
+                                    x_mm=0.5 * (px + cx),
+                                    y_mm=0.5 * (py + cy),
                                     bounds_mm=seg_bounds,
-                                    label=f"Long stitch ({seg_len:.1f} mm > {limits.max_stitch_mm:.1f} mm)",
+                                    label=f"Long stitch ({seg_len:.1f} mm > {max_stitch_mm:.1f} mm)",
                                     stitch_index=global_stitch_idx,
                                     layer_uuid=layer_uuid,
                                 ),
                             )
                         )
 
-                prev_pt = curr_pt
+                px = cx
+                py = cy
+                has_prev = True
                 prev_needle_ordinal = needle_ordinal
                 needle_ordinal += 1
 
             # Flag very short runs isolated by thread trims (hard for auto-trimmers to grab).
-            has_trim_after = run_idx + 1 < len(block.runs) and block.runs[run_idx + 1].trim_before
+            has_trim_after = run_idx + 1 < num_runs and runs[run_idx + 1].trim_before
             isolated_by_trims = run.trim_before or has_trim_after
             if isolated_by_trims and (
-                needle_count < limits.min_trim_stitches or run_len_mm < limits.min_trim_run_mm
+                needle_count < min_trim_stitches or run_len_mm < min_trim_run_mm
             ):
                 if layer_uuid:
                     trim_layers.add(layer_uuid)
@@ -459,10 +474,15 @@ def run_preflight_checks(
             limits=limits,
         )
 
-    effective_density = density if density is not None else ThreadDensityGrid.from_plan(plan)
     stats = plan.compute_stats()
     if stats.total_stitches <= 0:
-        return PreFlightReport(issues=(), density=effective_density, limits=limits)
+        return PreFlightReport(
+            issues=(),
+            density=density if density is not None else ThreadDensityGrid({}),
+            limits=limits,
+        )
+
+    effective_density = density if density is not None else ThreadDensityGrid.from_plan(plan)
 
     issues: list[DesignIssue] = []
 

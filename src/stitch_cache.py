@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple, Protocol, override
 
 import shiboken6
-from PySide6.QtCore import QObject, QRectF, QRunnable, Qt, QThreadPool, Signal, Slot
+from PySide6.QtCore import QObject, QRectF, QRunnable, Qt, QThreadPool, QTimer, Signal, Slot
 from PySide6.QtGui import QImage
 
 from embroidery import (
@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from state import State
 
 ASYNC_PIXEL_THRESHOLD = 2500
+PREFLIGHT_DEBOUNCE_MS = 120
 MAX_TIER2_CACHE_ENTRIES = 256
 MAX_TIER2_CACHE_BYTES = 256 * 1024 * 1024
 
@@ -227,6 +228,50 @@ class _DigitizeWorker(QRunnable):
             # Qt signal carrier may already be destroyed during tab or app shutdown.
             with contextlib.suppress(RuntimeError):
                 self.signals.finished.emit(self._generation_id, results)
+        finally:
+            self.done_event.set()
+            with contextlib.suppress(RuntimeError):
+                self.signals.exited.emit(self)
+
+
+class _PreflightWorkerSignals(QObject):
+    """Qt signal carrier for background pre-flight check runnables."""
+
+    finished = Signal(int, object, object)
+    exited = Signal(object)
+
+
+class _PreflightWorker(QRunnable):
+    """Background worker computing ``PreFlightReport`` for a ``StitchPlan``."""
+
+    def __init__(
+        self,
+        generation_id: int,
+        plan: StitchPlan,
+        cancel_event: threading.Event,
+    ):
+        """Initializes the instance."""
+        super().__init__()
+        self.setAutoDelete(True)
+        self._generation_id = generation_id
+        self._plan = plan
+        self._cancel_event = cancel_event
+        self.done_event = threading.Event()
+        self.signals = _PreflightWorkerSignals()
+
+    @override
+    def run(self) -> None:
+        try:
+            if self._cancel_event.is_set():
+                return
+            report = run_preflight_checks(self._plan)
+            if self._cancel_event.is_set():
+                return
+            # Qt signal carrier may already be destroyed during tab or app shutdown.
+            with contextlib.suppress(RuntimeError):
+                self.signals.finished.emit(self._generation_id, self._plan, report)
+        except Exception:
+            logger.exception("Failed to compute async pre-flight report")
         finally:
             self.done_event.set()
             with contextlib.suppress(RuntimeError):
@@ -436,6 +481,7 @@ class StitchPlanCache(QObject):
     """
 
     plan_updated = Signal(object)
+    preflight_updated = Signal(object)
     digitization_started = Signal()
     digitization_finished = Signal()
 
@@ -448,6 +494,7 @@ class StitchPlanCache(QObject):
         thread_pool: QThreadPool | None = None,
         max_tier2_entries: int = MAX_TIER2_CACHE_ENTRIES,
         max_tier2_bytes: int = MAX_TIER2_CACHE_BYTES,
+        preflight_debounce_ms: int = PREFLIGHT_DEBOUNCE_MS,
     ):
         """Initialize the two-tier stitch cache and optionally bind a ``State``.
 
@@ -460,6 +507,8 @@ class StitchPlanCache(QObject):
             thread_pool: Optional ``QThreadPool`` override for testing.
             max_tier2_entries: Maximum LRU raster tiles kept in Tier 2.
             max_tier2_bytes: Maximum pixel byte footprint kept in Tier 2.
+            preflight_debounce_ms: Debounce delay in milliseconds before running
+                background pre-flight checks on edits.
         """
         super().__init__(parent)
         self._state: State | None = None
@@ -469,12 +518,14 @@ class StitchPlanCache(QObject):
         self._thread_pool = thread_pool if thread_pool is not None else QThreadPool.globalInstance()
         self._max_tier2_entries = max(1, int(max_tier2_entries))
         self._max_tier2_bytes = max(1, int(max_tier2_bytes))
+        self._preflight_debounce_ms = max(0, int(preflight_debounce_ms))
 
         self._tier1_cache: dict[str, tuple[tuple, LocalLayerPlan]] = {}
         self._tier2_cache: OrderedDict[tuple, Tier2Entry] = OrderedDict()
         self._tier2_total_bytes: int = 0
         self._tier2_by_layer_mode: dict[tuple[str, int], set[tuple]] = {}
         self._current_plan: StitchPlan | None = None
+        self._plan_revision: int = 0
         self._cached_preflight_plan: StitchPlan | None = None
         self._cached_preflight_report: PreFlightReport | None = None
         self._layer_stitch_digests: dict[str, bytes] = {}
@@ -488,6 +539,16 @@ class StitchPlanCache(QObject):
         self._in_flight_jobs: dict[str, tuple] = {}
         self._active_workers: set[_DigitizeWorker] = set()
         self._is_digitizing: bool = False
+
+        self._preflight_generation_id: int = 0
+        self._preflight_cancel_event: threading.Event | None = None
+        self._preflight_in_flight_plan: StitchPlan | None = None
+        self._preflight_pending_plan: StitchPlan | None = None
+        self._active_preflight_workers: set[_PreflightWorker] = set()
+        self._preflight_debounce_timer = QTimer(self)
+        self._preflight_debounce_timer.setSingleShot(True)
+        self._preflight_debounce_timer.timeout.connect(self._launch_debounced_preflight)
+
         self._disposed: bool = False
 
         if state is not None:
@@ -499,6 +560,11 @@ class StitchPlanCache(QObject):
         return self._current_plan
 
     @property
+    def plan_revision(self) -> int:
+        """Monotonic counter incremented each time ``plan`` is replaced."""
+        return self._plan_revision
+
+    @property
     def planner(self) -> StitchPlanner:
         """Underlying ``StitchPlanner`` instance used for digitization."""
         return self._planner
@@ -507,6 +573,22 @@ class StitchPlanCache(QObject):
     def is_digitizing(self) -> bool:
         """Whether a background Tier-1 digitization worker is currently active."""
         return self._is_digitizing
+
+    @property
+    def is_preflight_running(self) -> bool:
+        """Whether an async pre-flight check is debouncing or running off-thread."""
+        return self._preflight_in_flight_plan is not None or (
+            shiboken6.isValid(self._preflight_debounce_timer)
+            and self._preflight_debounce_timer.isActive()
+        )
+
+    @property
+    def cached_preflight_report(self) -> PreFlightReport | None:
+        """Already-computed ``PreFlightReport`` for ``plan``, or None if not ready."""
+        plan = self._current_plan
+        if self._cached_preflight_report is not None and self._cached_preflight_plan is plan:
+            return self._cached_preflight_report
+        return None
 
     @property
     def generation_id(self) -> int:
@@ -537,11 +619,13 @@ class StitchPlanCache(QObject):
         if state is self._state:
             return
         was_digitizing = self._cancel_active_worker(reset_digitizing=True, emit_signal=False)
+        self._cancel_active_preflight()
         self._unbind_state_signals()
         self._generation_id += 1
         self._tier1_cache.clear()
         self._clear_tier2_storage()
         self._current_plan = None
+        self._plan_revision += 1
         self._cached_preflight_plan = None
         self._cached_preflight_report = None
         self._layer_stitch_digests.clear()
@@ -570,6 +654,7 @@ class StitchPlanCache(QObject):
     def unbind_state(self) -> None:
         """Cancel any active worker and disconnect signal handlers from the bound State."""
         was_digitizing = self._cancel_active_worker(reset_digitizing=True, emit_signal=False)
+        self._cancel_active_preflight()
         self._unbind_state_signals()
         if was_digitizing and not self._disposed and shiboken6.isValid(self):
             self.digitization_finished.emit()
@@ -601,7 +686,9 @@ class StitchPlanCache(QObject):
             return
         self._disposed = True
         self._generation_id += 1
+        self._preflight_generation_id += 1
         self._cancel_active_worker(reset_digitizing=True, emit_signal=False)
+        self._cancel_active_preflight()
         pending_workers = list(self._active_workers)
         for worker in pending_workers:
             worker.done_event.wait(timeout=2.0)
@@ -609,10 +696,21 @@ class StitchPlanCache(QObject):
             if worker in self._active_workers and worker.done_event.is_set():
                 self._active_workers.discard(worker)
                 release_main_thread_gc_guard()
+        pending_preflight_workers = list(self._active_preflight_workers)
+        for preflight_worker in pending_preflight_workers:
+            preflight_worker.done_event.wait(timeout=2.0)
+        for preflight_worker in pending_preflight_workers:
+            if (
+                preflight_worker in self._active_preflight_workers
+                and preflight_worker.done_event.is_set()
+            ):
+                self._active_preflight_workers.discard(preflight_worker)
+                release_main_thread_gc_guard()
         self.unbind_state()
         self._tier1_cache.clear()
         self._clear_tier2_storage()
         self._current_plan = None
+        self._plan_revision += 1
         self._cached_preflight_plan = None
         self._cached_preflight_report = None
         self._layer_stitch_digests.clear()
@@ -628,10 +726,142 @@ class StitchPlanCache(QObject):
         plan = self._current_plan
         if self._cached_preflight_report is not None and self._cached_preflight_plan is plan:
             return self._cached_preflight_report
+        self._cancel_active_preflight()
         report = run_preflight_checks(plan)
         self._cached_preflight_plan = plan
         self._cached_preflight_report = report
+        if not self._disposed and shiboken6.isValid(self):
+            self.preflight_updated.emit(report)
         return report
+
+    def request_preflight_async(self, *, debounce_ms: int | None = None) -> PreFlightReport | None:
+        """Returns cached pre-flight report or schedules background computation.
+
+        Args:
+            debounce_ms: Optional override for the debounce delay in milliseconds
+                before dispatching to ``QThreadPool`` (defaults to the cache's
+                configured ``preflight_debounce_ms``). Pass ``0`` to dispatch
+                immediately without timer coalescing.
+
+        Returns:
+            Cached ``PreFlightReport`` if already computed for the current plan,
+            or ``None`` while background computation is pending or no plan exists.
+        """
+        if self._disposed or not shiboken6.isValid(self):
+            return None
+        plan = self._current_plan
+        if plan is None:
+            self._cancel_active_preflight()
+            return None
+        if self._cached_preflight_report is not None and self._cached_preflight_plan is plan:
+            return self._cached_preflight_report
+        if self._preflight_in_flight_plan is plan:
+            return None
+
+        effective_delay = (
+            self._preflight_debounce_ms if debounce_ms is None else max(0, int(debounce_ms))
+        )
+        if effective_delay > 0:
+            if (
+                self._preflight_pending_plan is plan
+                and shiboken6.isValid(self._preflight_debounce_timer)
+                and self._preflight_debounce_timer.isActive()
+            ):
+                return None
+            self._cancel_active_preflight()
+            self._preflight_pending_plan = plan
+            self._preflight_debounce_timer.start(effective_delay)
+            return None
+
+        self._start_preflight_worker(plan)
+        return None
+
+    def _cancel_active_preflight(self) -> None:
+        if shiboken6.isValid(self._preflight_debounce_timer):
+            self._preflight_debounce_timer.stop()
+        self._preflight_pending_plan = None
+        had_active = (
+            self._preflight_cancel_event is not None or self._preflight_in_flight_plan is not None
+        )
+        if self._preflight_cancel_event is not None:
+            self._preflight_cancel_event.set()
+            self._preflight_cancel_event = None
+        self._preflight_in_flight_plan = None
+        if had_active:
+            self._preflight_generation_id += 1
+
+    @Slot()
+    def _launch_debounced_preflight(self) -> None:
+        if self._disposed or not shiboken6.isValid(self):
+            return
+        plan = self._preflight_pending_plan
+        self._preflight_pending_plan = None
+        if plan is None or plan is not self._current_plan:
+            return
+        if self._cached_preflight_report is not None and self._cached_preflight_plan is plan:
+            return
+        self._start_preflight_worker(plan)
+
+    def _start_preflight_worker(self, plan: StitchPlan) -> None:
+        """Enqueues a generation-tagged background pre-flight check runnable."""
+        self._cancel_active_preflight()
+        self._preflight_generation_id += 1
+        generation_id = self._preflight_generation_id
+        cancel_event = threading.Event()
+        self._preflight_cancel_event = cancel_event
+        self._preflight_in_flight_plan = plan
+
+        worker = _PreflightWorker(
+            generation_id=generation_id,
+            plan=plan,
+            cancel_event=cancel_event,
+        )
+        worker.signals.finished.connect(
+            self._on_preflight_worker_finished, Qt.ConnectionType.QueuedConnection
+        )
+        worker.signals.exited.connect(
+            self._on_preflight_worker_exited, Qt.ConnectionType.QueuedConnection
+        )
+        self._active_preflight_workers.add(worker)
+        acquire_main_thread_gc_guard()
+        try:
+            self._thread_pool.start(worker)
+        except Exception:
+            if worker in self._active_preflight_workers:
+                self._active_preflight_workers.discard(worker)
+                release_main_thread_gc_guard()
+            self._preflight_cancel_event = None
+            self._preflight_in_flight_plan = None
+            raise
+
+    @Slot(object)
+    def _on_preflight_worker_exited(self, worker: object) -> None:
+        """Drop pre-flight worker reference on the main thread and release GC guard."""
+        if worker in self._active_preflight_workers:
+            self._active_preflight_workers.discard(worker)  # type: ignore[arg-type]
+            release_main_thread_gc_guard()
+
+    @Slot(int, object, object)
+    def _on_preflight_worker_finished(
+        self,
+        generation_id: int,
+        plan: object,
+        report: object,
+    ) -> None:
+        """Commits async pre-flight report if generation and active plan still match."""
+        if (
+            self._disposed
+            or generation_id != self._preflight_generation_id
+            or plan is not self._current_plan
+            or not isinstance(report, PreFlightReport)
+        ):
+            return
+        self._preflight_cancel_event = None
+        self._preflight_in_flight_plan = None
+        self._cached_preflight_plan = self._current_plan
+        self._cached_preflight_report = report
+        if not self._disposed and shiboken6.isValid(self):
+            self.preflight_updated.emit(report)
 
     def get_layer_block_hash(
         self,
@@ -1111,6 +1341,8 @@ class StitchPlanCache(QObject):
             remove_overlaps_bleed_mm=state.remove_overlaps_bleed_mm,
         )
         self._current_plan = plan
+        self._plan_revision += 1
+        self._cancel_active_preflight()
         self._cached_preflight_plan = None
         self._cached_preflight_report = None
         self._layer_stitch_digests = compute_plan_layer_stitch_digests(plan)
